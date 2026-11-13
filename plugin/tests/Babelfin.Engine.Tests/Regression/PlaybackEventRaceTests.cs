@@ -210,8 +210,8 @@ public sealed partial class PlaybackBoundaryAdversarialTests
     [Fact]
     public void ThemeVideosAreNotPlaysBabelfinChoosesFor()
     {
-        Assert.False(BabelfinMediaSourceManager.CanChooseTracks(new Video { ExtraType = ExtraType.ThemeVideo }));
-        Assert.True(BabelfinMediaSourceManager.CanChooseTracks(new Video()));
-        Assert.True(BabelfinMediaSourceManager.CanChooseTracks(new Video { ExtraType = ExtraType.Trailer }));
+        Assert.False(TrackChoiceApplier.CanChooseTracks(new Video { ExtraType = ExtraType.ThemeVideo }));
+        Assert.True(TrackChoiceApplier.CanChooseTracks(new Video()));
+        Assert.True(TrackChoiceApplier.CanChooseTracks(new Video { ExtraType = ExtraType.Trailer }));
     }
 }

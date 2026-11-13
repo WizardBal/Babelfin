@@ -19,7 +19,7 @@ using Xunit;
 namespace Babelfin.Engine.Tests.Regression;
 
 /// <summary>Undo and prune save the compatibility ledger once per run, look entries up in O(1) and look each person up once.</summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class CompatibilityLedgerCostTests : IDisposable
 {
     private readonly LocalStorageTestHost _host = new();

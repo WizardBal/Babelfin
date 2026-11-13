@@ -3518,6 +3518,7 @@
             const status = state.status;
             const started = !status || (status.wrapped !== false && status.Wrapped !== false);
             q('#bfNotStarted').classList.toggle('hide', started);
+            paintContractProblems(status);
             q('#bfLoadError').classList.add('hide');
             wire(page);
             renderSettings();
@@ -3535,6 +3536,20 @@
             console.error('[Babelfin] the settings could not be loaded', err);
             q('#bfLoadError').classList.remove('hide');
         });
+    }
+
+    /** The Jellyfin names Babelfin relies on that the running server lacks (the status's contractProblems): one English sentence
+        each from the server, shown as text. Hidden when there are none, the status is missing or the server is older. */
+    function paintContractProblems(status) {
+        const box = q('#bfContractProblems');
+        const list = q('#bfContractProblemList');
+        if (!box || !list) {
+            return;
+        }
+        const raw = status && (status.contractProblems || status.ContractProblems);
+        const problems = Array.isArray(raw) ? raw.filter(function (p) { return typeof p === 'string' && p.length; }) : [];
+        append(clear(list), problems.map(function (p) { return h('li', { text: p }); }));
+        box.classList.toggle('hide', !problems.length);
     }
 
     function hide(page) {

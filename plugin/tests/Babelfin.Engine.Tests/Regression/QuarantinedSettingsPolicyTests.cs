@@ -22,7 +22,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// Damaged (quarantined) settings stay reported until a real repair: playback runs on temporary defaults without reseeding,
 /// an admin import of a valid document repairs the account, and every other writer stays blocked.
 /// </summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class QuarantinedSettingsPolicyTests
 {
     private const string Broken = "{invalid";

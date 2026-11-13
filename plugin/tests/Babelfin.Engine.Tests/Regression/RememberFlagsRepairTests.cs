@@ -24,7 +24,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// The remember-flags record of a person whose settings were damaged and set aside survives the repair (an admin import) and the uninstall:
 /// it comes from this account's own backup or from the recovery archive, never from another account.
 /// </summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class RememberFlagsRepairTests
 {
     private static readonly DateTime Recorded = new(2026, 10, 19, 20, 0, 0, DateTimeKind.Utc);

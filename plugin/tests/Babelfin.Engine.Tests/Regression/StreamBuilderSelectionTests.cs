@@ -24,17 +24,14 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[CollectionDefinition("StreamBuilder selection globals", DisableParallelization = true)]
-public sealed class StreamBuilderSelectionCollection { }
-
 /// <summary>
-/// Runs what <see cref="BabelfinMediaSourceManager"/> writes through Jellyfin's real <see cref="StreamBuilder"/>, the way
+/// Runs what <see cref="BabelfinMediaSourceProxy"/> writes through Jellyfin's real <see cref="StreamBuilder"/>, the way
 /// Jellyfin's MediaInfoHelper does for a PlaybackInfo request. The file matches the reported one: audio 1 English (default-flagged),
 /// audio 2 Japanese, subtitles 3 PGS "Full Sub", 4 ASS "Signs &amp; Songs" (default-flagged) and 5 ASS "Dialogue", all English
 /// and equally scored. Babelfin chooses Japanese audio and the dialogue subtitles. The Jellyfin Android app's native player asks
 /// for the next episode without indices, so StreamBuilder's own re-selection is what decides unless the source prevents it.
 /// </summary>
-[Collection("StreamBuilder selection globals")]
+[Collection("Babelfin process globals")]
 public sealed class StreamBuilderSelectionTests : IDisposable
 {
     private const int JellyfinScore = 10000;
@@ -236,11 +233,11 @@ public sealed class StreamBuilderSelectionTests : IDisposable
         var source = JellyfinSource(AudioIndexSource.Default);
         Stream(source, 5).Score = JellyfinScore + 7;
         List<(MediaStream Stream, int? Score)>? changed = null;
-        BabelfinMediaSourceManager.SettleSubtitleScores(source, 5, ref changed);
+        TrackChoiceApplier.SettleSubtitleScores(source, 5, ref changed);
         Assert.Null(changed);
 
         // Off with a unique highest score: StreamBuilder already falls back to -1.
-        BabelfinMediaSourceManager.SettleSubtitleScores(source, -1, ref changed);
+        TrackChoiceApplier.SettleSubtitleScores(source, -1, ref changed);
         Assert.Null(changed);
         Assert.Equal(JellyfinScore + 7, Stream(source, 5).Score);
     }
@@ -252,15 +249,15 @@ public sealed class StreamBuilderSelectionTests : IDisposable
         Stream(source, 5).Score = null;
         List<(MediaStream Stream, int? Score)>? changed = null;
 
-        BabelfinMediaSourceManager.SettleSubtitleScores(source, 5, ref changed);
+        TrackChoiceApplier.SettleSubtitleScores(source, 5, ref changed);
         Assert.Equal(JellyfinScore + 1, Stream(source, 5).Score);
-        BabelfinMediaSourceManager.RestoreScores(changed);
+        TrackChoiceApplier.RestoreScores(changed);
         Assert.Null(Stream(source, 5).Score);
 
         changed = null;
-        BabelfinMediaSourceManager.SettleSubtitleScores(source, -1, ref changed);
+        TrackChoiceApplier.SettleSubtitleScores(source, -1, ref changed);
         Assert.Equal(JellyfinScore + 1, Stream(source, 3).Score);
-        BabelfinMediaSourceManager.RestoreScores(changed);
+        TrackChoiceApplier.RestoreScores(changed);
         Assert.All(new[] { 3, 4 }, index => Assert.Equal(JellyfinScore, Stream(source, index).Score));
     }
 
@@ -291,13 +288,13 @@ public sealed class StreamBuilderSelectionTests : IDisposable
         return Assert.Single(sources);
     }
 
-    private static BabelfinMediaSourceManager Manager(TrackDecision decision, MediaSourceInfo source, DecoratorStats? stats = null)
+    private static IMediaSourceManager Manager(TrackDecision decision, MediaSourceInfo source, DecoratorStats? stats = null)
     {
         var inner = CallProxy.Create<IMediaSourceManager>((method, _) => method.Name == nameof(IMediaSourceManager.GetPlaybackMediaSources)
             ? Task.FromResult<IReadOnlyList<MediaSourceInfo>>(new[] { source })
             : null).Proxy;
         var decider = CallProxy.Create<ITrackDecider>((_, _) => decision).Proxy;
-        return new BabelfinMediaSourceManager(inner, decider, stats ?? new DecoratorStats(), NullLogger.Instance);
+        return BabelfinMediaSourceProxy.Create(inner, decider, stats ?? new DecoratorStats(), NullLogger.Instance);
     }
 
     /// <summary>Jellyfin's state after its own SetDefaultAudioAndSubtitleStreamIndices: English audio, equally scored English subtitles.</summary>

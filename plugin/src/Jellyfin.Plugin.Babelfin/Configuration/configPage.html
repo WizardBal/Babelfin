@@ -12,6 +12,11 @@
                 <h2 class="sectionTitle">Babelfin</h2>
                 <p class="bf-lede" data-i18n="page.lede">Chooses each person's audio and subtitle tracks before playback starts.</p>
                 <p class="bf-alert bf-alert-error hide" id="bfNotStarted" role="alert" data-i18n="page.notStarted">Babelfin couldn't start. Check the server log.</p>
+                <div class="bf-alert bf-alert-error hide" id="bfContractProblems" role="alert">
+                    <div class="bf-problem-title" data-i18n="page.contractProblems">This Jellyfin update changed something Babelfin relies on. The parts listed below are off until Babelfin is updated.</div>
+                    <ul class="bf-problem-list" id="bfContractProblemList" lang="en" dir="ltr"></ul>
+                    <div data-i18n="page.contractProblems.hint">Check for a newer Babelfin release. Until then, the rest of Babelfin keeps working.</div>
+                </div>
                 <p class="bf-alert bf-alert-error hide" id="bfLoadError" role="alert" data-i18n="page.loadError">The settings couldn't be loaded. Reload the page.</p>
                 <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="bfEnabled"><span data-i18n="page.enabled">Enabled</span></label>
             </div>

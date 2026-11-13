@@ -17,7 +17,7 @@ using static Babelfin.Engine.Tests.Selection.Fx;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Selection cache globals")]
+[Collection("Babelfin process globals")]
 public class NativeSubtitleAdapterTests
 {
     // Values/order verified with the actual local 12.2 LocalizationManager.LoadCultures

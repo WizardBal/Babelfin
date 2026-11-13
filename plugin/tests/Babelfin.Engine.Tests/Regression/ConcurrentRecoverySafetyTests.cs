@@ -39,7 +39,7 @@ internal sealed class ConcurrentUpdateHookStore(PersonStore inner) : IPersonStor
     }
 }
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class ConcurrentRecoverySafetyTests
 {
     [Fact]

@@ -303,7 +303,7 @@ public class PreferenceApiTests
         Assert.Equal(1, F.Selector.Decide(tracks, F.Item("ja"), legacy).AudioIndex);
     }
 }
-[Collection("Selection cache globals")]
+[Collection("Babelfin process globals")]
 public class ConfigurationBackupTests
 {
     [Fact]

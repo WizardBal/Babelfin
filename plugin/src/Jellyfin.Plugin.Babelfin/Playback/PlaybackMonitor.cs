@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
@@ -84,6 +85,7 @@ public sealed class PlaybackMonitor : IHostedService
     public static readonly TimeSpan SettlePeriod = TimeSpan.FromSeconds(10);
 
     private static readonly PluginConfiguration DefaultConfiguration = new();
+    private static int _staticSourcesChangedWarned;
 
     private readonly ISessionManager _sessionManager;
     private readonly PlayRegistry _registry;
@@ -422,7 +424,7 @@ public sealed class PlaybackMonitor : IHostedService
             var stopped = stoppedItem?.Id;
             // Only a video Babelfin chooses tracks for can precede the next item: a theme song or video, music or Live TV
             // stopping must not make the next request count as autoplay. An unknown item is the entry's own play.
-            var noteStop = stoppedItem is null || (BabelfinMediaSourceManager.CanChooseTracks(stoppedItem) && !IsThemeMedia(stoppedItem));
+            var noteStop = stoppedItem is null || (TrackChoiceApplier.CanChooseTracks(stoppedItem) && !IsThemeMedia(stoppedItem));
             SettledChange? settled = null;
             _registry.Update(session.Id, r =>
             {
@@ -508,7 +510,7 @@ public sealed class PlaybackMonitor : IHostedService
             item = _libraryManager.GetItemById(dto.Id);
         }
 
-        if (item is null || !BabelfinMediaSourceManager.CanChooseTracks(item))
+        if (item is null || !TrackChoiceApplier.CanChooseTracks(item))
         {
             return;
         }
@@ -689,7 +691,22 @@ public sealed class PlaybackMonitor : IHostedService
 
     private MediaSourceInfo? Source(User user, BaseItem item, string? sourceId)
     {
-        var sources = _mediaSourceManager.GetStaticMediaSources(item, true, user);
+        IReadOnlyList<MediaSourceInfo>? sources;
+        try
+        {
+            sources = StaticSources(item, user);
+        }
+        catch (Exception ex) when (ex is MissingMethodException || ex is MissingMemberException || ex is TypeLoadException)
+        {
+            // Jellyfin changed the member: no source, so Babelfin has nothing to say for this play, as for any empty lookup.
+            if (Interlocked.Exchange(ref _staticSourcesChangedWarned, 1) == 0)
+            {
+                _logger.LogWarning(ex, "[Babelfin] Jellyfin changed IMediaSourceManager.GetStaticMediaSources; plays without a recent decision are left to the app until Babelfin is updated");
+            }
+
+            return null;
+        }
+
         if (sources is null || sources.Count == 0)
         {
             return null;
@@ -699,6 +716,12 @@ public sealed class PlaybackMonitor : IHostedService
             ? (sources.Count == 1 ? sources[0] : null)
             : sources.FirstOrDefault(s => string.Equals(s.Id, sourceId, StringComparison.OrdinalIgnoreCase));
     }
+
+    // The call into Jellyfin's interface is bound when this method is compiled; kept apart so a member Jellyfin changed throws
+    // MissingMethodException at the caller's try instead of failing the method that follows the report.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IReadOnlyList<MediaSourceInfo>? StaticSources(BaseItem item, User user)
+        => _mediaSourceManager.GetStaticMediaSources(item, true, user);
 
     private void SendCorrection(SessionInfo session, Guid userId, BaseItem item, PlayRecord entry, ReportPlan plan)
     {

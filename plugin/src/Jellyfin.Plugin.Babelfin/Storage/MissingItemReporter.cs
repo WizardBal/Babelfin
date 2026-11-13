@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Babelfin.Api;
@@ -18,11 +19,14 @@ internal static class MissingItemReporter
 {
     internal const int BatchSize = 500;
 
+    /// <summary>The key of Jellyfin's library scan task (RefreshMediaLibraryTask), the second scan signal.</summary>
+    internal const string ScanTaskKey = "RefreshLibrary";
+
     internal static string? Readiness(ILibraryManager library, IServiceProvider? services = null)
     {
         try
         {
-            if (ScanRunning(services)) return "A library scan is active. Retry the report after it finishes; no settings were changed.";
+            if (ScanRunning(library, services)) return "A library scan is active. Retry the report after it finishes; no settings were changed.";
             if (library.GetVirtualFolders()?.Any(folder => Guid.TryParse(folder.ItemId, out var id) && id != Guid.Empty) != true)
                 return "The library is not available. No settings were changed.";
             var probe = library.GetItemList(new InternalItemsQuery
@@ -32,7 +36,7 @@ internal static class MissingItemReporter
                 DtoOptions = new DtoOptions(false) { EnableImages = false, EnableUserData = false },
             });
             if (probe is not { Count: > 0 }) return "The library is empty or not ready. No settings were changed.";
-            return ScanRunning(services) ? "A library scan is active. No settings were changed." : null;
+            return ScanRunning(library, services) ? "A library scan is active. No settings were changed." : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -40,9 +44,31 @@ internal static class MissingItemReporter
         }
     }
 
-    private static bool ScanRunning(IServiceProvider? services)
+    // Jellyfin's own scan flag is the main signal: it is set for every scan, however it was started. The scan task's key is kept as a
+    // second signal, and asked first only because it needs no library call (nothing may query the library during a scan).
+    private static bool ScanRunning(ILibraryManager library, IServiceProvider? services)
+        => ScanTaskRunning(services) || LibraryScanRunning(library);
+
+    private static bool ScanTaskRunning(IServiceProvider? services)
         => (services ?? Plugin.Services)?.GetService(typeof(ITaskManager)) is ITaskManager tasks
-            && tasks.ScheduledTasks?.Any(task => task.ScheduledTask.Key == "RefreshLibrary" && task.State is TaskState.Running or TaskState.Cancelling) == true;
+            && tasks.ScheduledTasks?.Any(task => task.ScheduledTask.Key == ScanTaskKey && task.State is TaskState.Running or TaskState.Cancelling) == true;
+
+    private static bool LibraryScanRunning(ILibraryManager library)
+    {
+        try
+        {
+            return ReadScanFlag(library);
+        }
+        catch (Exception ex) when (ex is MissingMemberException || ex is TypeLoadException)
+        {
+            // A Jellyfin without the flag: the task key above is the only signal left (the startup contract probe reports it).
+            return false;
+        }
+    }
+
+    // Bound when compiled; kept apart so a Jellyfin without the member throws at the caller's try.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool ReadScanFlag(ILibraryManager library) => library.IsScanRunning;
 
     internal static PruneOverridesReport Report(IPersonStore store, ILibraryManager library, Guid userId, Guid? after, CancellationToken cancellationToken = default, Func<bool>? canReport = null, IServiceProvider? services = null)
     {

@@ -10,7 +10,7 @@ using Xunit;
 namespace Babelfin.Engine.Tests.Regression;
 
 /// <summary>PUT Admin/Settings without a field list changes only the top-level properties the body names, as docs/API.md promises.</summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class AdminSettingsPresenceMergeTests
 {
     private static readonly Guid Library = new("b0000000-0000-0000-0000-000000000001");

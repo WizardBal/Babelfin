@@ -38,10 +38,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[CollectionDefinition("Playback response safety globals", DisableParallelization = true)]
-public sealed class PlaybackResponseSafetyCollection { }
-
-[Collection("Playback response safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class PlaybackResponseSafetyTests : IDisposable
 {
     private static readonly DateTime T0 = new(2026, 10, 23, 12, 0, 0, DateTimeKind.Utc);
@@ -720,7 +717,7 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
         internal readonly FakePersonStore Store = new();
         internal readonly PlayRegistry Registry;
         internal readonly DecoratorStats Stats;
-        internal readonly BabelfinMediaSourceManager Manager;
+        internal readonly IMediaSourceManager Manager;
         internal readonly CallProxy Compatibility;
         // The (audio, subtitle) values of each compatibility write, as the background write passes them.
         internal readonly ConcurrentQueue<(int? Audio, int? Subtitle)> Writes = new();
@@ -749,7 +746,7 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
                 _ => null,
             }).Proxy;
             var decider = CallProxy.Create<ITrackDecider>((_, _) => FailDecision ? throw new InvalidOperationException("Test decider failure") : Choice).Proxy;
-            Manager = new BabelfinMediaSourceManager(inner, decider, Stats, NullLogger.Instance);
+            Manager = BabelfinMediaSourceProxy.Create(inner, decider, Stats, NullLogger.Instance);
             var users = CallProxy.Create<IUserManager>((method, _) => method.Name == nameof(IUserManager.GetUserById) ? User : null).Proxy;
             var library = CallProxy.Create<ILibraryManager>((method, _) => method.Name == nameof(ILibraryManager.GetItemById) ? Item : null).Proxy;
             var sessions = CallProxy.Create<ISessionManager>((method, _) => method.Name == "get_Sessions" ? new[] { new SessionInfo(null!, NullLogger.Instance) { Id = "session", DeviceId = "device", Client = "Jellyfin Web", UserId = User.Id } } : null).Proxy;

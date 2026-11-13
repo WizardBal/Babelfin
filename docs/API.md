@@ -88,7 +88,7 @@ Burned-in flags are separate from track overrides: `POST Me/BurnedIn/{itemId}?sc
 | `POST Admin/Users/{userId}/Overrides/Prune?after={optionalGuid}` | Deprecated alias of `GET Admin/Users/{userId}/Overrides/Missing`, kept for older clients; same report. |
 | `POST Admin/Users/{userId}/CopyTo/{targetUserId}` | Copy supported preferences without replacing the target's locks or remembered track changes. |
 | `GET Admin/Apps` | Detected and configured client behavior. |
-| `GET Admin/Status` | Plugin status and integration diagnostics. |
+| `GET Admin/Status` | Plugin status and integration diagnostics. `wrapped` tells whether Jellyfin uses Babelfin's media source manager wrapper (it is false when another component replaced it); `contractProblems` lists the Jellyfin members Babelfin relies on that the running server lacks, each with the feature that is off, and is empty when all is well. |
 | `GET Admin/Playback` | Playback sessions currently followed by Babelfin. |
 | `GET Admin/Libraries`, `POST Admin/Libraries/Refresh` | Inspect or refresh library facts. |
 | `GET Admin/Activity?limit={count}&kind={optionalKind}&userId={optionalUserId}` | Filter activity since Jellyfin last started, newest first, from the 5,000-entry memory ring. Default 100, maximum 5,000 per request. |

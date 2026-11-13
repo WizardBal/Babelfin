@@ -18,7 +18,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class StartupAndDisableRegressionTests
 {
     [Fact]
@@ -61,19 +61,31 @@ public sealed class StartupAndDisableRegressionTests
         internal ServiceProvider Provider() => new ServiceCollection().AddSingleton(Flags).AddSingleton(Writer).BuildServiceProvider();
     }
 
+    // Every status but Disabled, and no plugin at all, through both of the host's entry points: StoppingAsync (then StopAsync, as the
+    // host calls them) and StopAsync alone (a host that never calls StoppingAsync).
+    public static TheoryData<PluginStatus?, bool> NormalShutdowns()
+    {
+        var data = new TheoryData<PluginStatus?, bool>();
+        foreach (var status in new PluginStatus?[] { PluginStatus.Active, PluginStatus.Restart, PluginStatus.Deleted, null })
+        {
+            data.Add(status, true);
+            data.Add(status, false);
+        }
+
+        return data;
+    }
+
     [Theory]
-    [InlineData(PluginStatus.Active)]
-    [InlineData(PluginStatus.Restart)]
-    [InlineData(PluginStatus.Deleted)]
-    [InlineData(null)]
-    public async Task NormalOrUnrelatedShutdownNeverCallsRestorationServices(PluginStatus? status)
+    [MemberData(nameof(NormalShutdowns))]
+    public async Task NormalOrUnrelatedShutdownNeverCallsRestorationServices(PluginStatus? status, bool stoppingFirst)
     {
         var restorers = new Restorers();
         using var provider = restorers.Provider();
         var logger = new StorageTestLogger<PluginDisableCleanup>();
         var cleanup = new PluginDisableCleanup(status is { } known ? Manager(known) : Missing(), provider, logger);
-        await cleanup.StoppingAsync(CancellationToken.None);
+        if (stoppingFirst) await cleanup.StoppingAsync(CancellationToken.None);
         await cleanup.StopAsync(CancellationToken.None);
+        // No StopWrites, RestoreAllAsync or UndoAllAsync on either service, and no warning or error logged.
         Assert.Empty(restorers.Calls);
         Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
     }

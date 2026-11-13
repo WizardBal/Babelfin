@@ -4,6 +4,8 @@
   "page.enabled": "启用",
   "page.enabled.info": "关闭后，Babelfin 将不再为任何人选择轨道，Jellyfin 会像没有安装 Babelfin 时一样选择轨道。所有设置都会保留。",
   "page.notStarted": "Babelfin 无法启动。请检查服务器日志。",
+  "page.contractProblems": "此 Jellyfin 更新改动了 Babelfin 所依赖的内容。在 Babelfin 更新之前，下列功能将处于关闭状态。",
+  "page.contractProblems.hint": "请检查是否有新版 Babelfin 发布。在此之前，Babelfin 的其他功能仍可正常使用。",
   "page.loadError": "无法加载设置。请重新加载页面。",
   "common.save": "保存",
   "common.cancel": "取消",

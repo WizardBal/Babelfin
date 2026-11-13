@@ -1,7 +1,9 @@
 using System;
+using System.Threading;
 using Jellyfin.Plugin.Babelfin.Library;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Babelfin.Web;
@@ -30,6 +32,19 @@ public sealed class BabelfinStartupFilter : IStartupFilter
     private static bool _lastEnabled;
     private static readonly System.Threading.SemaphoreSlim FlagsSync = new(1, 1);
     private static bool _lastCompatibilityMode;
+
+    /// <summary>
+    /// Exists for tests only: forgets which plugin instance and person store are watched and the last enabled and compatibility-mode
+    /// values seen, as in a fresh process, so the next test's plugin is watched from its own configuration. Handlers already added to
+    /// earlier instances stay with those instances. The server never calls it.
+    /// </summary>
+    internal static void ResetForTests()
+    {
+        _watchedPlugin = null;
+        _watchedStore = null;
+        _lastEnabled = false;
+        _lastCompatibilityMode = false;
+    }
 
     /// <summary>
     /// Compatibility mode can be turned off through Babelfin's API or Jellyfin's generic plugin-configuration endpoint (the dashboard's
@@ -191,16 +206,75 @@ public sealed class BabelfinStartupFilter : IStartupFilter
             await flags.RestoreAsync(user, System.Threading.CancellationToken.None).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Once the host has started, checks on a thread-pool thread that Jellyfin hands out Babelfin's media source manager wrapper
+    /// (logged once either way, see <see cref="DecoratorStats.Wrapped"/>) and runs the <see cref="ContractProbe"/>. Only registers
+    /// the check here: nothing is resolved while the pipeline is being built. Without a host lifetime service, Wrapped is checked
+    /// on its first read instead and the probe doesn't run. Never throws.
+    /// </summary>
+    /// <param name="services">The root service provider.</param>
+    /// <param name="stats">Babelfin's counters.</param>
+    /// <param name="logger">Logger.</param>
+    internal static void CheckAfterStartup(IServiceProvider services, DecoratorStats stats, ILogger logger)
+    {
+        try
+        {
+            if (services.GetService(typeof(IHostApplicationLifetime)) is not IHostApplicationLifetime lifetime)
+            {
+                return;
+            }
+
+            lifetime.ApplicationStarted.Register(() => ThreadPool.QueueUserWorkItem(_ => RunStartupChecks(services, stats, logger)));
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[Babelfin] Couldn't schedule the startup checks; Babelfin's status is checked when it is first read");
+        }
+    }
+
+    /// <summary>The checks <see cref="CheckAfterStartup"/> runs once the host has started. Never throws (it runs as a thread-pool work
+    /// item, where an exception would end the process), even when the host is shutting down meanwhile.</summary>
+    /// <param name="services">The root service provider.</param>
+    /// <param name="stats">Babelfin's counters.</param>
+    /// <param name="logger">Logger.</param>
+    internal static void RunStartupChecks(IServiceProvider services, DecoratorStats stats, ILogger logger)
+    {
+        try
+        {
+            if (stats.Registered)
+            {
+                stats.VerifyWrapped(() => services.GetService(typeof(MediaBrowser.Controller.Library.IMediaSourceManager)), logger);
+            }
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                logger.LogWarning(ex, "[Babelfin] Couldn't check which media source manager Jellyfin uses");
+            }
+            catch (Exception)
+            {
+                // Logging may already be gone while the host stops.
+            }
+        }
+
+        try
+        {
+            ContractProbe.Run(services, stats, logger);
+        }
+        catch (Exception)
+        {
+            // ContractProbe.Run doesn't throw; this only keeps the work item from ever ending the process.
+        }
+    }
+
     /// <inheritdoc />
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
     {
         return app =>
         {
-            if (_stats.Wrapped)
-            {
-                _logger.LogInformation("[Babelfin] Media source manager wrapped ({Inner}); adding web client middleware", _stats.InnerTypeName);
-            }
-            else
+            // Whether Jellyfin hands out the wrapper is checked after startup, which logs "Media source manager wrapped" when it does.
+            if (!_stats.Registered)
             {
                 _logger.LogWarning("[Babelfin] No IMediaSourceManager registration was found to wrap; Babelfin runs without choosing default tracks");
             }
@@ -208,6 +282,7 @@ public sealed class BabelfinStartupFilter : IStartupFilter
             Plugin.Services = app.ApplicationServices;
             WatchNewPeople(app.ApplicationServices);
             WatchCompatibilityMode(app.ApplicationServices);
+            CheckAfterStartup(app.ApplicationServices, _stats, _logger);
             app.UseMiddleware<BabelfinMiddleware>();
             next(app);
         };

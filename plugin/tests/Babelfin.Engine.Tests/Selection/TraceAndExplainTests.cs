@@ -103,6 +103,73 @@ public class TraceAndExplainTests
         Assert.Contains("Subtitles: English partial (#3): signs and songs only, because English is in My languages.", Decide(tracks, Starter("en")).Explain(), StringComparison.Ordinal);
     }
 
+    // A per-language subtitle choice in the table writes WhenAudioUnderstood = Full; "Always show subtitles" stays off.
+    [Fact]
+    public void Explain_FullForAudioInMyLanguages_DoesNotClaimAlwaysShowSubtitles()
+    {
+        var profile = Starter("en") with { WhenAudioUnderstood = SubtitleWant.Full, WhenAudioNotUnderstood = SubtitleWant.Full, SubtitleLanguages = new[] { "en" }, PrefersSdh = false };
+
+        var d = Decide(new[] { Audio(1, "eng"), Sub(2, "eng") }, profile);
+
+        Assert.Equal(2, d.SubtitleIndex);
+        Assert.Equal("understood", d.Trace.Single(l => l.Code == TraceCodes.SubsWant).Args!["reason"]);
+        Assert.DoesNotContain("Always show subtitles", d.Explain(), StringComparison.Ordinal);
+        Assert.EndsWith("Subtitles: English full (#2): your setting for audio in My languages.", d.Explain(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Explain_AlwaysShowSubtitlesOn_SaysSo()
+    {
+        var profile = Starter("en") with { WhenAudioUnderstood = SubtitleWant.Off, PrefersSdh = true };
+
+        var d = Decide(new[] { Audio(1, "eng"), Sub(2, "eng") }, profile);
+
+        Assert.Equal("always", d.Trace.Single(l => l.Code == TraceCodes.SubsWant).Args!["reason"]);
+        Assert.EndsWith("Subtitles: English full (#2): Always show subtitles is on.", d.Explain(), StringComparison.Ordinal);
+    }
+
+    // Traces built before the "reason" argument existed must never claim "Always show subtitles".
+    [Fact]
+    public void Explain_TraceWithoutWantReason_DoesNotClaimAlwaysShowSubtitles()
+    {
+        static IReadOnlyDictionary<string, string> Args(params (string Key, string Value)[] pairs) => pairs.ToDictionary(p => p.Key, p => p.Value);
+        var trace = new[]
+        {
+            new TraceLine(TraceCodes.AudioStepMatched, "audio", 1, Args(("index", "1"), ("name", "English"), ("step", "1"), ("source", "your everyday settings"))),
+            new TraceLine(TraceCodes.SubsWant, "want", null, Args(("want", "full"), ("understood", "true"), ("audio", "English"))),
+            new TraceLine(TraceCodes.SubsMatched, "matched", 2, Args(("index", "2"), ("name", "English"), ("kind", "full"), ("position", "1"), ("coverage", "identified"))),
+        };
+        var d = new Decision(1, 2, true, true, Array.Empty<Jellyfin.Plugin.Babelfin.Engine.Classification.ClassifiedTrack>(), trace);
+
+        Assert.Equal("Audio: English (#1): your everyday settings, step 1. Subtitles: English full (#2): your setting for audio in My languages.", d.Explain());
+    }
+
+    // Unlabelled audio that stays unknown but counts as in My languages is not named as being in My languages.
+    [Fact]
+    public void UnknownAudioCountedAsMyLanguages_SubtitlesOff_SaysSettings()
+    {
+        var profile = Starter("en") with { UnlabelledAudio = UnlabelledAudioRule.Unknown, UnknownAudioCountsAsUnderstood = true, WhenAudioUnderstood = SubtitleWant.Off };
+
+        var d = Decide(new[] { Audio(1, "und"), Sub(2, "eng") }, profile);
+
+        Assert.Null(d.SubtitleIndex);
+        Assert.Equal("Subtitles are off in your settings.", d.Trace.Single(l => l.Code == TraceCodes.SubsOff).Text);
+        Assert.EndsWith("Subtitles: off (your settings).", d.Explain(), StringComparison.Ordinal);
+        Assert.DoesNotContain("unknown language is in My languages", string.Join(" ", d.Trace.Select(l => l.Text)) + d.Explain(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void UnknownAudioCountedAsMyLanguages_SignsAndSongsOnly_SaysSettings()
+    {
+        var profile = Starter("en") with { UnlabelledAudio = UnlabelledAudioRule.Unknown, UnknownAudioCountsAsUnderstood = true, WhenAudioUnderstood = SubtitleWant.PartialOnly };
+
+        var d = Decide(new[] { Audio(1, "und"), Sub(2, "eng", "Signs & Songs") }, profile);
+
+        Assert.Equal(2, d.SubtitleIndex);
+        Assert.EndsWith("Subtitles: English partial (#2): signs and songs only, from your settings.", d.Explain(), StringComparison.Ordinal);
+        Assert.DoesNotContain("is in My languages", d.Explain(), StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Explain_ManualAudio_SaysRemembered()
     {

@@ -8,6 +8,7 @@ using MediaBrowser.Model.Dto;
 using System.Linq;
 using System.Threading;
 using Jellyfin.Plugin.Babelfin.Decisions;
+using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Babelfin.Library;
 
@@ -40,10 +41,15 @@ public enum DecisionOutcome
 public sealed record DecisionRecord(DateTime At, int? JellyfinAudioIndex, int? JellyfinSubtitleIndex, TrackDecision? Decision, DecisionOutcome Outcome, DateTime? PreviousServedAt = null, int? PreviousServedAudio = null, int? PreviousServedSubtitle = null);
 
 /// <summary>
-/// Counters and recent decisions of the <see cref="BabelfinMediaSourceManager"/>. Thread-safe.
+/// Counters and recent decisions of the <see cref="BabelfinMediaSourceProxy"/>, whether Jellyfin really uses it, and the Jellyfin
+/// members found missing at startup. Thread-safe.
 /// </summary>
 public sealed class DecoratorStats
 {
+    private const int WrapUnknown = 0;
+    private const int WrapConfirmed = 1;
+    private const int WrapMissing = 2;
+
     /// <summary>The most decisions kept for Explain.</summary>
     public const int DecisionCacheCap = 2000;
 
@@ -79,14 +85,65 @@ public sealed class DecoratorStats
     private long _dryRun;
     private long _passedThrough;
     private long _errors;
-    private volatile bool _wrapped;
+    private volatile bool _registered;
     private volatile string _innerTypeName = string.Empty;
 
-    /// <summary>Gets a value indicating whether Jellyfin's media source manager was wrapped.</summary>
-    public bool Wrapped => _wrapped;
+    // Whether Jellyfin hands out Babelfin's wrapper: unknown until checked. The check runs on the first read of Wrapped once
+    // Babelfin's factory has run, and again after the host has started; _wrapGate serialises it and the two log flags below.
+    private readonly object _wrapGate = new();
+    private int _wrapState;
+    private Func<object?>? _resolveManager;
+    private ILogger? _wrapLogger;
+    private bool _wrappedLogged;
+    private bool _replacedLogged;
+
+    private readonly object _problemGate = new();
+    private string[] _contractProblems = Array.Empty<string>();
+
+    /// <summary>Gets a value indicating whether Babelfin's registration replaced Jellyfin's media source manager registration.
+    /// Whether Jellyfin then hands out Babelfin's wrapper is <see cref="Wrapped"/>.</summary>
+    public bool Registered => _registered;
+
+    /// <summary>
+    /// Gets a value indicating whether the media source manager Jellyfin hands out is Babelfin's wrapper or wraps it. Checked when first
+    /// read after Babelfin's wrapper was created, and after the host has started; false before either, and when another component
+    /// registered its own manager without keeping Babelfin's wrapper. Never throws.
+    /// </summary>
+    public bool Wrapped
+    {
+        get
+        {
+            var state = Volatile.Read(ref _wrapState);
+            if (state == WrapUnknown && Volatile.Read(ref _resolveManager) is { } resolve)
+            {
+                try
+                {
+                    lock (_wrapGate)
+                    {
+                        if (Volatile.Read(ref _wrapState) == WrapUnknown)
+                        {
+                            VerifyWrappedLocked(resolve, _wrapLogger);
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                    // The container may be gone (disposed) or still building: stay unknown and check on a later read.
+                }
+
+                state = Volatile.Read(ref _wrapState);
+            }
+
+            return state == WrapConfirmed;
+        }
+    }
 
     /// <summary>Gets the type name of the wrapped implementation.</summary>
     public string InnerTypeName => _innerTypeName;
+
+    /// <summary>Gets the Jellyfin members Babelfin finds by name that the running server lacks, each with the Babelfin feature that is
+    /// off because of it. Empty when all is well.</summary>
+    public IReadOnlyList<string> ContractProblems => Volatile.Read(ref _contractProblems);
 
     /// <summary>Gets the number of GetStaticMediaSources calls with a user.</summary>
     public long StaticCalls => Interlocked.Read(ref _staticCalls);
@@ -112,12 +169,99 @@ public sealed class DecoratorStats
     /// <summary>Gets the number of decisions held for Explain.</summary>
     public int DecisionCount => _decisions.Count;
 
-    /// <summary>Records that the media source manager was wrapped.</summary>
+    /// <summary>Records that Babelfin's registration replaced the media source manager registration. Says nothing about whether
+    /// Jellyfin uses it: another plugin may register its own manager later (see <see cref="Wrapped"/>).</summary>
     /// <param name="innerTypeName">The wrapped implementation's type name.</param>
-    public void MarkWrapped(string innerTypeName)
+    public void MarkRegistered(string innerTypeName)
     {
         _innerTypeName = innerTypeName ?? string.Empty;
-        _wrapped = true;
+        _registered = true;
+    }
+
+    /// <summary>
+    /// Arms the check behind <see cref="Wrapped"/>: called when Babelfin's wrapper has been created, so the container can answer
+    /// which manager it hands out.
+    /// </summary>
+    /// <param name="resolveManager">Resolves the media source manager from the server's services.</param>
+    /// <param name="logger">Logs the outcome once.</param>
+    internal void ArmWrapCheck(Func<object?> resolveManager, ILogger? logger)
+    {
+        _wrapLogger = logger;
+        Volatile.Write(ref _resolveManager, resolveManager);
+    }
+
+    /// <summary>
+    /// Resolves the media source manager and records whether Babelfin's wrapper is in its chain (see
+    /// <see cref="MediaSourceChain.ContainsBabelfin"/>). Logs "wrapped" once, or once a warning naming the type that replaced it.
+    /// Exceptions from <paramref name="resolveManager"/> propagate.
+    /// </summary>
+    /// <param name="resolveManager">Resolves the media source manager from the server's services.</param>
+    /// <param name="logger">Logger.</param>
+    /// <returns>True when Jellyfin hands out Babelfin's wrapper.</returns>
+    internal bool VerifyWrapped(Func<object?> resolveManager, ILogger? logger)
+    {
+        lock (_wrapGate)
+        {
+            return VerifyWrappedLocked(resolveManager, logger);
+        }
+    }
+
+    /// <summary>Records that Babelfin's wrapper couldn't be created (its factory already logged why): not wrapped, and no warning
+    /// about another component.</summary>
+    internal void MarkWrapFailed()
+    {
+        // No lock: this runs inside the container's factory, which a startup check holding _wrapGate may be waiting for.
+        Volatile.Write(ref _replacedLogged, true);
+        Volatile.Write(ref _wrapState, WrapMissing);
+    }
+
+    /// <summary>Adds a problem to <see cref="ContractProblems"/> unless it is already listed.</summary>
+    /// <param name="problem">The Jellyfin member and the Babelfin feature that is off because of it.</param>
+    /// <returns>True when it was added; false when it was already listed.</returns>
+    internal bool AddContractProblem(string problem)
+    {
+        lock (_problemGate)
+        {
+            var current = _contractProblems;
+            if (Array.IndexOf(current, problem) >= 0)
+            {
+                return false;
+            }
+
+            var next = new string[current.Length + 1];
+            current.CopyTo(next, 0);
+            next[^1] = problem;
+            Volatile.Write(ref _contractProblems, next);
+            return true;
+        }
+    }
+
+    private bool VerifyWrappedLocked(Func<object?> resolveManager, ILogger? logger)
+    {
+        if (!_registered)
+        {
+            // Nothing was registered to wrap; the startup filter already warned about that.
+            Volatile.Write(ref _wrapState, WrapMissing);
+            return false;
+        }
+
+        var resolved = resolveManager();
+        var wrapped = MediaSourceChain.ContainsBabelfin(resolved);
+        Volatile.Write(ref _wrapState, wrapped ? WrapConfirmed : WrapMissing);
+        if (wrapped && !_wrappedLogged && logger is not null)
+        {
+            _wrappedLogged = true;
+            logger.LogInformation("[Babelfin] Media source manager wrapped ({Inner})", _innerTypeName);
+        }
+        else if (!wrapped && !_replacedLogged && logger is not null)
+        {
+            _replacedLogged = true;
+            logger.LogWarning(
+                "[Babelfin] Another component replaced Jellyfin's media source manager with {Type} without keeping Babelfin's wrapper; Babelfin cannot choose default tracks until that is resolved",
+                resolved?.GetType().FullName ?? "nothing");
+        }
+
+        return wrapped;
     }
 
     /// <summary>Counts a GetStaticMediaSources call.</summary>

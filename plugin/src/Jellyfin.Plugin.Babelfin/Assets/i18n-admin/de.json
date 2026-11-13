@@ -4,6 +4,8 @@
   "page.enabled": "Aktiviert",
   "page.enabled.info": "Wenn ausgeschaltet, wählt Babelfin für niemanden mehr Spuren aus. Jellyfin wählt die Spuren dann so wie ohne Babelfin. Alle Einstellungen bleiben erhalten.",
   "page.notStarted": "Babelfin konnte nicht gestartet werden. Bitte das Serverprotokoll prüfen.",
+  "page.contractProblems": "Dieses Jellyfin-Update hat etwas geändert, auf das Babelfin angewiesen ist. Die unten aufgeführten Teile sind ausgeschaltet, bis Babelfin aktualisiert wird.",
+  "page.contractProblems.hint": "Bitte nach einer neueren Babelfin-Version suchen. Bis dahin funktioniert der Rest von Babelfin weiter.",
   "page.loadError": "Die Einstellungen konnten nicht geladen werden. Bitte die Seite neu laden.",
   "common.save": "Speichern",
   "common.cancel": "Abbrechen",

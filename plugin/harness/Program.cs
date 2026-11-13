@@ -1,4 +1,4 @@
-// Babelfin integration test host. Runs the plugin's DI wrapper, IMediaSourceManager decorator, index.html middleware,
+// Babelfin integration test host. Runs the plugin's DI wrapper, runtime-built IMediaSourceManager wrapper, index.html middleware,
 // controller and PlaybackInfo action filter the way Jellyfin 12.2 wires them, with fake server services and the
 // a self-contained companion middleware fixture. Usage: dotnet run -c Release -- <outdir>
 using System.IO.Compression;
@@ -191,15 +191,17 @@ foreach (var kind in new[] { "type", "factory", "instance" })
     var descriptors = services.Count(d => d.ServiceType == typeof(IMediaSourceManager));
     using var sp = services.BuildServiceProvider();
     var resolved = sp.GetRequiredService<IMediaSourceManager>();
-    var dec = resolved as BabelfinMediaSourceManager;
+    var dec = (object)resolved as BabelfinMediaSourceProxy;
     var stats = sp.GetRequiredService<DecoratorStats>();
     var all = sp.GetServices<IMediaSourceManager>().ToList();
     Check(descriptors == 1, $"[{kind}] exactly one IMediaSourceManager descriptor remains ({descriptors})");
-    Check(dec is not null && dec.Inner is FakeInnerMediaSourceManager && (kind != "instance" || ReferenceEquals(dec.Inner, instance)),
-        $"[{kind}] resolves to BabelfinMediaSourceManager wrapping the fake ({resolved.GetType().Name} -> {dec?.Inner.GetType().Name})");
+    Check(dec is not null && BabelfinMediaSourceProxy.IsBabelfin(resolved) && dec.Inner is FakeInnerMediaSourceManager && (kind != "instance" || ReferenceEquals(dec.Inner, instance)),
+        $"[{kind}] resolves to BabelfinMediaSourceProxy wrapping the fake ({resolved.GetType().Name} -> {dec?.Inner.GetType().Name})");
     Check(all.Count == 1 && ReferenceEquals(all[0], resolved), $"[{kind}] IEnumerable<IMediaSourceManager> yields one element ({all.Count})");
     Check(ReferenceEquals(resolved, sp.GetRequiredService<IMediaSourceManager>()), $"[{kind}] singleton kept (same instance twice)");
-    var lazy = typeof(BabelfinMediaSourceManager).GetField("_decider", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(dec) as LazyTrackDecider;
+    // The decider sits in the wrapper's TrackChoiceApplier.
+    var applier = typeof(BabelfinMediaSourceProxy).GetField("_applier", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(dec);
+    var lazy = typeof(TrackChoiceApplier).GetField("_decider", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(applier) as LazyTrackDecider;
     Check(lazy is { IsResolved: false }, $"[{kind}] the decider is not created with the manager (its graph needs IMediaSourceManager: an eager startup dependency cycle)");
     var collectionsResolved = sp.GetRequiredService<ICollectionManager>();
     Check(collectionsResolved is not null && lazy is { IsResolved: false }, $"[{kind}] a service whose graph needs IMediaSourceManager resolves without a cycle");
@@ -212,10 +214,11 @@ foreach (var kind in new[] { "type", "factory", "instance" })
     OtherPlugin.Wrap(services);
     new BfRegistrator().RegisterServices(services, fakeHost);
     using var sp = services.BuildServiceProvider();
-    var dec = sp.GetRequiredService<IMediaSourceManager>() as BabelfinMediaSourceManager;
+    var resolved = sp.GetRequiredService<IMediaSourceManager>();
+    var dec = (object)resolved as BabelfinMediaSourceProxy;
     var other = (object?)dec?.Inner as OtherPluginDecorator;
     var inner = other?.Inner as FakeInnerMediaSourceManager;
-    var sources = dec?.GetStaticMediaSources(slv, true, viewerOne);
+    var sources = dec is null ? null : resolved.GetStaticMediaSources(slv, true, viewerOne);
     Check(services.Count(d => d.ServiceType == typeof(IMediaSourceManager)) == 1 && dec is not null && other is not null && inner is not null,
         "chain of three: Babelfin -> OtherPluginDecorator -> FakeInner, one descriptor");
     Check(sources?.Count == 1 && other!.StaticCalls == 1 && inner!.Calls.Any(c => c.Name == "GetStaticMediaSources"), "calls go through every link of the chain");
@@ -254,7 +257,7 @@ foreach (var kind in new[] { "type", "factory", "instance" })
     var services = CoreServices(s => s.AddSingleton<IMediaSourceManager, FakeInnerMediaSourceManager>());
     new BfRegistrator().RegisterServices(services, fakeHost);
     var sp = services.BuildServiceProvider();
-    var inner = (FakeInnerMediaSourceManager)((BabelfinMediaSourceManager)sp.GetRequiredService<IMediaSourceManager>()).Inner;
+    var inner = (FakeInnerMediaSourceManager)((BabelfinMediaSourceProxy)(object)sp.GetRequiredService<IMediaSourceManager>()).Inner;
     var beforeDispose = inner.DisposeCount;
     sp.Dispose();
     Check(beforeDispose == 0 && inner.DisposeCount == 1, $"disposing the provider disposes the wrapped inner once ({inner.DisposeCount})");
@@ -272,8 +275,8 @@ ServiceProvider BuildDecorated(Action<IServiceCollection>? after = null)
 
 using (var sp = BuildDecorated())
 {
-    var msm = (BabelfinMediaSourceManager)sp.GetRequiredService<IMediaSourceManager>();
-    var fake = (FakeInnerMediaSourceManager)msm.Inner;
+    var msm = sp.GetRequiredService<IMediaSourceManager>();
+    var fake = (FakeInnerMediaSourceManager)((BabelfinMediaSourceProxy)(object)msm).Inner;
     var stats = sp.GetRequiredService<DecoratorStats>();
     string Idx(MediaSourceInfo s) => $"{s.DefaultAudioStreamIndex}/{s.DefaultSubtitleStreamIndex}";
 
@@ -342,11 +345,13 @@ using (var sp = BuildDecorated())
     await msm.CloseLiveStream("live-42");
     Check(fake.Last("CloseLiveStream") is { } c6 && (string)c6.Args[0]! == "live-42", "forwards CloseLiveStream(id)");
 
-    var map = typeof(BabelfinMediaSourceManager).GetInterfaceMap(typeof(IMediaSourceManager));
-    var interfaceMembers = typeof(IMediaSourceManager).GetMembers().Length;
-    var missing = map.InterfaceMethods.Where((m, i) => map.TargetMethods[i].DeclaringType != typeof(BabelfinMediaSourceManager) || !map.TargetMethods[i].IsPublic).Select(m => m.Name).ToList();
-    Check(interfaceMembers == map.InterfaceMethods.Length && missing.Count == 0,
-        $"decorator declares a public method for all {map.InterfaceMethods.Length} IMediaSourceManager members ({interfaceMembers} members by reflection){(missing.Count > 0 ? " missing: " + string.Join(", ", missing) : string.Empty)}");
+    // Jellyfin rejects a whole plugin whose types don't match its interfaces; the wrapper's type is therefore built at runtime
+    // against the server's IMediaSourceManager, and no plugin type implements the interface itself.
+    var implementing = typeof(BfPlugin).Assembly.GetTypes().Where(t => typeof(IMediaSourceManager).IsAssignableFrom(t)).Select(t => t.FullName).ToList();
+    Check(implementing.Count == 0 && msm.GetType().Assembly.IsDynamic && msm.GetType().IsSubclassOf(typeof(BabelfinMediaSourceProxy)),
+        $"no plugin type implements IMediaSourceManager{(implementing.Count > 0 ? " (found " + string.Join(", ", implementing) + ")" : string.Empty)}; the wrapper is a runtime-built {msm.GetType().Name} from {msm.GetType().Assembly.GetName().Name}");
+    var opened = await msm.OpenLiveStream(new LiveStreamRequest { UserId = viewerOne.Id, ItemId = slvId }, CancellationToken.None);
+    Check(opened is null && fake.Last("OpenLiveStream") is { } c7 && c7.Args[0] is LiveStreamRequest, "forwards OpenLiveStream(request) and returns the inner response (null here) unchanged");
 }
 
 using (var sp = BuildDecorated(s => s.AddSingleton<ITrackDecider, ThrowingDecider>()))
@@ -2732,6 +2737,10 @@ public class FakeLibraryManager : DispatchProxy
 
                 return result;
             }
+
+            case "get_IsScanRunning":
+                // The missing-titles report asks Jellyfin's own scan flag; no scan runs in the harness.
+                return false;
 
             case "GetVirtualFolders":
                 return Folders.Select(f => new VirtualFolderInfo { Name = f.Name, ItemId = f.Id.ToString("N"), CollectionType = f.CollectionType is null ? null : (MediaBrowser.Model.Entities.CollectionTypeOptions?)Enum.Parse<MediaBrowser.Model.Entities.CollectionTypeOptions>(f.CollectionType.Value.ToString(), true), Locations = Array.Empty<string>() }).ToList();

@@ -22,7 +22,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// A save whose Jellyfin remember flags could not be changed still succeeds, and says so: a <c>Warnings</c> list in the person's own answers and an
 /// <c>X-Babelfin-Warning</c> header on the person's and the admin's saves. Both are absent when the flags were updated.
 /// </summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class RememberFlagsWarningTests
 {
     private static MeController Me(ApiSafetyStore store, User user, ApiSafetyFlags flags)

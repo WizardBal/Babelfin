@@ -26,7 +26,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class SettingsAccessAndImportOutcomeTests
 {
     private static IProfileResolver Resolver(IPersonStore store) => CallProxy.Create<IProfileResolver>((method,args)=>method.Name=="Resolve"

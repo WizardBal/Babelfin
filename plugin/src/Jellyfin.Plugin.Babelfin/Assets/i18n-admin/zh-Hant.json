@@ -4,6 +4,8 @@
   "page.enabled": "啟用",
   "page.enabled.info": "關閉後，Babelfin 將不再為任何人選擇軌道，Jellyfin 會像沒有安裝 Babelfin 時一樣選擇軌道。所有設定都會保留。",
   "page.notStarted": "Babelfin 無法啟動。請檢查伺服器記錄檔。",
+  "page.contractProblems": "此 Jellyfin 更新變更了 Babelfin 所依賴的內容。在 Babelfin 更新之前，下列功能將處於關閉狀態。",
+  "page.contractProblems.hint": "請檢查是否有新版 Babelfin 發布。在此之前，Babelfin 的其他功能仍可正常使用。",
   "page.loadError": "無法載入設定。請重新載入頁面。",
   "common.save": "儲存",
   "common.cancel": "取消",

@@ -43,8 +43,10 @@ public sealed record DeviceCapabilities(bool SupportsTextSubtitles = true, bool 
 public sealed record ManualOverride(TrackDescriptor? Audio, bool SubtitlesOff, TrackDescriptor? Subtitle);
 
 /// <summary>One line of a decision's explanation trace.</summary>
-/// <param name="Code">A stable key for translation, one of <see cref="TraceCodes.All"/>.</param>
-/// <param name="Text">The English sentence.</param>
+/// <param name="Code">A stable key for the kind of line, one of <see cref="TraceCodes.All"/>.</param>
+/// <param name="Text">The English sentence; the only complete wording of the line.</param>
 /// <param name="TrackIndex">The stream index this line is about, if any.</param>
-/// <param name="Args">Named values used in <paramref name="Text"/> (for translation and for <see cref="Decision.Explain"/>).</param>
+/// <param name="Args">Some of the values named in <paramref name="Text"/>, for <see cref="Decision.Explain"/> and the admin tools. Many are English
+/// words (language names, kinds, provenance), and several lines keep their reason only in the text, so the code and these values are not
+/// enough to translate every line.</param>
 public sealed record TraceLine(string Code, string Text, int? TrackIndex = null, IReadOnlyDictionary<string, string>? Args = null);

@@ -101,13 +101,14 @@ public class ServiceRegistrator : IPluginServiceRegistrator
     }
 
     /// <summary>
-    /// Replaces the registered <see cref="IMediaSourceManager"/> with <see cref="BabelfinMediaSourceManager"/>
+    /// Replaces the registered <see cref="IMediaSourceManager"/> with a <see cref="BabelfinMediaSourceProxy"/>
     /// wrapping whatever was registered last (Jellyfin's own, or another plugin's wrapper).
-    /// Afterwards exactly one non-keyed registration exists.
+    /// Afterwards exactly one non-keyed registration exists. Only "registered" is recorded here: whether Jellyfin hands out the
+    /// wrapper is known once the container answers (<see cref="DecoratorStats.Wrapped"/>).
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="stats">Babelfin's counters.</param>
-    /// <returns>True when the manager was wrapped.</returns>
+    /// <returns>True when the wrapper was registered.</returns>
     internal static bool WrapMediaSourceManager(IServiceCollection services, DecoratorStats stats)
     {
         var existing = services.Where(d => d.ServiceType == typeof(IMediaSourceManager) && !d.IsKeyedService).ToList();
@@ -128,22 +129,40 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             sp =>
             {
                 var inner = CreateOriginal(sp, descriptor);
-                stats.MarkWrapped(inner.GetType().FullName ?? inner.GetType().Name);
-                // Only the inner manager is created here. The decider is resolved on the first decision: its graph needs
-                // IMediaSourceManager (through ICollectionManager → IProviderManager → ISubtitleManager), so resolving it in this
-                // factory is a circular dependency that stops Jellyfin from starting.
-                return new BabelfinMediaSourceManager(
-                    inner,
-                    new LazyTrackDecider(sp),
-                    stats,
-                    sp.GetRequiredService<ILoggerFactory>().CreateLogger<BabelfinMediaSourceManager>());
+                stats.MarkRegistered(inner.GetType().FullName ?? inner.GetType().Name);
+                var loggers = sp.GetRequiredService<ILoggerFactory>();
+                IMediaSourceManager wrapper;
+                try
+                {
+                    // Only the inner manager is created here. The decider is resolved on the first decision: its graph needs
+                    // IMediaSourceManager (through ICollectionManager → IProviderManager → ISubtitleManager), so resolving it in this
+                    // factory is a circular dependency that stops Jellyfin from starting. The user and library managers the wrapper
+                    // needs for opened media sources are resolved on first use for the same reason.
+                    wrapper = BabelfinMediaSourceProxy.Create(
+                        inner,
+                        new LazyTrackDecider(sp),
+                        stats,
+                        loggers.CreateLogger<BabelfinMediaSourceProxy>(),
+                        sp);
+                }
+                catch (Exception ex)
+                {
+                    // The wrapper is built at runtime; if that ever fails, Jellyfin must still get its media source manager.
+                    loggers.CreateLogger<ServiceRegistrator>().LogError(ex, "[Babelfin] Couldn't create the media source manager wrapper; Babelfin runs without choosing default tracks");
+                    stats.MarkWrapFailed();
+                    return inner;
+                }
+
+                // Answered on the first read of Wrapped (or after startup), never here: the container hasn't stored this result yet.
+                stats.ArmWrapCheck(() => sp.GetService(typeof(IMediaSourceManager)), loggers.CreateLogger<BabelfinStartupFilter>());
+                return wrapper;
             },
             descriptor.Lifetime));
 
         var name = descriptor.ImplementationType?.FullName
             ?? descriptor.ImplementationInstance?.GetType().FullName
             ?? "(factory)";
-        stats.MarkWrapped(name);
+        stats.MarkRegistered(name);
         return true;
     }
 
@@ -199,7 +218,7 @@ public sealed class GuardedPlaybackInfoFilter : IAsyncActionFilter, IAsyncResult
         try
         {
             if (context.ActionDescriptor is Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor action
-                && action.ActionName == "GetPostedPlaybackInfo" && action.ControllerName == "MediaInfo")
+                && action.ActionName == PlaybackInfoFilter.PostedPlaybackInfoActionName && action.ControllerName == PlaybackInfoFilter.MediaInfoControllerName)
             {
                 filter = ActivatorUtilities.CreateInstance<PlaybackInfoFilter>(context.HttpContext.RequestServices);
             }

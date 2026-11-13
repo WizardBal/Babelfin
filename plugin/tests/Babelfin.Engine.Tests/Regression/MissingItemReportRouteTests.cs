@@ -15,7 +15,7 @@ using Xunit;
 namespace Babelfin.Engine.Tests.Regression;
 
 /// <summary>The missing-item report: honest route names beside the old "prune" routes, and the scheduled task's stable identity.</summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class MissingItemReportRouteTests
 {
     [Fact]

@@ -17,7 +17,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// Import and Reset All refuse to overwrite server settings an admin changed meanwhile, but the apps playback discovers and stamps as seen are not admin
 /// changes; and when an import's server-settings save is refused, the real reason and code reach the caller.
 /// </summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class AdminConflictDiscoveryTests
 {
     private static readonly DateTime Seen = new(2026, 11, 12, 20, 45, 10, DateTimeKind.Utc);

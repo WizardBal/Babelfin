@@ -4,6 +4,8 @@
   "page.enabled": "Activado",
   "page.enabled.info": "Desactívalo para que Babelfin deje de elegir pistas para todos. Entonces Jellyfin elige las pistas como lo haría sin Babelfin. Se conservan todos los ajustes.",
   "page.notStarted": "Babelfin no pudo iniciarse. Revisa el registro del servidor.",
+  "page.contractProblems": "Esta actualización de Jellyfin cambió algo de lo que depende Babelfin. Las partes indicadas abajo están desactivadas hasta que se actualice Babelfin.",
+  "page.contractProblems.hint": "Busca una versión más reciente de Babelfin. Mientras tanto, el resto de Babelfin sigue funcionando.",
   "page.loadError": "No se pudo cargar la configuración. Recarga la página.",
   "common.save": "Guardar",
   "common.cancel": "Cancelar",

@@ -18,7 +18,7 @@ using Xunit;
 namespace Babelfin.Engine.Tests.Regression;
 
 /// <summary>Atomic server settings, durable renames and durable backups.</summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class StorageDurabilityTests
 {
     [Fact]

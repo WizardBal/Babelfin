@@ -22,7 +22,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class DeletedItemReportTests
 {
     internal static ILibraryManager ReadyLibrary(Guid present, Func<InternalItemsQuery, IReadOnlyList<BaseItem>>? query = null) => CallProxy.Create<ILibraryManager>((method, args) => method.Name switch

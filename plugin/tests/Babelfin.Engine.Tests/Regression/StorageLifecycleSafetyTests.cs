@@ -25,7 +25,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class StorageLifecycleSafetyTests
 {
     // Falling back to legacy invocation makes these reproduce the lost-field bugs before the optional contract exists.

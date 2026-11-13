@@ -301,7 +301,8 @@ function createServer(opts) {
         puts: [],
         userPuts: [],
         requests: [],
-        status: { version: '0.20.0.0', wrapped: opts.wrapped !== false, staticCalls: 98765, playbackCalls: 4321, applied: 777, decisionsCached: 55, lastUpgradeNote: UPGRADE_NOTE },
+        // opts.statusFields adds fields to the Admin/Status answer (contractProblems, its PascalCase spelling, ...).
+        status: Object.assign({ version: '0.20.0.0', wrapped: opts.wrapped !== false, staticCalls: 98765, playbackCalls: 4321, applied: 777, decisionsCached: 55, lastUpgradeNote: UPGRADE_NOTE }, opts.statusFields || {}),
         simPosts: [],
         jobs: {},
         activityQueries: [],
@@ -1673,6 +1674,54 @@ async function main() {
         const benAll = env2.page.querySelector('.bf-editor-row tr.bfui-table-row .bfui-table-audio select');
         eq([optionTexts(benAll)[0], hasOption(benAll, 'video')], ['Default (German)', true], 'an opinionated default reads "Default (…)" and offers Video default');
         ok(env2.consoleErrors.length === 0, 'no console errors on the second show', env2.consoleErrors);
+    }
+
+    // 15b. The Jellyfin names Babelfin relies on (Admin/Status contractProblems): a block next to the start error line, one item per
+    // server sentence, set as English text; hidden when the list is missing or empty.
+    section('15b Jellyfin contract problems');
+    {
+        const box = (e) => e.page.querySelector('#bfContractProblems');
+        const items = (e) => e.page.querySelectorAll('#bfContractProblems li');
+        const PROBLEMS = [
+            "the 'audioStreamIndex' argument of MediaInfo.GetPostedPlaybackInfo is missing: Babelfin's handling of PlaybackInfo requests (keeping, replacing or remembering the tracks an app asks for) is off",
+            'the <b>MediaSourceManager</b> member is missing: choosing tracks is off'
+        ];
+        const absent = await boot({});
+        ok(!!box(absent) && isHidden(box(absent)) && items(absent).length === 0, 'the contract block is hidden when the status has no contractProblems');
+        ok(box(absent).parentNode === absent.page.querySelector('#bfNotStarted').parentNode && box(absent).className === absent.page.querySelector('#bfNotStarted').className,
+            'it sits next to the start error line and looks like it');
+        for (const field of ['contractProblems', 'ContractProblems']) {
+            const empty = await boot({ statusFields: { [field]: [] } });
+            ok(isHidden(box(empty)) && items(empty).length === 0, 'hidden for an empty ' + field);
+            const e = await boot({ statusFields: { [field]: PROBLEMS } });
+            ok(!isHidden(box(e)), 'shown for a non-empty ' + field);
+            eq(items(e).map((li) => li.textContent), PROBLEMS, field + ': one list item per server sentence, in order');
+            ok(items(e).every((li) => li.children.length === 0) && box(e).querySelectorAll('b').length === 0, field + ': the sentences are text, "<b>" is not markup');
+            eq(box(e).querySelector('[data-i18n="page.contractProblems"]').textContent, en['page.contractProblems'], field + ': the heading');
+            eq(box(e).querySelector('[data-i18n="page.contractProblems.hint"]').textContent, en['page.contractProblems.hint'], field + ': the hint line');
+            const list = e.page.querySelector('#bfContractProblemList');
+            eq([list.getAttribute('lang'), list.getAttribute('dir')], ['en', 'ltr'], field + ': the list is marked English, left to right');
+            ok(isHidden(e.page.querySelector('#bfNotStarted')), field + ': the start error line stays hidden while Babelfin started');
+            eq(e.consoleErrors, [], field + ': no console errors');
+            // A later show repaints from that show's status: an empty list hides the block, a new list replaces the old items.
+            const reshow = async (status) => {
+                e.ctx.BabelfinDashboard.hide();
+                e.ctx.BabelfinDashboard.show(e.page, { pluginId: 'dc7f86a9-90f3-4282-93d9-424fb4c64b4d', status: status });
+                await settle(45);
+            };
+            await reshow({ version: '0.20.0.0', wrapped: true, [field]: [] });
+            ok(isHidden(box(e)) && items(e).length === 0, field + ': hidden again when the page is shown later with an empty list');
+            await reshow({ version: '0.20.0.0', wrapped: true, [field]: [PROBLEMS[1]] });
+            eq(items(e).map((li) => li.textContent), [PROBLEMS[1]], field + ': a later list replaces the earlier items');
+            await reshow(null);
+            ok(isHidden(box(e)) && items(e).length === 0, field + ': hidden when the status could not be loaded');
+        }
+        // In another language the heading and hint are translated; the server's sentences stay English.
+        const de = JSON.parse(fs.readFileSync(ASSETS + 'i18n-admin/de.json', 'utf8'));
+        const ger = await boot({ lang: 'de', statusFields: { contractProblems: PROBLEMS } });
+        eq([box(ger).querySelector('[data-i18n="page.contractProblems"]').textContent, box(ger).querySelector('[data-i18n="page.contractProblems.hint"]').textContent],
+            [de['page.contractProblems'], de['page.contractProblems.hint']], 'de: the heading and hint are translated');
+        eq(items(ger).map((li) => li.textContent), PROBLEMS, 'de: the server sentences are shown as sent');
     }
 
     // 16. An older ui.js: without libraryTable the sections say the files are out of date; without disclosure the groups are plain sections.

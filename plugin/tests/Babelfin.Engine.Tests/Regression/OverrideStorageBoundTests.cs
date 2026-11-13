@@ -21,7 +21,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// An override with neither explicit settings nor a remembered track change has no effect and is never stored, so an override list can't grow without
 /// bound through entries the 500-override cap doesn't count; and a save that re-sends a long list merges it in one pass over the stored entries.
 /// </summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class OverrideStorageBoundTests
 {
     private static readonly DateTime Now = new(2026, 11, 1, 12, 0, 0, DateTimeKind.Utc);

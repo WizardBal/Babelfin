@@ -4,6 +4,8 @@
   "page.enabled": "Enabled",
   "page.enabled.info": "Turn this off to stop Babelfin choosing tracks for everyone. Jellyfin then chooses tracks as it would without Babelfin. All settings are kept.",
   "page.notStarted": "Babelfin couldn't start. Check the server log.",
+  "page.contractProblems": "This Jellyfin update changed something Babelfin relies on. The parts listed below are off until Babelfin is updated.",
+  "page.contractProblems.hint": "Check for a newer Babelfin release. Until then, the rest of Babelfin keeps working.",
   "page.loadError": "The settings couldn't be loaded. Reload the page.",
   "common.save": "Save",
   "common.cancel": "Cancel",

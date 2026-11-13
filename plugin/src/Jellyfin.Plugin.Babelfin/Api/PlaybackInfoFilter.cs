@@ -99,7 +99,59 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     /// whose indices are ranked from the previous item's tracks.</summary>
     public static readonly TimeSpan PickerUseTime = TimeSpan.FromSeconds(5);
 
+    // Jellyfin's names this filter relies on. They are read by name (Jellyfin.Api can't be referenced), so the startup contract
+    // probe checks the same constants against the running server.
+
+    /// <summary>The controller of Jellyfin's PlaybackInfo action (MediaInfoController).</summary>
+    internal const string MediaInfoControllerName = "MediaInfo";
+
+    /// <summary>Jellyfin's action for <c>POST /Items/{itemId}/PlaybackInfo</c>.</summary>
+    internal const string PostedPlaybackInfoActionName = "GetPostedPlaybackInfo";
+
+    /// <summary>The action's item id argument.</summary>
+    internal const string ItemIdArgument = "itemId";
+
+    /// <summary>The action's user id argument.</summary>
+    internal const string UserIdArgument = "userId";
+
+    /// <summary>The action's audio index argument.</summary>
+    internal const string AudioStreamIndexArgument = "audioStreamIndex";
+
+    /// <summary>The action's subtitle index argument.</summary>
+    internal const string SubtitleStreamIndexArgument = "subtitleStreamIndex";
+
+    /// <summary>The action's media source id argument.</summary>
+    internal const string MediaSourceIdArgument = "mediaSourceId";
+
+    /// <summary>The action's request body argument (Jellyfin's PlaybackInfoDto).</summary>
+    internal const string PlaybackInfoDtoArgument = "playbackInfoDto";
+
+    /// <summary>PlaybackInfoDto's user id property.</summary>
+    internal const string DtoUserIdProperty = "UserId";
+
+    /// <summary>PlaybackInfoDto's audio index property.</summary>
+    internal const string DtoAudioStreamIndexProperty = "AudioStreamIndex";
+
+    /// <summary>PlaybackInfoDto's subtitle index property.</summary>
+    internal const string DtoSubtitleStreamIndexProperty = "SubtitleStreamIndex";
+
+    /// <summary>PlaybackInfoDto's media source id property.</summary>
+    internal const string DtoMediaSourceIdProperty = "MediaSourceId";
+
+    /// <summary>Every action argument the filter reads or writes.</summary>
+    internal static readonly IReadOnlyList<string> ActionArgumentNames = new[]
+    {
+        ItemIdArgument, UserIdArgument, AudioStreamIndexArgument, SubtitleStreamIndexArgument, MediaSourceIdArgument, PlaybackInfoDtoArgument,
+    };
+
+    /// <summary>Every PlaybackInfoDto property the filter reads or writes.</summary>
+    internal static readonly IReadOnlyList<string> DtoPropertyNames = new[]
+    {
+        DtoUserIdProperty, DtoAudioStreamIndexProperty, DtoSubtitleStreamIndexProperty, DtoMediaSourceIdProperty,
+    };
+
     private static readonly TimeSpan SeenInterval = TimeSpan.FromHours(1);
+    private static int _staticSourcesChangedWarned;
     private static readonly ConcurrentDictionary<string, DateTime> SeenMarks = new(StringComparer.OrdinalIgnoreCase);
     private static readonly object ConfigLock = new();
     private static readonly ConditionalWeakTable<PluginConfiguration, DiscoverySave> DiscoverySaves = new();
@@ -107,6 +159,18 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     private sealed class DiscoverySave
     {
         public DateTime At { get; set; }
+    }
+
+    /// <summary>
+    /// Exists for tests only: forgets the process-wide state this filter keeps between requests (the per-app "seen" marks, the
+    /// discovery save times and the once-only changed-member warning), so one test's requests can't change what the next one sees.
+    /// The server never calls it.
+    /// </summary>
+    internal static void ResetForTests()
+    {
+        SeenMarks.Clear();
+        DiscoverySaves.Clear();
+        Interlocked.Exchange(ref _staticSourcesChangedWarned, 0);
     }
 
     // A PlaybackInfo request as read (ReadRequest), before any slow lookup. ObservedAudio and ObservedSubtitle are the indices
@@ -285,8 +349,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         try
         {
             if (context.ActionDescriptor is ControllerActionDescriptor action
-                && action.ActionName == "GetPostedPlaybackInfo"
-                && action.ControllerName == "MediaInfo")
+                && action.ActionName == PostedPlaybackInfoActionName
+                && action.ControllerName == MediaInfoControllerName)
             {
                 Handle(context);
             }
@@ -348,7 +412,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         }
 
         var args = context.ActionArguments;
-        if (!args.TryGetValue("itemId", out var itemIdValue) || itemIdValue is not Guid itemId || itemId == Guid.Empty)
+        if (!args.TryGetValue(ItemIdArgument, out var itemIdValue) || itemIdValue is not Guid itemId || itemId == Guid.Empty)
         {
             return null;
         }
@@ -360,10 +424,10 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             return null;
         }
 
-        args.TryGetValue("playbackInfoDto", out var dto);
+        args.TryGetValue(PlaybackInfoDtoArgument, out var dto);
 
         // An admin asking on someone else's behalf: Jellyfin answers for that person, so stay out.
-        var requestedUser = Get<Guid?>(args, "userId") ?? GetDtoValue<Guid?>(dto, "UserId");
+        var requestedUser = Get<Guid?>(args, UserIdArgument) ?? GetDtoValue<Guid?>(dto, DtoUserIdProperty);
         if (requestedUser.HasValue && requestedUser.Value != Guid.Empty && requestedUser.Value != userId.Value)
         {
             return null;
@@ -388,19 +452,19 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         }
 
         var item = _libraryManager.GetItemById<BaseItem>(itemId, user);
-        if (item is null || !BabelfinMediaSourceManager.CanChooseTracks(item))
+        if (item is null || !TrackChoiceApplier.CanChooseTracks(item))
         {
             return null;
         }
 
         var mode = AppModeFor(config, client);
 
-        var askedAudio = Get<int?>(args, "audioStreamIndex") ?? GetDtoValue<int?>(dto, "AudioStreamIndex");
-        var askedSubtitle = Get<int?>(args, "subtitleStreamIndex") ?? GetDtoValue<int?>(dto, "SubtitleStreamIndex");
-        var mediaSourceId = Get<string>(args, "mediaSourceId");
+        var askedAudio = Get<int?>(args, AudioStreamIndexArgument) ?? GetDtoValue<int?>(dto, DtoAudioStreamIndexProperty);
+        var askedSubtitle = Get<int?>(args, SubtitleStreamIndexArgument) ?? GetDtoValue<int?>(dto, DtoSubtitleStreamIndexProperty);
+        var mediaSourceId = Get<string>(args, MediaSourceIdArgument);
         if (string.IsNullOrEmpty(mediaSourceId))
         {
-            mediaSourceId = GetDtoValue<string>(dto, "MediaSourceId");
+            mediaSourceId = GetDtoValue<string>(dto, DtoMediaSourceIdProperty);
         }
 
         return new PlaybackInfoRequest(
@@ -434,7 +498,22 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         var mediaSourceId = request.MediaSourceId;
 
         // This internal lookup changes diagnostic decisions, never the map of actual responses.
-        var sources = _mediaSourceManager.GetStaticMediaSources(item, true, user);
+        IReadOnlyList<MediaSourceInfo>? sources;
+        try
+        {
+            sources = StaticSources(item, user);
+        }
+        catch (Exception ex) when (ex is MissingMethodException || ex is MissingMemberException || ex is TypeLoadException)
+        {
+            // Jellyfin changed the member: no sources, so the request is left unchanged, as for any failed lookup.
+            if (Interlocked.Exchange(ref _staticSourcesChangedWarned, 1) == 0)
+            {
+                _logger.LogWarning(ex, "[Babelfin] Jellyfin changed IMediaSourceManager.GetStaticMediaSources; PlaybackInfo requests are left unchanged until Babelfin is updated");
+            }
+
+            return null;
+        }
+
         if (sources is null || sources.Count == 0)
         {
             return null;
@@ -872,24 +951,30 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         return (true, acceptAudio, acceptSubtitle);
     }
 
+    // The call into Jellyfin's interface is bound when this method is compiled; kept apart so a member Jellyfin changed throws
+    // MissingMethodException at the caller's try instead of failing the method that handles the request.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IReadOnlyList<MediaSourceInfo>? StaticSources(BaseItem item, User user)
+        => _mediaSourceManager.GetStaticMediaSources(item, true, user);
+
     private void Replace(IDictionary<string, object?> args, object? dto, MediaSourceInfo source, string? setSourceId, bool audio, bool subtitle)
     {
         if (setSourceId is not null)
         {
-            args["mediaSourceId"] = setSourceId;
-            SetDtoValue(dto, "MediaSourceId", setSourceId);
+            args[MediaSourceIdArgument] = setSourceId;
+            SetDtoValue(dto, DtoMediaSourceIdProperty, setSourceId);
         }
 
         if (audio && source.DefaultAudioStreamIndex.HasValue)
         {
-            args["audioStreamIndex"] = source.DefaultAudioStreamIndex;
-            SetDtoValue(dto, "AudioStreamIndex", source.DefaultAudioStreamIndex);
+            args[AudioStreamIndexArgument] = source.DefaultAudioStreamIndex;
+            SetDtoValue(dto, DtoAudioStreamIndexProperty, source.DefaultAudioStreamIndex);
         }
 
         if (subtitle && source.DefaultSubtitleStreamIndex.HasValue)
         {
-            args["subtitleStreamIndex"] = source.DefaultSubtitleStreamIndex;
-            SetDtoValue(dto, "SubtitleStreamIndex", source.DefaultSubtitleStreamIndex);
+            args[SubtitleStreamIndexArgument] = source.DefaultSubtitleStreamIndex;
+            SetDtoValue(dto, DtoSubtitleStreamIndexProperty, source.DefaultSubtitleStreamIndex);
         }
     }
 

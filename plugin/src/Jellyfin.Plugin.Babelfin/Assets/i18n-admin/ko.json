@@ -4,6 +4,8 @@
   "page.enabled": "사용",
   "page.enabled.info": "끄면 Babelfin이 모든 사용자의 트랙 선택을 멈춥니다. 그러면 Babelfin이 없을 때처럼 Jellyfin이 트랙을 선택합니다. 모든 설정은 그대로 유지됩니다.",
   "page.notStarted": "Babelfin을 시작하지 못했습니다. 서버 로그를 확인하세요.",
+  "page.contractProblems": "이번 Jellyfin 업데이트로 Babelfin이 의존하는 부분이 변경되었습니다. Babelfin이 업데이트될 때까지 아래 나열된 기능은 꺼집니다.",
+  "page.contractProblems.hint": "더 새로운 Babelfin 릴리스가 있는지 확인하세요. 그동안에도 Babelfin의 나머지 기능은 계속 작동합니다.",
   "page.loadError": "설정을 불러오지 못했습니다. 페이지를 새로 고치세요.",
   "common.save": "저장",
   "common.cancel": "취소",

@@ -4,6 +4,8 @@
   "page.enabled": "Ativado",
   "page.enabled.info": "Desative esta opção para que o Babelfin pare de escolher faixas para todos. O Jellyfin passa então a escolher as faixas como faria sem o Babelfin. Todas as configurações são mantidas.",
   "page.notStarted": "Não foi possível iniciar o Babelfin. Verifique o log do servidor.",
+  "page.contractProblems": "Esta atualização do Jellyfin alterou algo de que o Babelfin depende. As partes listadas abaixo ficam desativadas até que o Babelfin seja atualizado.",
+  "page.contractProblems.hint": "Verifique se há uma versão mais recente do Babelfin. Até lá, o restante do Babelfin continua funcionando.",
   "page.loadError": "Não foi possível carregar as configurações. Recarregue a página.",
   "common.save": "Salvar",
   "common.cancel": "Cancelar",

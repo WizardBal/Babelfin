@@ -18,7 +18,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// Uninstalling puts back what Babelfin changed in Jellyfin before the plugin is removed: compatibility writes stop, then every person's remember
 /// flags are restored, then the compatibility selections are undone. Nothing throws, and a step still running is not cancelled.
 /// </summary>
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class PluginUninstallTests
 {
     private sealed class Recorder

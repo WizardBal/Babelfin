@@ -24,7 +24,9 @@ For removal, uninstall through Jellyfin while Babelfin is loaded, then restart a
 
 ## If Babelfin cannot load after a Jellyfin upgrade
 
-For each person whose **Turn off Jellyfin's "based on previous item" track settings** switch is on, Babelfin turns off Jellyfin's "Set audio track based on previous item" and "Set subtitle track based on previous item". It records the original values in that person's settings file and puts them back only while it runs. If a Jellyfin upgrade stops loading Babelfin (**Dashboard → Plugins** shows it as **Not supported**), nothing puts them back.
+For each person whose **Turn off Jellyfin's "based on previous item" track settings** switch is on, Babelfin turns off Jellyfin's "Set audio track based on previous item" and "Set subtitle track based on previous item". It records the original values in that person's settings file and puts them back only while it runs. If a Jellyfin upgrade stops loading Babelfin (**Dashboard → Plugins** shows it as **Not supported**), nothing puts them back: those two settings stay off for those people until they are restored as described below.
+
+Babelfin chooses default tracks by wrapping Jellyfin's media source manager. From this version, that wrapper is built when Jellyfin starts, against the media source manager interface of the running Jellyfin, so a change to that interface no longer stops Jellyfin from loading Babelfin. If Jellyfin changes one of the few members Babelfin acts on, Babelfin logs a warning and passes those calls through unchanged. That change, and any other Jellyfin member Babelfin finds missing at startup, is listed in `contractProblems` of `GET Admin/Status` (see the [HTTP API](API.md)). Other changes in Jellyfin can still make it mark Babelfin as **Not supported**; the steps below apply then.
 
 Before upgrading Jellyfin, turn Babelfin's server **Enabled** switch off. This restores everyone's two settings. Upgrade Jellyfin, then turn the switch on again once Babelfin shows **Active** in **Dashboard → Plugins**.
 

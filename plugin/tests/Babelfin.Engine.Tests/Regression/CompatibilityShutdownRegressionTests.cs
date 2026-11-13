@@ -22,7 +22,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class CompatibilityShutdownRegressionTests
 {
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);

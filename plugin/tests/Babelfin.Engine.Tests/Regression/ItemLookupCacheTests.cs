@@ -29,7 +29,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class ItemLookupCacheTests
 {
     [Theory]
@@ -215,7 +215,7 @@ public sealed class ItemLookupCacheTests
         var inner = CallProxy.Create<IMediaSourceManager>((m, _) => m.Name == "GetStaticMediaSources" ? new[] { source } : null).Proxy;
         var decider = CallProxy.Create<ITrackDecider>((m, _) => { f.Builder.Build(item, f.User); return null; }).Proxy;
         var stats = new DecoratorStats();
-        var wrapper = new BabelfinMediaSourceManager(inner, decider, stats, NullLogger<BabelfinMediaSourceManager>.Instance);
+        var wrapper = BabelfinMediaSourceProxy.Create(inner, decider, stats, NullLogger<BabelfinMediaSourceProxy>.Instance);
         var result = wrapper.GetStaticMediaSources(item, true, f.User);
         Assert.Equal(1, result[0].DefaultAudioStreamIndex);
         Assert.Equal(-1, result[0].DefaultSubtitleStreamIndex);

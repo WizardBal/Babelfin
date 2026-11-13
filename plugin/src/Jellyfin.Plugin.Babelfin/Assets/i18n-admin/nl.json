@@ -4,6 +4,8 @@
   "page.enabled": "Ingeschakeld",
   "page.enabled.info": "Zet dit uit om Babelfin voor niemand meer sporen te laten kiezen. Jellyfin kiest de sporen dan zoals zonder Babelfin. Alle instellingen blijven bewaard.",
   "page.notStarted": "Babelfin kon niet starten. Bekijk het serverlogboek.",
+  "page.contractProblems": "Deze Jellyfin-update heeft iets gewijzigd waarop Babelfin vertrouwt. De onderdelen hieronder staan uit totdat Babelfin is bijgewerkt.",
+  "page.contractProblems.hint": "Kijk of er een nieuwere Babelfin-release is. Tot die tijd blijft de rest van Babelfin gewoon werken.",
   "page.loadError": "De instellingen konden niet worden geladen. Laad de pagina opnieuw.",
   "common.save": "Opslaan",
   "common.cancel": "Annuleren",

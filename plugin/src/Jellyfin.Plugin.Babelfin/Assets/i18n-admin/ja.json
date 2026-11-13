@@ -4,6 +4,8 @@
   "page.enabled": "有効",
   "page.enabled.info": "オフにすると、Babelfin は誰のトラックも選ばなくなり、Babelfin がない場合と同じように Jellyfin がトラックを選びます。設定はすべて保持されます。",
   "page.notStarted": "Babelfin を起動できませんでした。サーバーログを確認してください。",
+  "page.contractProblems": "この Jellyfin の更新で、Babelfin が依存している部分が変更されました。Babelfin が更新されるまで、以下の機能はオフになります。",
+  "page.contractProblems.hint": "新しい Babelfin のリリースがないか確認してください。それまでの間も、Babelfin のその他の機能は引き続き動作します。",
   "page.loadError": "設定を読み込めませんでした。ページを再読み込みしてください。",
   "common.save": "保存",
   "common.cancel": "キャンセル",

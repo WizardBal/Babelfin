@@ -28,10 +28,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[CollectionDefinition("Preservation safety globals", DisableParallelization = true)]
-public sealed class PreservationSafetyGlobalCollection { }
-
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class PreservationSafetyTests : IDisposable
 {
     private static readonly FieldInfo InstanceField = typeof(Plugin).GetField("<Instance>k__BackingField", BindingFlags.Static | BindingFlags.NonPublic)!;

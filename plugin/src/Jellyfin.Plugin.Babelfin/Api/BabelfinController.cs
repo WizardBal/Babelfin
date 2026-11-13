@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Babelfin.Configuration;
 using Jellyfin.Plugin.Babelfin.Library;
@@ -26,6 +28,8 @@ namespace Jellyfin.Plugin.Babelfin.Api;
 [Route("Babelfin")]
 public class BabelfinController : ControllerBase
 {
+    private static int _staticSourcesChangedWarned;
+
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly IMediaSourceManager _mediaSourceManager;
@@ -133,7 +137,18 @@ public class BabelfinController : ControllerBase
             return NotFound();
         }
 
-        var sources = _mediaSourceManager.GetStaticMediaSources(item, true, user) ?? Array.Empty<MediaBrowser.Model.Dto.MediaSourceInfo>();
+        IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> sources;
+        try
+        {
+            sources = StaticSources(item, user) ?? Array.Empty<MediaBrowser.Model.Dto.MediaSourceInfo>();
+        }
+        catch (Exception ex) when (ex is MissingMethodException || ex is MissingMemberException || ex is TypeLoadException)
+        {
+            // Jellyfin changed the member: no sources, so the answer is empty, as for an item without media sources.
+            WarnStaticSourcesChanged(ex);
+            sources = Array.Empty<MediaBrowser.Model.Dto.MediaSourceInfo>();
+        }
+
         var result = sources
             .Where(s => string.IsNullOrEmpty(mediaSourceId) || string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase))
             .Select(s =>
@@ -247,12 +262,18 @@ public class BabelfinController : ControllerBase
         IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo> sources;
         try
         {
-            sources = _mediaSourceManager.GetStaticMediaSources(forItem, true, user) ?? Array.Empty<MediaBrowser.Model.Dto.MediaSourceInfo>();
+            sources = StaticSources(forItem, user) ?? Array.Empty<MediaBrowser.Model.Dto.MediaSourceInfo>();
         }
         catch (ArgumentException)
         {
             // Jellyfin refuses items it considers unplayable; no chip for them.
             return Ok(Array.Empty<ChoiceDto>());
+        }
+        catch (Exception ex) when (ex is MissingMethodException || ex is MissingMemberException || ex is TypeLoadException)
+        {
+            // Jellyfin changed the member: no sources, so no chip, as for an item without media sources.
+            WarnStaticSourcesChanged(ex);
+            sources = Array.Empty<MediaBrowser.Model.Dto.MediaSourceInfo>();
         }
 
         item = forItem;
@@ -337,6 +358,23 @@ public class BabelfinController : ControllerBase
             baseUrl = _host.BaseUrl,
             hostsWebClient = _configuration.GetValue<bool>("hostwebclient"),
             hostSettingsRead = _host.Resolved,
+            contractProblems = _stats.ContractProblems,
         });
+    }
+
+    // The call into Jellyfin's interface is bound when this method is compiled; kept apart so a member Jellyfin changed throws
+    // MissingMethodException at the caller's try instead of failing the action that handles the request.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IReadOnlyList<MediaBrowser.Model.Dto.MediaSourceInfo>? StaticSources(BaseItem item, Jellyfin.Database.Implementations.Entities.User user)
+        => _mediaSourceManager.GetStaticMediaSources(item, true, user);
+
+    // Once per process: the controller has no logger of its own, so it asks the request's services, as the Choice action does.
+    private void WarnStaticSourcesChanged(Exception ex)
+    {
+        if (Interlocked.Exchange(ref _staticSourcesChangedWarned, 1) == 0)
+        {
+            (HttpContext?.RequestServices?.GetService(typeof(ILogger<BabelfinController>)) as ILogger<BabelfinController>)
+                ?.LogWarning(ex, "[Babelfin] Jellyfin changed IMediaSourceManager.GetStaticMediaSources; Explain and the item chip show no sources until Babelfin is updated");
+        }
     }
 }

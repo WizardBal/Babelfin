@@ -4,6 +4,8 @@
   "page.enabled": "Attivato",
   "page.enabled.info": "Disattiva questa opzione perché Babelfin smetta di scegliere le tracce per tutti. Jellyfin sceglierà quindi le tracce come farebbe senza Babelfin. Tutte le impostazioni vengono conservate.",
   "page.notStarted": "Babelfin non è riuscito ad avviarsi. Controlla il registro del server.",
+  "page.contractProblems": "Questo aggiornamento di Jellyfin ha modificato qualcosa su cui Babelfin si basa. Le parti elencate qui sotto restano disattivate finché Babelfin non viene aggiornato.",
+  "page.contractProblems.hint": "Controlla se è disponibile una versione più recente di Babelfin. Nel frattempo, il resto di Babelfin continua a funzionare.",
   "page.loadError": "Impossibile caricare le impostazioni. Ricarica la pagina.",
   "common.save": "Salva",
   "common.cancel": "Annulla",

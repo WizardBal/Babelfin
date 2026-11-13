@@ -42,7 +42,7 @@ namespace Babelfin.Engine.Tests.Regression;
 
 // These tests describe user-visible event sequences. Time is controlled independently of
 // the monitor; no assertion derives its expected result from the implementation's flags.
-[Collection("Playback response safety globals")]
+[Collection("Babelfin process globals")]
 public sealed partial class PlaybackBoundaryAdversarialTests
 {
     private static readonly DateTime T0 = new(2026, 10, 23, 18, 0, 0, DateTimeKind.Utc);

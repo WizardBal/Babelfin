@@ -2,7 +2,11 @@ using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 
-/// <summary>The fixed set of <see cref="TraceLine.Code"/> values (stable keys for translation).</summary>
+/// <summary>
+/// The fixed set of <see cref="TraceLine.Code"/> values: stable keys for what kind of line it is, which <see cref="Decision.Explain"/> and the
+/// admin tools match on. A code with its arguments isn't enough to rebuild or translate every sentence: several lines carry reasons only in
+/// their English text, and many argument values are English words.
+/// </summary>
 public static class TraceCodes
 {
     /// <summary>A language string in the profile or item facts isn't recognised and was ignored.</summary>

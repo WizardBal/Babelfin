@@ -17,7 +17,7 @@ python -m unittest tools.tests.test_package tools.tests.test_source_archive tool
 python -I tools/test_gitignore.py
 ```
 
-The [UI smoke suites](../tools/tests/ui-smoke/README.md) check explicit and omitted JSON nulls, translations and wording. CI runs Windows and Linux independently and compares plugin DLL hashes. The binding check loads the plugin with the Jellyfin 12.2.0 and 12.4.0 packages (set `JellyfinVersion` to choose one), fails on any Jellyfin interface member the plugin leaves to a default body, and compiles every plugin method.
+The [UI smoke suites](../tools/tests/ui-smoke/README.md) check explicit and omitted JSON nulls, translations and wording. CI runs Windows and Linux independently and compares plugin DLL hashes. The binding check loads the plugin with the Jellyfin 12.2.0 and 12.4.0 packages (set `JellyfinVersion` to choose one), fails on any Jellyfin interface member the plugin leaves to a default body and on any plugin type that implements `IMediaSourceManager` (the media source manager wrapper is built at runtime with `DispatchProxy`), checks that the wrapper applies the choice, forwards other members and their exceptions unchanged, and compiles every plugin method.
 
 For server and browser playback checks, the rig starts a disposable Jellyfin server, installs the plugin, generates media with `tools/rig/make_media.py` when the media folder doesn't exist, and runs the API checks, then the browser tests with `--e2e`. On Windows, use a local portable Jellyfin runtime:
 

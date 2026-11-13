@@ -4,6 +4,8 @@
   "page.enabled": "Włączone",
   "page.enabled.info": "Wyłącz, aby Babelfin przestał wybierać ścieżki dla wszystkich. Jellyfin będzie wtedy wybierać ścieżki tak jak bez Babelfin. Wszystkie ustawienia zostaną zachowane.",
   "page.notStarted": "Nie udało się uruchomić Babelfin. Sprawdź dziennik serwera.",
+  "page.contractProblems": "Ta aktualizacja Jellyfin zmieniła coś, na czym opiera się Babelfin. Wymienione poniżej funkcje są wyłączone do czasu aktualizacji Babelfin.",
+  "page.contractProblems.hint": "Sprawdź, czy jest dostępna nowsza wersja Babelfin. Do tego czasu pozostałe funkcje Babelfin działają normalnie.",
   "page.loadError": "Nie udało się wczytać ustawień. Odśwież stronę.",
   "common.save": "Zapisz",
   "common.cancel": "Anuluj",
