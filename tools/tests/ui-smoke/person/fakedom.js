@@ -340,7 +340,8 @@ class Element extends Node {
         return out;
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
-    focus() { this.ownerDocument.activeElement = this; }
+    // As in a browser: a disabled control or an element inside [hidden] can't take focus (the call does nothing).
+    focus() { if (focusable(this)) { this.ownerDocument.activeElement = this; } }
     blur() { if (this.ownerDocument.activeElement === this) { this.ownerDocument.activeElement = this.ownerDocument.body; } }
     select() {}
     scrollIntoView() { this.ownerDocument.scrolledTo = this; }
@@ -360,7 +361,24 @@ class Element extends Node {
     }
 }
 
+// The controls the disabled attribute applies to.
+const DISABLEABLE = ['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTGROUP', 'OPTION', 'FIELDSET'];
+
+function focusable(el) {
+    if (DISABLEABLE.indexOf(el.tagName) >= 0 && el.disabled) { return false; }
+    for (let n = el; n && n.nodeType === 1; n = n.parentNode) {
+        if (n.hidden) { return false; }
+    }
+    return true;
+}
+
 class Document extends Node {
+    // A focused element that becomes disabled or hidden loses focus to the body (the browser's focus fixup).
+    get activeElement() {
+        const active = this._activeElement;
+        return active && active !== this.body && active.nodeType === 1 && !focusable(active) ? this.body : active;
+    }
+    set activeElement(value) { this._activeElement = value; }
     constructor() {
         super(null);
         this.ownerDocument = this;

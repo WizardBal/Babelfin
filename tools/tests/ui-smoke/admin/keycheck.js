@@ -26,7 +26,13 @@ const dyn = {
     'kind.': ['full', 'partial', 'sdh'],
     'activityKind.': ['override-created', 'manual-trusted', 'correction-sent', 'settings-changed', 'jellyfin-setting-changed', 'restored'],
     'backup.matched.': ['id', 'name'],
-    'backup.action.': ['create', 'update', 'skip']
+    'backup.action.': ['create', 'update', 'skip'],
+    // The import preview's changed sections (ImportPlanner.Sections in Api/ImportExport.cs).
+    'backup.section.': ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'appModes',
+        'playbackTimings', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn', 'newUserTemplate', 'starter', 'keywords',
+        'languageAliases', 'libraryFactsRefreshDays', 'retired'],
+    // A person save's warnings (the X-Babelfin-Warning codes).
+    'warning.': require('../shared/warning-codes').slice()
 };
 for (const p in dyn) {
     if (js.indexOf("'" + p + "'") < 0) { console.log('family no longer built: ' + p); process.exitCode = 1; }

@@ -230,7 +230,7 @@
   "ui.genres.limit": "Du kannst bis zu 100 Genre-Zeilen hinzufügen.",
   "ui.genres.duplicate": "Für dieses Genre gibt es bereits eine Zeile.",
   "app.noChoices": "Es wurden noch keine Audio- oder Untertiteleinstellungen festgelegt.",
-  "conflict.message": "{name} hat {fields} geändert, während du sie bearbeitet hast.",
+  "conflict.message": "{name} hat während deiner Bearbeitung {fields} geändert.",
   "conflict.someone": "Eine andere Person",
   "conflict.admin": "Ein Administrator",
   "conflict.settings": "Einstellungen",
@@ -260,8 +260,12 @@
   "api.empty-import": "Die Datei enthält keine importierbaren Einstellungen.",
   "api.invalid-import": "Format oder Aufbau des Imports sind ungültig. Prüfe die Datei.",
   "api.invalid-override-scope": "Lege Mediathek-Vorgaben in den Einstellungen fest.",
-  "api.invalid-override-target": "Wähle eine Serie, Staffel, einen Film oder ein Video mit eigener Vorgabe aus.",
+  "api.invalid-override-target": "Wähle eine Serie, eine Staffel, einen Film oder ein Video, für das eine Ausnahme möglich ist.",
   "api.invalid-collection-target": "Wähle eine Sammlung und einen zugehörigen Titel aus.",
   "api.burned-in-limit": "Das Limit von 200 Kennzeichnungen für eingebrannte Untertitel wurde erreicht.",
-  "api.override-limit": "Das Limit von 500 eigenen Vorgaben wurde erreicht."
+  "api.override-limit": "Das Limit von 500 Ausnahmen wurde erreicht.",
+  "api.request-too-large": "Die Datei oder Anfrage ist zu groß.",
+  "api.request-failed": "Die Anfrage konnte nicht verarbeitet werden. Versuche es erneut.",
+  "warning.remember-flags-not-changed": "Deine Einstellungen wurden gespeichert, aber Jellyfins eigene Spureinstellungen „auf Basis des letzten Objekts“ konnten nicht geändert werden. Babelfin versucht es beim nächsten Speichern erneut.",
+  "warning.remember-flags-not-restored": "Deine Einstellungen wurden gespeichert, aber Jellyfins eigene Spureinstellungen „auf Basis des letzten Objekts“ konnten nicht wiederhergestellt werden. Babelfin versucht es beim nächsten Speichern erneut."
 }

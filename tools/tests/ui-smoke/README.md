@@ -21,6 +21,7 @@ Coverage and maintained files
 - `person/smoke.js`, `person/fakedom.js`: person UI, settings round trips, accessibility, translations, genre editing, overrides, deferred optional status, errors and saves.
 - `admin/test.js`, `admin/fakedom.js`: admin defaults and People editor, concurrent settings preservation, explicit genre priority through Save, optional status and unchanged admin behavior.
 - `person/keycheck-person.js`, `admin/keycheck.js`, `person/validate-i18n.js`, `admin/validate.js`: used/missing/retired translation keys, dynamic key families, locale parity and wording. Consistent LF or CRLF is accepted; malformed or mixed endings are rejected by the admin formatting check.
+- `shared/glossary.json`, `shared/glossary-check.js`: per-locale required terms for library, collection, embedded, burned-in and signs and songs, checked by both i18n validators.
 - `shared/contracts.js`, `shared/target.js`, `shared/languages.js`: common feature contracts, portable source resolution and runtime guard, and the language fixture derived from the selected engine source.
 - The library-choice contract matrix checks exact stored values, change events and refresh behavior independently of the UI implementation. The single-choice editor is also compared with the library table.
 - `run.py`: both suites with explicit nulls and omitted nulls, all four validators, optional semantic negative checks, and source-stability reporting.

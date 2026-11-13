@@ -263,5 +263,9 @@
   "api.invalid-override-target": "Choose a show, season, movie or video that supports an override.",
   "api.invalid-collection-target": "Choose a collection and an item that belongs to it.",
   "api.burned-in-limit": "The limit of 200 burned-in subtitle flags has been reached.",
-  "api.override-limit": "The limit of 500 overrides has been reached."
+  "api.override-limit": "The limit of 500 overrides has been reached.",
+  "api.request-too-large": "The file or request is too large.",
+  "api.request-failed": "The request could not be processed. Try again.",
+  "warning.remember-flags-not-changed": "Your settings were saved, but Jellyfin's own \"based on previous item\" track settings could not be changed. Babelfin will try again the next time you save.",
+  "warning.remember-flags-not-restored": "Your settings were saved, but Jellyfin's own \"based on previous item\" track settings could not be put back. Babelfin will try again the next time you save."
 }

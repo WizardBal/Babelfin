@@ -52,7 +52,7 @@ function environment(DocumentClass = Document) {
     const context = vm.createContext(window);
     return { window, document, context, store, timers, frames, logs, observers };
 }
-async function appBrowser({ embedded = false, signedOut = false, staleParent = false, DocumentClass = Document } = {}) {
+async function appBrowser({ embedded = false, signedOut = false, staleParent = false, DocumentClass = Document, i18n = null } = {}) {
     const env = environment(DocumentClass);
     const { window, document, context, store } = env;
     let token = 'expired', userId = 'person-one', rejectPut = true, pingStatus = 200, reauthenticated = false;
@@ -109,9 +109,9 @@ async function appBrowser({ embedded = false, signedOut = false, staleParent = f
     }
     document.readyState = 'loading';
     const root = document.createElement('div'); root.id = 'bf-app'; document.body.appendChild(root);
-    window.BabelfinI18n = { detectLanguage: () => 'en', load: async () => translator() };
+    window.BabelfinI18n = i18n || { detectLanguage: () => 'en', load: async () => translator() };
     vm.runInContext(source('ui.js'), context, { filename: 'ui.js' });
-    vm.runInContext(instrument('app.js', 'window.testApp = { state: state, save: save, renderPage: renderPage, removeAllOverrides: removeAllOverrides, removeOverride: removeOverride, load: load, discard: discard, boot: boot, start: start, setT: function(v) { t = v; }, tvKey: typeof tvKey === "function" ? tvKey : null };'), context, { filename: 'app.js' });
+    vm.runInContext(instrument('app.js', 'window.testApp = { state: state, save: save, renderPage: renderPage, removeAllOverrides: removeAllOverrides, removeOverride: removeOverride, load: load, discard: discard, boot: boot, start: start, setT: function(v) { t = v; }, tvKey: typeof tvKey === "function" ? tvKey : null, changedFields: typeof changedFields === "function" ? changedFields : null };'), context, { filename: 'app.js' });
     document.dispatchEvent(new Event('DOMContentLoaded'));
     await settle();
     return Object.assign(env, {
@@ -717,15 +717,79 @@ test('Save outside the TV layout keeps the Save button while saving, then focuse
     const r = await appBrowser(); r.allowSave();
     r.app.state.doc.Enabled = false; r.app.renderPage();
     const button = r.document.querySelector('.bf-savebar .bfui-btn-primary'); button.focus();
+    assert.ok(r.document.activeElement === button);
     const saving = r.app.save();
-    assert.ok(button.isConnected && r.document.activeElement === button, 'the save bar is updated in place while the request is out');
+    assert.ok(button.isConnected && r.document.querySelector('.bf-savebar .bfui-btn-primary') === button, 'the save bar is updated in place while the request is out');
     assert.equal(button.disabled, true);
+    // A browser does not keep focus on a disabled button: it falls back to the body until the save is over.
+    assert.ok(r.document.activeElement !== button, 'focus is not kept on the disabled Save');
     assert.equal(r.document.querySelector('.bf-savebar-status').textContent, words['app.saving']);
     await saving;
     const heading = r.document.querySelector('.bf-header h1');
     assert.ok(r.document.activeElement === heading, 'focus lands on the heading');
     assert.equal(heading.getAttribute('tabindex'), '-1');
     assert.equal(r.document.querySelector('.bf-savebar').hidden, true);
+});
+
+test('the fake DOM refuses focus on a disabled or hidden element, as a browser does', () => {
+    const document = new Document();
+    const button = document.createElement('button'); document.body.appendChild(button);
+    const box = document.createElement('div'); box.hidden = true; document.body.appendChild(box);
+    const inside = document.createElement('input'); box.appendChild(inside);
+    button.disabled = true; button.focus();
+    assert.equal(document.activeElement, document.body, 'a disabled button takes no focus');
+    inside.focus(); assert.equal(document.activeElement, document.body, 'nothing inside [hidden] takes focus');
+    button.disabled = false; button.focus(); assert.equal(document.activeElement, button);
+    button.disabled = true; assert.equal(document.activeElement, document.body, 'a focused button that becomes disabled loses focus to the body');
+});
+
+test('a failed Save in the TV layout puts focus back on Save, not on the body', async () => {
+    const r = await appBrowser({ embedded: true });
+    r.window.parent.document = new Document();
+    r.window.parent.document.documentElement.classList.add('layout-tv');
+    const client = r.window.parent.ApiClient, ajax = client.ajax;
+    client.ajax = async options => {
+        if (options.type === 'PUT') throw { status: 500, text: async () => JSON.stringify({ Message: 'The server failed.' }) };
+        return ajax.call(client, options);
+    };
+    r.app.state.doc.Enabled = false; r.app.renderPage();
+    const button = r.document.querySelector('.bf-savebar .bfui-btn-primary'); button.focus();
+    assert.ok(r.document.activeElement === button);
+    const saving = r.app.save();
+    assert.ok(r.document.activeElement !== button, 'the disabled Save holds no focus while saving');
+    await saving; await settle();
+    const save = r.document.querySelector('.bf-savebar .bfui-btn-primary');
+    assert.equal(save.disabled, false, 'Save can be pressed again');
+    assert.ok(r.document.activeElement === save, 'focus is back on Save for the remote');
+    assert.equal(r.app.state.doc.Enabled, false, 'the edit is kept');
+});
+
+for (const warned of [false, true]) test(`a successful person Save ${warned ? 'shows each warning it came back with' : 'shows no warning without one'}`, async () => {
+    const r = await appBrowser(); r.allowSave(); const fetch = r.window.fetch;
+    r.window.fetch = async (url, init = {}) => {
+        const reply = await fetch(url, init);
+        if (!warned || init.method !== 'PUT') return reply;
+        const body = Object.assign(JSON.parse(await reply.text()), { Warnings: [
+            { Code: 'remember-flags-not-changed', Message: 'English words from the server.' },
+            { Code: 'a-newer-code', Message: 'The server explains a newer warning.' }
+        ] });
+        return { status: reply.status, ok: reply.ok, text: async () => JSON.stringify(body), json: async () => copy(body) };
+    };
+    r.app.state.doc.Enabled = false; await r.app.save(); await settle();
+    const toasts = r.document.querySelectorAll('.bfui-toast').map(n => n.textContent);
+    assert.ok(toasts.includes(words['app.saved']), 'the save succeeded');
+    const warnings = toasts.filter(text => text !== words['app.saved']);
+    assert.deepEqual(warnings, warned ? [words['warning.remember-flags-not-changed'], 'The server explains a newer warning.'] : []);
+    assert.equal(r.app.state.doc.Enabled, false); assert.equal(r.app.state.doc.Warnings, undefined, 'the warnings are not part of the settings');
+});
+
+test('the page\'s lang attribute names the language of the text actually shown', async () => {
+    const t = translator(); t.language = 'ja'; t.served = 'en';
+    const r = await appBrowser({ i18n: { detectLanguage: () => 'ja', load: async () => t } });
+    assert.equal(r.document.documentElement.lang, 'en', 'Japanese failed to load: the English text is marked English');
+    const served = translator(); served.language = 'ja'; served.served = 'ja';
+    const s = await appBrowser({ i18n: { detectLanguage: () => 'ja', load: async () => served } });
+    assert.equal(s.document.documentElement.lang, 'ja');
 });
 
 test('Ctrl+S outside the TV layout puts focus back on the same control of the redrawn page', async () => {

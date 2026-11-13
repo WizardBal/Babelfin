@@ -35,4 +35,6 @@ for (const f of files) {
 }
 const same = (a, b) => fs.readFileSync(dir + a).equals(fs.readFileSync(dir + b));
 console.log('pt.json == pt-PT.json:', same('pt.json', 'pt-PT.json'), ' zh.json == zh-Hans.json:', same('zh.json', 'zh-Hans.json'));
+// Each locale names library, collection, embedded, burned-in and signs and songs with one glossary term.
+require('../shared/glossary-check').checkGlossary(dir, 'Assets/i18n-admin', (m) => { bad++; console.log('BAD ' + m); });
 process.exit(bad ? 1 : 0);

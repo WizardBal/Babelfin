@@ -245,8 +245,10 @@
         }).then(function (t) {
             state.t = t || null;
             state.lang = (t && t.language) || lang;
-            state.i18nFailed = !t;
-            if (!t && state.i18nPromise === promise) { state.i18nPromise = null; }
+            // A language file that failed (t.served says the text comes from a fallback) counts as failed too: i18n.js doesn't keep that
+            // result, and the next navigation asks again. Until then the fallback's text applies.
+            state.i18nFailed = !t || (typeof t.served === 'string' && t.served !== t.language);
+            if (state.i18nFailed && state.i18nPromise === promise) { state.i18nPromise = null; }
             displayNames = null;
             return state.t;
         });
@@ -1051,6 +1053,25 @@
         }));
     }
 
+    // An item page Jellyfin Web shows again from its cache (Back from the player: viewshow with detail.isRestored) keeps the dropdowns it
+    // had, which may no longer be Babelfin's choice (a track changed during playback was remembered since). They are pointed at the current
+    // choice, so Play and Resume send it. Any other page, or one drawn fresh, is left alone; nothing here may throw into the host page.
+    function syncRestoredItemPage(event) {
+        try {
+            var detail = event && event.detail;
+            var view = event && event.target;
+            if (!detail || detail.isRestored !== true || !view || view.nodeType !== 1 || view.id !== 'itemDetailPage') { return; }
+            var itemId = detailItemId();
+            if (!itemId) { return; }
+            fetchChoice(itemId).then(guard('restored item page', function (choice) {
+                if (detailItemId() !== itemId || !document.documentElement.contains(view) || view.classList.contains('hide')) { return; }
+                syncTrackSelects(view, itemId, choice);
+            }), function (e) { warn('restored item page', e); });
+        } catch (e) {
+            warn('restored item page', e);
+        }
+    }
+
     // The page's own track dropdowns exist only on a playable item's page, and their values are stream indexes of one media source.
     function syncTrackSelects(page, itemId, choice) {
         if (!hasSomethingToSay(choice) || !sameId(choice.ForItemId || itemId, itemId)) { return; }
@@ -1455,9 +1476,10 @@
 
     function start() {
         try {
-            document.addEventListener('viewshow', guard('viewshow', function () {
+            document.addEventListener('viewshow', guard('viewshow', function (event) {
                 retryI18n();
                 schedule();
+                syncRestoredItemPage(event);
             }));
             // The item "⋮" menu: what opens an action sheet is noted before the sheet exists (capture phase, ahead of jellyfin-web's own handlers).
             document.addEventListener('click', guard('menu click', onMenuClick), true);

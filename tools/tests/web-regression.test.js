@@ -560,7 +560,11 @@ function localeValidation(mutate) {
         const changed = JSON.stringify(table); return encoding ? changed : Buffer.from(changed);
     } });
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'ui-smoke/person/validate-i18n.js'), 'utf8'), {
-        require(name) { return name === 'fs' ? fake : name === '../shared/target' ? { getAssetsPath: () => assets + path.sep } : require(name); },
+        require(name) {
+            if (name === 'fs') return fake;
+            if (name === '../shared/target') return { getAssetsPath: () => assets + path.sep };
+            return name.startsWith('../') ? require(path.join(__dirname, 'ui-smoke/person', name)) : require(name);
+        },
         console: { log: (...args) => messages.push(args.join(' ')) }, process: { exit(value) { code = value; } }
     });
     return { code, messages: messages.join('\n') };
@@ -1217,4 +1221,177 @@ test('another person signing in without a reload relabels the avatar entry in th
     assert.ok(asked.includes(ben), 'the language is detected for the person signed in now');
     const lookups = asked.length; runFrames(r); r.api.applyUserMenu(); runFrames(r);
     assert.equal(asked.length, lookups, 'the same person does not re-detect on every pass'); assert.equal(r.frames.length, 0);
+});
+
+// ----- An item page Jellyfin Web restores from its cache: its track dropdowns follow Babelfin's current choice -----
+
+function itemPage(r, item) {
+    const page = node(r, 'div', { id: 'itemDetailPage', class: 'page' });
+    const audio = node(r, 'select', { class: 'selectAudio' }, page);
+    for (const value of ['1', '2']) node(r, 'option', { value }, audio);
+    const subtitles = node(r, 'select', { class: 'selectSubtitles' }, page);
+    for (const value of ['-1', '3']) node(r, 'option', { value }, subtitles);
+    audio.value = '1'; subtitles.value = '3';
+    r.window.location.hash = '#/details?id=' + item + '&serverId=s';
+    return { page, audio, subtitles };
+}
+function choiceClient(r, item, requests) {
+    r.window.ApiClient = {
+        getUrl: (route, query) => route + (query ? '?' + new URLSearchParams(query) : ''),
+        getCurrentUserId: () => 'person',
+        getJSON: async url => { requests.push(url); return [{ ForItemId: item, Outcome: 'Manual', AudioIndex: 2, SubtitleIndex: null }]; }
+    };
+}
+
+test('a restored item page whose choice changed meanwhile gets its track dropdowns updated', async () => {
+    const r = client(), item = 'c'.repeat(32), requests = [];
+    choiceClient(r, item, requests);
+    const { page, audio, subtitles } = itemPage(r, item);
+    let changes = 0; audio.addEventListener('change', () => changes++);
+    page.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: true } })); await rig.settle();
+    assert.deepEqual(requests, ['Babelfin/Me/Choice?itemId=' + item], 'the current choice is asked for once');
+    assert.equal(audio.value, '2', 'the audio dropdown shows the current choice');
+    assert.equal(subtitles.value, '-1', 'the subtitle dropdown shows the current choice (off)');
+    assert.equal(changes, 1, 'Jellyfin Web hears the change, as after the dialog');
+});
+
+test('a fresh item page, and a restored page that is not an item page, ask for nothing', async () => {
+    const r = client(), item = 'd'.repeat(32), requests = [];
+    choiceClient(r, item, requests);
+    const { page, audio } = itemPage(r, item);
+    page.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: false } })); await rig.settle();
+    page.dispatchEvent(new Event('viewshow', { bubbles: true })); await rig.settle();
+    const home = node(r, 'div', { id: 'indexPage', class: 'page' });
+    home.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: true } })); await rig.settle();
+    assert.deepEqual(requests, [], 'no request');
+    assert.equal(audio.value, '1', 'the dropdowns are left as they are');
+    r.window.ApiClient.getJSON = () => { throw new Error('host client failed'); };
+    assert.doesNotThrow(() => page.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: true } })), 'a failing host client never throws into the page');
+    await rig.settle(); assert.equal(audio.value, '1');
+});
+
+// ----- The translation loader: no Intl.Locale, a file that failed to load, underscore language codes -----
+
+test('without Intl.Locale, Chinese for Taiwan, Hong Kong and Macao still gets Traditional Chinese', () => {
+    const context = vm.createContext({ console });
+    context.window = context;
+    vm.runInContext('delete Intl.Locale;', context);
+    assert.equal(vm.runInContext('typeof Intl.Locale', context), 'undefined');
+    vm.runInContext(source('i18n.js'), context);
+    for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh_TW', 'zh-tw']) assert.deepEqual(copy(context.BabelfinI18n.candidates(tag)), ['zh-Hant', 'zh', 'en'], tag);
+    assert.deepEqual(copy(context.BabelfinI18n.candidates('zh-CN')), ['zh', 'en']);
+    assert.deepEqual(copy(context.BabelfinI18n.candidates('pt-BR')), ['pt-BR', 'pt', 'en']);
+});
+
+test('a translation file that failed to load is not kept: the next load asks for it again', async () => {
+    let japanese = 0;
+    const fetch = async url => {
+        if (/\/ja\.json/.test(url)) {
+            japanese++;
+            if (japanese === 1) throw new Error('offline');
+            return { ok: true, json: async () => ({ k: 'ja text' }) };
+        }
+        return { ok: true, json: async () => ({ k: 'en text' }) };
+    };
+    const context = vm.createContext({ console, fetch });
+    context.window = context;
+    vm.runInContext(source('i18n.js'), context);
+    const first = await context.BabelfinI18n.load('http://srv', 'ja', 'i18n', 'v');
+    assert.equal(first('k'), 'en text'); assert.equal(first.language, 'ja'); assert.equal(first.served, 'en');
+    const second = await context.BabelfinI18n.load('http://srv', 'ja', 'i18n', 'v');
+    assert.equal(japanese, 2, 'the failed file is asked for again');
+    assert.equal(second('k'), 'ja text'); assert.equal(second.served, 'ja');
+    const third = await context.BabelfinI18n.load('http://srv', 'ja', 'i18n', 'v');
+    assert.equal(third, second, 'a complete result is kept'); assert.equal(japanese, 2);
+});
+
+test('an underscore language code becomes a tag the browser accepts, and a bad one falls back to the served language', () => {
+    const context = vm.createContext({ console });
+    context.window = context;
+    vm.runInContext(source('i18n.js'), context);
+    const I18n = context.BabelfinI18n;
+    assert.deepEqual([I18n.uiLocale('es_419', 'es'), I18n.uiLocale('es_DO', 'es'), I18n.uiLocale('bn_BD', 'en'), I18n.uiLocale('ur_PK', 'en')], ['es-419', 'es-DO', 'bn-BD', 'ur-PK']);
+    assert.equal(I18n.uiLocale('not a tag!', 'de'), 'de');
+    assert.equal(I18n.uiLocale('', ''), 'en');
+    assert.doesNotThrow(() => 'a'.localeCompare('b', I18n.uiLocale('es_419', 'es')));
+});
+
+// ----- Both pages' "which fields changed" against the server's field grammar -----
+
+// Copied from Api/SettingsIntent.cs (SettingsIntent.TryParse and its Allowed): the field paths a save may name. Keep it in step with that
+// file (the layer leaves are SettingsLayer's properties, the server's top level is ImportPlanner.Sections' properties without Retired).
+const LAYER_FIELDS = ['understood', 'reads', 'usesAudioDescription', 'prefersSdh', 'audioChain', 'foreignTitles', 'avoidCommentary', 'tieBreaks',
+    'unlabelledAudio', 'unlabelledAudioLanguage', 'originalSource', 'whenAudioUnderstood', 'whenAudioNotUnderstood', 'unknownAudioCountsAsUnderstood',
+    'subtitleLanguages', 'sdh', 'format', 'embedded', 'ifNothingMatches', 'memory'];
+const SERVER_TOP = ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'appModes',
+    'manualChangeAfterSeconds', 'servedWindowMinutes', 'autoplayWindowSeconds', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn',
+    'newUserTemplate', 'starter', 'keywords', 'languageAliases', 'libraryFactsRefreshDays'];
+const PERSON_TOP = ['enabled', 'useEverydayEverywhere', 'perLibrary', 'handleNextEpisode', 'libraries', 'smartRules', 'collectionOrder'];
+const STARTER_FIELDS = ['enabled', 'originalAudioLibraryWords', 'originalAudioGenres', 'genreSharePercent', 'usualOriginalLanguagePercent', 'genreRule', 'foreignTitles'];
+const KEYWORD_FIELDS = ['partialWords', 'sdhWords', 'fullWords', 'commentaryWords', 'audioDescriptionWords'];
+function fieldAllowed(field, admin, server) {
+    const path = field.split('.');
+    if (server && field === 'newUserTemplate.everyday.understood') return true;
+    if (path[0] === 'libraries' && path.length > 1) {
+        const id = path[1].replace(/-/g, '').toLowerCase();
+        if (!/^[0-9a-f]{32}$/.test(id) || /^0+$/.test(id)) return false;
+        return (path.length === 4 && path[2] === 'settings' && LAYER_FIELDS.includes(path[3])) || (server && path.length === 3 && path[2] === 'originalAudio');
+    }
+    if (path.length === 1) return (server ? SERVER_TOP : PERSON_TOP).includes(path[0]) && path[0] !== 'everyday';
+    if (path.length !== 2) return false;
+    if (path[0] === 'everyday' || (!server && admin && path[0] === 'locks')) return LAYER_FIELDS.includes(path[1]);
+    if (!server && path[0] === 'seed') return path[1] === 'confirmed';
+    const type = path[0] === 'starter' ? STARTER_FIELDS : path[0] === 'keywords' ? KEYWORD_FIELDS : null;
+    return server && !!type && type.includes(path[1]);
+}
+function grammarProblems(fields, admin, server) {
+    const bad = fields.filter(field => !fieldAllowed(field, admin, server)).map(field => 'not allowed: ' + field);
+    fields.forEach(a => fields.forEach(b => { if (a !== b && b.indexOf(a + '.') === 0) bad.push(a + ' contains ' + b); }));
+    if (new Set(fields).size !== fields.length) bad.push('a path twice');
+    return bad;
+}
+
+test('every field path the dashboard and the person page send is one the server accepts', async () => {
+    const r = await admin.boot({ patchScript: (name, text) => name === 'dashboard.js' ? text.replace(/\}\)\(\);\s*$/, 'window.adminFields = editedFields;\n})();') : text });
+    try {
+        const fields = (before, after) => copy(r.ctx.adminFields(before, after));
+        // Server settings: one edit of each kind the page makes.
+        const server = copy(r.server.state.config), edited = copy(server);
+        edited.Enabled = !server.Enabled; edited.DryRun = !server.DryRun; edited.ManualChangeAfterSeconds = 25;
+        edited.Everyday = Object.assign({}, server.Everyday, { AudioChain: [{ Kind: 'OriginalLanguage' }], WhenAudioUnderstood: 'Off', Understood: ['fr'] });
+        edited.Keywords = Object.assign({}, server.Keywords, { SdhWords: ['sdh', 'hoh'] });
+        edited.Starter = Object.assign({}, server.Starter, { GenreSharePercent: 40 });
+        edited.NewUserTemplate = Object.assign({}, server.NewUserTemplate, { Everyday: { Understood: ['fr', 'en'] } });
+        edited.AppModes = [{ Client: 'Example App', Mode: 'Trust' }];
+        edited.Libraries = copy(server.Libraries || []);
+        assert.ok(edited.Libraries.length > 0, 'the fixture has library rows');
+        edited.Libraries[0].Settings = Object.assign({}, edited.Libraries[0].Settings, { WhenAudioUnderstood: 'Full', SubtitleLanguages: ['en'] });
+        edited.Libraries[0].OriginalAudio = 'Yes';
+        edited.Libraries.push({ LibraryId: 'f'.repeat(32), Name: 'New', Settings: { AudioChain: [{ Kind: 'VideoDefault' }] } });
+        const serverFields = fields(server, edited);
+        assert.ok(serverFields.length >= 10, JSON.stringify(serverFields));
+        assert.deepEqual(grammarProblems(serverFields, true, true), [], JSON.stringify(serverFields));
+        // A person edited by an admin (locks are allowed here).
+        const person = copy(Object.values(r.server.state.docs)[0]), changed = copy(person);
+        changed.Enabled = !person.Enabled; changed.PerLibrary = true; changed.HandleNextEpisode = !person.HandleNextEpisode;
+        changed.Everyday = Object.assign({}, person.Everyday, { WhenAudioUnderstood: 'Off', Understood: ['de'] });
+        changed.Locks = Object.assign({}, person.Locks, { WhenAudioNotUnderstood: 'Off', AudioChain: [{ Kind: 'MyLanguages' }] });
+        changed.Seed = Object.assign({}, person.Seed, { Confirmed: true });
+        changed.SmartRules = [{ Conditions: [{ Field: 'Genre', Values: ['Anime'] }], Settings: { AudioChain: [{ Kind: 'OriginalLanguage' }] } }];
+        changed.Libraries = copy(person.Libraries || []).concat([{ LibraryId: 'e'.repeat(32), Settings: { SubtitleLanguages: ['de'] } }]);
+        const personFields = fields(person, changed);
+        assert.ok(personFields.length >= 8, JSON.stringify(personFields));
+        assert.deepEqual(grammarProblems(personFields, true, false), [], JSON.stringify(personFields));
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+    // A person editing their own settings on the person page (no locks; seed.confirmed only).
+    const p = await rig.appBrowser();
+    assert.equal(typeof p.app.changedFields, 'function');
+    const base = copy(p.app.state.base), work = copy(base);
+    work.Enabled = !base.Enabled; work.HandleNextEpisode = !base.HandleNextEpisode; work.PerLibrary = true; work.UseEverydayEverywhere = true;
+    work.Everyday = Object.assign({}, base.Everyday, { Understood: ['en', 'fr'], WhenAudioUnderstood: 'Off', Memory: 'Season' });
+    work.Libraries = [{ LibraryId: 'a'.repeat(32), Settings: { WhenAudioUnderstood: 'Off', AudioChain: [{ Kind: 'MyLanguages' }] } }];
+    work.Seed = { Confirmed: true }; work.SmartRules = [{ Conditions: [], Settings: {} }]; work.CollectionOrder = ['b'.repeat(32)];
+    const own = copy(p.app.changedFields(base, work));
+    assert.ok(own.length >= 8, JSON.stringify(own));
+    assert.deepEqual(grammarProblems(own, false, false), [], JSON.stringify(own));
 });

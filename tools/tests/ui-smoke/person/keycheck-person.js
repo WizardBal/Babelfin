@@ -54,6 +54,11 @@ for (const key of ['ui.table.audioOriginal']) {
     dynamic.add(key + '.info');
 }
 require('../shared/problem-codes').forEach(code => dynamic.add('api.' + code));
+// app.js shows a save's warnings as 'warning.' + code.
+if (!code.includes("'warning.' + code")) {
+    throw new Error('The save warning family is no longer built: warning.');
+}
+require('../shared/warning-codes').forEach(warning => dynamic.add('warning.' + warning));
 dynamic.forEach((k) => used.add(k));
 const unused = Object.keys(en).filter((k) => k !== '_machineTranslated' && !used.has(k));
 

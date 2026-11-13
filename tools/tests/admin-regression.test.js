@@ -22,7 +22,7 @@ async function env(options = {}) {
     }, afterScript(name, ctx) {
         if (name !== 'dashboard.js') return;
         ctx.Emby = { Page: { show: async (...args) => ctx.routeCalls.push(['show', ...args]), back: async () => ctx.routeCalls.push(['back']) } };
-        ctx.routeCalls = []; if (options.legacy) legacyHistory(ctx);
+        ctx.routeCalls = []; if (options.legacy) legacyHistory(ctx, typeof options.legacy === 'object' ? options.legacy : {});
         if (!options.legacy) ctx.navigation = { listeners: [], addEventListener(name, fn) { this.listeners.push(fn); }, removeEventListener(name, fn) { this.listeners = this.listeners.filter(listener => listener !== fn); }, navigate(url) { ctx.routeCalls.push(['navigate', url]); }, traverseTo(key) { ctx.routeCalls.push(['traverse', key]); } };
     } });
     r.a = r.ctx.adminFixture;
@@ -464,10 +464,15 @@ test('a refused server reset is visible even when people succeeded and FailedNam
     } finally { r.ctx.BabelfinDashboard.hide(); }
 });
 
-function legacyHistory(ctx) {
+// A browser's session history without the Navigation API. opts.entries ([{ hash, state }]) and opts.cursor replace the three default
+// entries (older, home, the admin page last); opts.cap is the browser's entry cap: a push beyond it drops the oldest entry, so
+// history.length stops growing. Moves outside the list do nothing and fire no event, as in browsers.
+function legacyHistory(ctx, opts = {}) {
     const origin = 'http://srv/jf/index.html', route = '#/configurationpage?name=Babelfin';
-    const entries = [{ url: origin + '#/older', state: { idx: 0, value: 'older' } }, { url: origin + '#/home', state: { idx: 1, value: 'home' } }, { url: origin + route, state: { idx: 2, value: 'admin' } }];
-    let cursor = 2;
+    const entries = opts.entries ? opts.entries.map(e => ({ url: origin + e.hash, state: e.state === undefined ? null : e.state }))
+        : [{ url: origin + '#/older', state: { idx: 0, value: 'older' } }, { url: origin + '#/home', state: { idx: 1, value: 'home' } }, { url: origin + route, state: { idx: 2, value: 'admin' } }];
+    let cursor = opts.cursor === undefined ? (opts.entries ? opts.entries.findIndex(e => e.hash === route) : 2) : opts.cursor;
+    const capped = () => { while (opts.cap && entries.length > opts.cap) { entries.shift(); cursor--; } };
     const captures = new Map();
     ctx.addEventListener = function (type, fn, capture) { (this.windowListeners[type] = this.windowListeners[type] || []).push(fn); captures.set(fn, !!capture); };
     ctx.removeEventListener = function (type, fn) { const list = this.windowListeners[type] || []; const i = list.indexOf(fn); if (i >= 0) list.splice(i, 1); captures.delete(fn); };
@@ -486,13 +491,15 @@ function legacyHistory(ctx) {
             emit(new Event('popstate', { state })); if (oldURL !== newURL) emit(new Event('hashchange', { oldURL, newURL }));
         }, 0);
     }
-    ctx.location = { get href() { return entries[cursor].url; }, set href(value) { const url = new URL(value, entries[cursor].url).href; const oldURL = entries[cursor].url; entries.splice(cursor + 1); entries.push({ url, state: null }); cursor++; emit(new Event('popstate', { state: null })); setTimeout(() => { emit(new Event('hashchange', { oldURL, newURL: url })); }, 0); }, get hash() { return new URL(this.href).hash; }, set hash(value) { this.href = value; } };
+    ctx.location = { get href() { return entries[cursor].url; }, set href(value) { const url = new URL(value, entries[cursor].url).href; const oldURL = entries[cursor].url; entries.splice(cursor + 1); entries.push({ url, state: null }); cursor++; capped(); emit(new Event('popstate', { state: null })); setTimeout(() => { emit(new Event('hashchange', { oldURL, newURL: url })); }, 0); }, get hash() { return new URL(this.href).hash; }, set hash(value) { this.href = value; } };
     ctx.history = {
         get length() { return entries.length; }, get state() { return entries[cursor].state; },
         go(delta) { move(cursor + Number(delta)); }, back() { move(cursor - 1); }, forward() { move(cursor + 1); },
         replaceState(state, title, url) { entries[cursor] = { state: copy(state), url: url ? new URL(url, entries[cursor].url).href : entries[cursor].url }; },
-        pushState(state, title, url) { entries.splice(cursor + 1); entries.push({ state: copy(state), url: new URL(url, entries[cursor].url).href }); cursor++; }
+        pushState(state, title, url) { entries.splice(cursor + 1); entries.push({ state: copy(state), url: new URL(url, entries[cursor].url).href }); cursor++; capped(); }
     };
+    // window.dispatchEvent: a popstate the page sends itself reaches the window's listeners like the browser's own.
+    ctx.dispatchEvent = event => { emit(event); return !event.defaultPrevented; };
     ctx.legacy = { snapshot: () => ({ cursor, entries: copy(entries) }), back: () => move(cursor - 1), route, emit, clearPreviousState: () => { entries[1].state = null; } };
     ctx.hostNavigation = [];
     ctx.addEventListener('popstate', () => { ctx.hostNavigation.push(ctx.location.href); if (ctx.location.hash !== route) ctx.BabelfinDashboard.hide(ctx.document.querySelector('#babelfinConfigPage')); });
@@ -1347,5 +1354,204 @@ test('a Navigation API navigation to the same URL (a host dialog entry) is not a
         r.ctx.navigation.listeners.slice().forEach(fn => fn(away)); assert.equal(away.defaultPrevented, true, 'leaving is still asked about');
         await answer(r, false); assert.deepEqual(r.ctx.routeCalls, []);
         assert.equal(typeof r.a.state().pending.Enabled, 'function', 'the draft is kept');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+// ----- The unsaved-changes guard without the Navigation API: entry cap, forward entries, fail-open, same-URL entries -----
+
+const ADMIN_ROUTE = '#/configurationpage?name=Babelfin';
+// The rollback watchdog, shortened so the tests do not wait (the shipped delay is ROLLBACK_WAIT_MS in dashboard.js).
+function fastRollback(text) {
+    assert.ok(text.includes('const ROLLBACK_WAIT_MS = 1500;'), 'the rollback delay is still a constant');
+    return text.replace('const ROLLBACK_WAIT_MS = 1500;', 'const ROLLBACK_WAIT_MS = 20;');
+}
+async function dialogShown(r, ms = 1500) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+        if (r.document.querySelector('.bfui-dialog')) return true;
+        await settle(2);
+    }
+    return false;
+}
+// Navigation is never left blocked: the next Jellyfin navigation is asked about (Discard goes on) or goes ahead.
+async function notStuck(r) {
+    const before = r.ctx.routeCalls.length;
+    const leaving = r.ctx.Emby.Page.show('/home');
+    if (await dialogShown(r, 500)) await answer(r, true);
+    await leaving; await settle(5);
+    assert.deepEqual(r.ctx.routeCalls.slice(before), [['show', '/home']], 'a later navigation goes ahead');
+}
+
+test('legacy: a new hash entry at the browser\'s entry cap asks; Cancel keeps the page and Discard goes there', async () => {
+    const r = await env({ legacy: { cap: 3 } });
+    try {
+        dirty(r); const length = r.ctx.history.length;
+        r.ctx.location.hash = '#/dashboard'; await settle();
+        assert.equal(r.ctx.history.length, length, 'at the cap the new entry does not grow history.length');
+        assert.ok(await dialogShown(r), 'the new entry asks before leaving');
+        assert.equal(r.ctx.location.hash, ADMIN_ROUTE, 'the page\'s entry is shown while it asks');
+        await answer(r, false);
+        assert.equal(r.ctx.location.hash, ADMIN_ROUTE); assert.equal(r.a.state().shown, true);
+        assert.equal(typeof r.a.state().pending.Enabled, 'function', 'Cancel keeps the draft');
+        r.ctx.location.hash = '#/dashboard'; await settle();
+        assert.ok(await dialogShown(r), 'the next new entry asks again'); await answer(r, true); await settle();
+        assert.equal(r.ctx.location.hash, '#/dashboard'); assert.equal(r.server.state.puts.length, 0);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('legacy: a new hash entry that prunes forward entries asks, Cancel keeps the page, and navigation is not stuck', async () => {
+    const r = await env({ legacy: { entries: [{ hash: '#/older', state: { idx: 0 } }, { hash: '#/home', state: { idx: 1 } }, { hash: ADMIN_ROUTE, state: { idx: 2 } }, { hash: '#/x', state: { idx: 3 } }, { hash: '#/y', state: { idx: 4 } }], cursor: 2 } });
+    try {
+        dirty(r);
+        r.ctx.location.hash = '#/dashboard'; await settle();
+        assert.equal(r.ctx.history.length, 4, 'the forward entries are pruned, so history.length shrinks');
+        assert.ok(await dialogShown(r), 'the new entry asks before leaving');
+        assert.equal(r.ctx.location.hash, ADMIN_ROUTE);
+        await answer(r, false);
+        assert.equal(r.ctx.legacy.snapshot().cursor, 2); assert.equal(typeof r.a.state().pending.Enabled, 'function');
+        await notStuck(r);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('legacy: a step back that never lands fails open within the watchdog; Cancel puts the page back and navigation goes on', async () => {
+    // Back to an older entry without state looks like a new entry on top; the step back from there has nowhere to go.
+    const r = await env({ patch: fastRollback, legacy: { entries: [{ hash: '#/home', state: null }, { hash: ADMIN_ROUTE, state: { idx: 1 } }], cursor: 1 } });
+    try {
+        dirty(r); r.ctx.history.back();
+        assert.ok(await dialogShown(r, 1000), 'the question is asked although the step back did nothing');
+        assert.equal(r.ctx.location.hash, '#/home', 'it is asked where the browser is');
+        await answer(r, false); await settle();
+        assert.equal(r.ctx.location.hash, ADMIN_ROUTE, 'Cancel puts the page\'s entry back on top');
+        assert.equal(r.a.state().shown, true); assert.equal(typeof r.a.state().pending.Enabled, 'function', 'Cancel keeps the draft');
+        assert.equal(r.document.querySelector('.bfui-dialog'), null);
+        await notStuck(r);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('legacy: a step back that lands on another entry without state fails open; Discard goes on and nothing stays active', async () => {
+    const r = await env({ patch: fastRollback, legacy: { entries: [{ hash: '#/older', state: null }, { hash: '#/home', state: null }, { hash: ADMIN_ROUTE, state: { idx: 2 } }], cursor: 2 } });
+    try {
+        dirty(r); r.ctx.history.back();
+        assert.ok(await dialogShown(r, 1000), 'the question is asked');
+        await answer(r, true); await settle();
+        assert.equal(r.ctx.location.hash, '#/home', 'Discard goes where the person was headed');
+        assert.equal(r.a.state().shown, false, 'the page was left');
+        assert.equal((r.ctx.windowListeners.popstate || []).length, 1, 'only the host popstate listener remains');
+        assert.equal((r.ctx.windowListeners.hashchange || []).length, 1, 'only the host hashchange listener remains');
+        assert.equal((r.ctx.windowListeners.beforeunload || []).length, 0);
+        assert.equal((r.document._captureListeners.click || []).length, 0, 'no link capture on the next page');
+        const seen = r.ctx.hostNavigation.length;
+        r.ctx.location.hash = '#/next'; await settle();
+        assert.equal(r.ctx.location.hash, '#/next'); assert.equal(r.document.querySelector('.bfui-dialog'), null);
+        assert.ok(r.ctx.hostNavigation.length > seen, 'the host router sees the next page\'s moves');
+        await r.ctx.Emby.Page.show('/next'); assert.deepEqual(r.ctx.routeCalls.slice(-1), [['show', '/next']], 'Emby.Page is not wrapped any more');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('legacy: moves between entries of the same URL (Jellyfin\'s dialogs) are not leaves while dirty', async () => {
+    const r = await env({ legacy: true });
+    try {
+        r.ctx.history.pushState({ idx: 3, dialogs: ['d'] }, '', ADMIN_ROUTE); dirty(r);
+        const seen = r.ctx.hostNavigation.length;
+        r.ctx.history.back(); await settle();
+        assert.equal(r.document.querySelector('.bfui-dialog'), null, 'closing a dialog entry asks nothing');
+        assert.equal(r.ctx.legacy.snapshot().cursor, 2);
+        r.ctx.history.forward(); await settle();
+        assert.equal(r.document.querySelector('.bfui-dialog'), null, 'going forward into it asks nothing');
+        assert.equal(r.ctx.legacy.snapshot().cursor, 3);
+        assert.equal(r.ctx.hostNavigation.length, seen + 2, 'the host router saw both moves');
+        assert.equal(typeof r.a.state().pending.Enabled, 'function', 'the draft is kept');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+// ----- Request deadline, save warnings, import section names -----
+
+const ADMIN_EN = JSON.parse(fs.readFileSync(path.join(__dirname, '../../plugin/src/Jellyfin.Plugin.Babelfin/Assets/i18n-admin/en.json'), 'utf8'));
+
+test('a save whose request never answers reports the network error and gives the page back', async () => {
+    const r = await env({ patch: text => {
+        assert.ok(text.includes('const SAVE_TIMEOUT_MS = 60000;'), 'the save deadline is still a constant');
+        return text.replace('const SAVE_TIMEOUT_MS = 60000;', 'const SAVE_TIMEOUT_MS = 30;');
+    } });
+    try {
+        dirty(r); const fetch = r.ctx.fetch;
+        r.ctx.fetch = (url, init) => init && init.method === 'PUT' ? new Promise(() => {}) : fetch(url, init);
+        await r.a.save(); await settle();
+        assert.ok(r.page.querySelector('#bfSaveError').textContent.includes(ADMIN_EN['common.networkError']), 'the network error shows');
+        assert.equal(r.page.querySelector('#bfSave').disabled, false, 'Save can be used again');
+        assert.equal(r.page.querySelector('#bfEnabled').disabled, false, 'the page\'s controls can be used again');
+        assert.equal(r.a.state().saving, false);
+        assert.equal(typeof r.a.state().pending.Enabled, 'function', 'the edit is kept');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+for (const warned of [false, true]) test(`People editor Save ${warned ? 'shows the X-Babelfin-Warning' : 'shows no warning without one'}`, async () => {
+    const r = await env();
+    try {
+        const fetch = r.ctx.fetch;
+        r.ctx.fetch = async (url, init) => {
+            const res = await fetch(url, init);
+            if (!warned || !init || init.method !== 'PUT' || !/\/Admin\/Users\/[0-9a-f]+\/Settings/.test(String(url))) return res;
+            return Object.assign({}, res, { headers: { get: name => String(name).toLowerCase() === 'x-babelfin-warning' ? 'remember-flags-not-restored' : null } });
+        };
+        r.page.querySelector('#bfPeople tbody tr button').click(); await settle(40);
+        const editor = r.page.querySelector('.bf-editor-row'); assert.ok(editor);
+        editor.querySelector('input[type="checkbox"]').click();
+        editor.querySelector('button.button-submit').click(); await settle(40);
+        const toasts = r.document.querySelectorAll('.bfui-toast').map(n => n.textContent);
+        assert.ok(toasts.includes(ADMIN_EN['common.saved']), 'the save itself succeeded');
+        assert.equal(toasts.filter(text => text === ADMIN_EN['warning.remember-flags-not-restored']).length, warned ? 1 : 0);
+        assert.equal(toasts.filter(text => /^Your settings were saved, but/.test(text)).length, warned ? 1 : 0, 'no other warning');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('the import preview names changed server sections in words, and an unknown one as itself', async () => {
+    const r = await env();
+    try {
+        const target = host(r);
+        r.a.preview(target, { Admin: { WillChange: true, ChangedSections: ['perLibraryDefaults', 'dryRun', 'smartRules'] }, Users: [] }, {}, host(r));
+        const line = ADMIN_EN['backup.adminChanges'].replace('{sections}', [ADMIN_EN['backup.section.perLibraryDefaults'], ADMIN_EN['backup.section.dryRun'], ADMIN_EN['backup.section.smartRules']].join(', '));
+        assert.ok(target.textContent.includes(line), target.textContent);
+        assert.ok(!/perLibraryDefaults|dryRun|smartRules/.test(target.textContent), 'no identifier shows');
+        const other = host(r);
+        r.a.preview(other, { Admin: { WillChange: true, ChangedSections: ['futureSection'] }, Users: [] }, {}, host(r));
+        assert.ok(other.textContent.includes(ADMIN_EN['backup.adminChanges'].replace('{sections}', 'futureSection')));
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+// ----- The dashboard's request helper and ui.js's api: kept apart on purpose (see the comment above request() in dashboard.js) -----
+
+test('the dashboard request helper and BabelfinUI.api differ on the wire only where dashboard.js says they do', async () => {
+    const r = await env();
+    try {
+        const seen = [], fetch = r.ctx.fetch;
+        r.ctx.fetch = (url, init = {}) => {
+            const headers = init.headers || {};
+            seen.push({ method: init.method || 'GET', url: String(url), body: init.body === undefined ? '(none)' : init.body, type: headers['Content-Type'] || null, accept: headers.Accept || null });
+            return fetch(url, init);
+        };
+        const shared = r.ctx.BabelfinUI.api('http://srv/jf', () => 'MediaBrowser Token="token"');
+        const wire = async call => { seen.length = 0; let error = null; try { await call(); } catch (e) { error = e; } return { sent: copy(seen[0]), error }; };
+        // A read: the same method, URL and query (null dropped; false kept).
+        const getA = await wire(() => r.a.api.get('Babelfin/Admin/Activity', { limit: 5, userId: null, dryRun: false }));
+        const getB = await wire(() => shared.getJSON('Babelfin/Admin/Activity', { limit: 5, userId: null, dryRun: false }));
+        assert.deepEqual([getA.sent.method, getA.sent.url, getA.sent.body, getA.sent.type], [getB.sent.method, getB.sent.url, getB.sent.body, getB.sent.type]);
+        assert.ok(getA.sent.url.includes('dryRun=false'), 'false stays in the query');
+        // Accept: the dashboard also accepts text and anything else (the server answers JSON either way).
+        assert.equal(getA.sent.accept, 'application/json, text/csv;q=0.9, */*;q=0.5'); assert.equal(getB.sent.accept, 'application/json');
+        // A write with a body: the same JSON and Content-Type.
+        const body = { Enabled: false, Nested: { List: [1, 2] } };
+        const putA = await wire(() => r.a.api.put('Babelfin/Admin/Nothing', body, { fields: 'enabled' }));
+        const putB = await wire(() => shared.putJSON('Babelfin/Admin/Nothing', body, { fields: 'enabled' }));
+        assert.deepEqual([putA.sent.method, putA.sent.url, putA.sent.body, putA.sent.type], [putB.sent.method, putB.sent.url, putB.sent.body, putB.sent.type]);
+        // A POST without a body: the dashboard sends none, ui.js sends "null" as JSON.
+        const postA = await wire(() => r.a.api.post('Babelfin/Admin/Nothing'));
+        const postB = await wire(() => shared.postJSON('Babelfin/Admin/Nothing'));
+        assert.deepEqual([postA.sent.body, postA.sent.type], ['(none)', null]);
+        assert.deepEqual([postB.sent.body, postB.sent.type], ['null', 'application/json']);
+        // A failure: the same status; the dashboard's problem body is .problem, ui.js's is .body.
+        assert.equal(putA.error.status, 404); assert.equal(putB.error.status, 404);
+        assert.deepEqual(copy(putA.error.problem), copy(putB.error.body));
+        assert.equal(putA.error.body, undefined);
     } finally { r.ctx.BabelfinDashboard.hide(); }
 });

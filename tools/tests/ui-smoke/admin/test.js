@@ -1697,6 +1697,77 @@ async function main() {
         eq(body.Enabled, false, 'the rest of the page still saves');
     }
 
+    // 16b. The 0.20.0.0 ui.js (BabelfinUI version 2) in the window: the first copy loaded into a window stays, so a page shown after an
+    // upgrade without a reload meets it. The server-settings save and the person save still send what they send today.
+    section('16b 0.20.0.0 ui.js');
+    {
+        const NEWER = ['apiError', 'intentPayload', 'isFieldConflict', 'conflictPaths', 'rebaseFields', 'overridesActions', 'deepCopy', 'compactId'];
+        const bothSaves = async (e) => {
+            e.page.querySelector('#bfEnabled').click();
+            const server = await save(e);
+            const serverPut = e.server.state.requests.filter((r) => r.indexOf('PUT Babelfin/Admin/Settings') === 0).slice(-1)[0];
+            prow(e, 'Anna').querySelector('button').click();
+            await waitFor(() => e.page.querySelector('.bf-editor-row .bf-person-name'), 'person editor');
+            await settle(10);
+            editor(e).querySelector('input[type="checkbox"]').click();
+            const person = await editorSave(e);
+            return { server: { expected: server.ExpectedValues || null, request: serverPut, enabled: server.Enabled },
+                person: { expected: person.body.ExpectedValues || null, fields: person.query.fields, keepOverrides: person.query.keepOverrides, enabled: person.body.Enabled } };
+        };
+        const today = await bothSaves(await boot());
+        const old = await boot({
+            afterScript: (name, ctx) => {
+                if (name === 'ui.js') {
+                    const copy = Object.assign({}, ctx.BabelfinUI, { version: 2 });
+                    NEWER.forEach((k) => { delete copy[k]; });
+                    ctx.BabelfinUI = copy;
+                }
+            }
+        });
+        eq([old.ctx.BabelfinUI.version, NEWER.filter((k) => k in old.ctx.BabelfinUI)], [2, []], 'the window holds a version 2 BabelfinUI without the eight newer members');
+        const sent = await bothSaves(old);
+        ok(!!sent.server.expected && !!sent.person.expected, 'both saves send a PUT with ExpectedValues', sent);
+        eq(sent, today, 'both PUTs carry the same ExpectedValues, fields and body as with the current ui.js');
+        eq(old.page.querySelector('#bfSaveError').textContent, '', 'the server-settings save shows no error');
+        ok(old.page.querySelector('.bf-editor-row').textContent.indexOf("The server couldn't be reached.") < 0, 'the person save shows no network error');
+        eq(old.consoleErrors, [], 'no console errors with the older ui.js');
+    }
+
+    // 16c. No ui.js at all: a save says the files are out of date (and sends nothing) instead of failing as a network error.
+    section('16c no ui.js');
+    {
+        const e = await boot({
+            ready: (p) => !p.querySelector('#bfEnabled').disabled && p.querySelector('#bfLibraries').textContent.indexOf(en['people.needsUpdate']) >= 0,
+            // Cleared by assignment: a delete on the vm sandbox leaves the global the script set in place, so ui.js would still be there.
+            afterScript: (name, ctx) => { if (name === 'ui.js') { ctx.BabelfinUI = undefined; } }
+        });
+        await settle(20);
+        const puts = e.server.state.puts.length;
+        e.page.querySelector('#bfEnabled').click();
+        e.page.querySelector('#bfSave').click();
+        await waitFor(() => e.page.querySelector('#bfSaveError').textContent.indexOf(en['people.needsUpdate']) >= 0, 'the out-of-date message');
+        ok(e.page.querySelector('#bfSaveError').textContent.indexOf(en['common.networkError']) < 0, 'not the network error');
+        eq(e.server.state.puts.length, puts, 'nothing is sent');
+        ok(!e.page.querySelector('#bfSave').disabled && !e.page.querySelector('#bfEnabled').disabled, 'the page is usable again');
+    }
+
+    // 16d. Jellyfin Web stores some display languages with an underscore ("es_419"), which the browser's Intl refuses: the language
+    // pickers still list results.
+    section('16d underscore UI language');
+    {
+        const e = await boot({ storage: { 'admin-language': 'es_419' } });
+        prow(e, 'Anna').querySelector('button').click();
+        await waitFor(() => e.page.querySelector('.bf-editor-row .bfui-picker input'), 'the editor\'s language search');
+        await settle(10);
+        const input = e.page.querySelector('.bf-editor-row .bfui-picker input');
+        input.value = 'an';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await settle(5);
+        const offered = e.page.querySelectorAll('.bf-editor-row li').map((li) => li.getAttribute('data-code')).filter(Boolean);
+        ok(offered.indexOf('ja') >= 0 && offered.indexOf('de') >= 0, 'typing into a language picker lists results (Japanese and German)', offered);
+        eq(e.consoleErrors, [], 'no console errors with es_419');
+    }
+
     // 18. People columns: every table value in words, Set per library, no file, nothing set; missing members count as null.
     section('18 People columns');
     {

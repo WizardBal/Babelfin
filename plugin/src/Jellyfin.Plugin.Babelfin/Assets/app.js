@@ -478,7 +478,8 @@
         state.uiLanguage = translationTag(I18n.detectLanguage(state.credentials && state.credentials.userId));
         t = await I18n.load(baseUrl, state.uiLanguage, 'i18n', state.version);
         UI.setTranslator(t);
-        document.documentElement.lang = state.uiLanguage;
+        // The language of the text actually shown (a file that failed to load falls back, to English at the end), not the one asked for.
+        document.documentElement.lang = (typeof t.served === 'string' && t.served) || state.uiLanguage;
         document.title = t('app.title');
         if (!state.credentials || (pingError && (pingError.status === 401 || pingError.status === 403))) {
             renderSignIn();
@@ -1523,6 +1524,18 @@
         UI.toast(message, { kind: 'error' });
     }
 
+    // A save that succeeded can come back with warnings ([{ Code, Message }]): each shows as a toast, in this page's words when the code is
+    // known, else in the server's.
+    function showWarnings(list) {
+        (Array.isArray(list) ? list : []).forEach(function (warning) {
+            const code = pick(warning, 'Code');
+            const key = 'warning.' + code;
+            const known = !!code && (typeof t.has === 'function' ? t.has(key) : t(key) !== key);
+            const text = known ? t(key) : (pick(warning, 'Message') || '');
+            if (text) { UI.toast(text); }
+        });
+    }
+
     function clearErrors() {
         state.errors = [];
         state.clearers.forEach(function (fn) { fn(); });
@@ -1733,6 +1746,7 @@
             state.keepSaveFocus = tvLayout();
             renderPage();
             UI.toast(t('app.saved'));
+            showWarnings(pick(response, 'Warnings'));
             if (state.keepSaveFocus) { const button = root.querySelector('.bf-savebar .bfui-btn-primary'); if (button) { button.focus(); } } else { restoreFocus(spot); }
             reloadOverrides();
         } catch (e) {
@@ -1749,11 +1763,24 @@
             if (paintBurnedIn) { paintBurnedIn(); }
             if (e.status === 400 || e.status === 403) {
                 showErrors(e.errors && e.errors.length ? e.errors : [{ path: '', message: UI.problemMessage(t, e.body, e.message) }], e.itemIds);
+                refocusAfterFailedSave();
                 return;
             }
             paintSaveBar();
             reportError(e);
+            refocusAfterFailedSave();
         }
+    }
+
+    // The Save button is disabled while saving, and a browser then moves focus off it to the body, where a TV remote can't move from. After
+    // a failed save in the TV layout focus goes to Save again (enabled: the edits are still there), else to the page's first control.
+    function refocusAfterFailedSave() {
+        if (!tvLayout()) { return; }
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected && !active.disabled) { return; }
+        const button = saveBar && !saveBar.hidden ? saveBar.querySelector('.bfui-btn-primary') : null;
+        const target = button && !button.disabled ? button : tvControls()[0];
+        if (target) { target.focus(); }
     }
 
         window.addEventListener('beforeunload', function (e) {

@@ -156,8 +156,34 @@
         defaultT = typeof t === 'function' ? t : null;
     }
 
+    /**
+     * The language the pieces name things in, as a tag the browser's Intl accepts: Jellyfin Web stores some languages with an underscore
+     * ("es_419"), which Intl refuses (localeCompare and Collator throw). BabelfinI18n.uiLocale canonicalises; without it (an older
+     * i18n.js) the same steps run here. A tag that still isn't valid falls back to the translation file's language, else English.
+     */
     function uiLanguage(o) {
-        return (o && (o.uiLanguage || (o.t && o.t.language))) || (typeof navigator !== 'undefined' && navigator.language) || 'en';
+        const raw = (o && (o.uiLanguage || (o.t && o.t.language))) || (typeof navigator !== 'undefined' && navigator.language) || 'en';
+        const served = (o && o.t && o.t.language) || 'en';
+        const I18n = global.BabelfinI18n;
+        if (I18n && typeof I18n.uiLocale === 'function') {
+            return I18n.uiLocale(raw, served);
+        }
+        return validLocale(raw) || validLocale(served) || 'en';
+    }
+
+    function validLocale(value) {
+        const tag = String(value || '').replace(/_/g, '-').trim();
+        if (!tag) {
+            return null;
+        }
+        try {
+            if (typeof Intl !== 'undefined' && typeof Intl.getCanonicalLocales === 'function') {
+                return Intl.getCanonicalLocales(tag)[0] || null;
+            }
+        } catch (e) {
+            return null;
+        }
+        return /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag) ? tag : null;
     }
 
     /**
@@ -672,6 +698,8 @@
         const t = o.t;
         const locale = uiLanguage(o);
         const index = languageIndex(o.languages, locale);
+        // The guarded comparison: a tag the browser refuses never throws out of a search.
+        const compareNames = compareText(locale);
         const listId = uid('bfui-langs');
         let exclude = new Set((o.exclude || []).map(function (c) { return String(c).toLowerCase(); }));
         let shown = [];
@@ -708,7 +736,7 @@
                 }
                 scored.push({ entry: entry, score: score });
             });
-            scored.sort(function (a, b) { return a.score - b.score || a.entry.name.localeCompare(b.entry.name, locale); });
+            scored.sort(function (a, b) { return a.score - b.score || compareNames(a.entry.name, b.entry.name); });
             const groups = new Map();
             scored.slice(0, o.limit).forEach(function (s) {
                 const base = s.entry.base.toLowerCase();
@@ -3172,8 +3200,10 @@
         };
     }
 
+    // Version 3 adds apiError, intentPayload, isFieldConflict, conflictPaths, rebaseFields, overridesActions, deepCopy and compactId. The
+    // first copy loaded into a window stays, so a page may meet an older one: check a member before calling it.
     global.BabelfinUI = Object.freeze({
-        version: 2,
+        version: 3,
         ENUMS: ENUMS,
         FIELDS: FIELDS,
         api: api,
