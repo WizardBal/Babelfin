@@ -133,6 +133,7 @@ public sealed class TrackSelector
         private LanguageTag? _libraryUsual;
         private bool _audioLeft;
         private bool _subtitlesLeft;
+        private bool _subtitlesLeftUnlabelled;
         private int? _chosenAudioIndex;
 
         public Run(LanguageTable languages, IReadOnlyList<ClassifiedTrack> tracks, ItemFacts item, ResolvedProfile profile, DeviceCapabilities device, ManualOverride? manual, bool captureTrace)
@@ -187,7 +188,8 @@ public sealed class TrackSelector
                 _tracks,
                 _trace.ToArray(),
                 _audioLeft,
-                _subtitlesLeft);
+                _subtitlesLeft,
+                _subtitlesLeftUnlabelled);
         }
 
         // ---------- helpers ----------
@@ -861,6 +863,7 @@ public sealed class TrackSelector
             if (unlabelled > 0)
             {
                 _subtitlesLeft = true;
+                _subtitlesLeftUnlabelled = true;
                 if (_captureTrace)
                 {
                     var count = Num(unlabelled);

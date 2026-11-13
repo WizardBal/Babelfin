@@ -1244,6 +1244,8 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         private readonly Plugin? _previous = Plugin.Instance;
         private readonly PlaybackInfoFilter _filter;
         private readonly PlaybackMonitor _monitor;
+        private readonly List<Task> _queued = new();
+        private (Episode Item, int? Audio, int? Subtitle)? _lastReport;
         internal DateTime Now = T0;
         internal bool SourceLookupFails;
         internal Action? OnSourceLookup;
@@ -1251,6 +1253,9 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         internal Action? OnRequestDecision;
         internal Action? OnProfileResolved;
         internal bool LeaveAudioToVideo;
+        // Another source and decision than the default 2/4 one (null = the default).
+        internal Func<MediaSourceInfo>? NewSource;
+        internal TrackDecision? Choice;
         internal string SourceId = "oracle-source";
         internal int SourceLookupCalls;
         internal bool SessionVisible = true;
@@ -1296,9 +1301,9 @@ public sealed partial class PlaybackBoundaryAdversarialTests
                 OnSourceLookup?.Invoke();
                 if (SourceLookupFails) throw new IOException("The prepared choice must survive a failed fallback lookup.");
                 var item = args.OfType<BaseItem>().Single();
-                var source = Source();
+                var source = NewSource?.Invoke() ?? Source();
                 source.Id = SourceId;
-                stats.Record(User.Id, item.Id, source.Id, new DecisionRecord(Now, 1, -1, new TrackDecision(LeaveAudioToVideo ? null : 2, 4, Array.Empty<string>()), DecisionOutcome.Applied), source);
+                stats.Record(User.Id, item.Id, source.Id, new DecisionRecord(Now, 1, -1, Choice ?? new TrackDecision(LeaveAudioToVideo ? null : 2, 4, Array.Empty<string>()), DecisionOutcome.Applied), source);
                 return new[] { source };
             }).Proxy;
             var users = CallProxy.Create<IUserManager>((m, _) => m.Name == "GetUserById" ? User : null).Proxy;
@@ -1356,7 +1361,70 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         {
             Session.PlayState.AudioStreamIndex = audio;
             Session.PlayState.SubtitleStreamIndex = subtitle;
+            _lastReport = (item, audio, subtitle);
             Invoke("HandleReport", new PlaybackProgressEventArgs { Session = Session, Item = item, MediaSourceId = SourceId });
+        }
+
+        // Jellyfin's automatic progress (SessionInfo's 1 s timer): the last real report replayed with IsAutomated, its
+        // indices written back into the session's PlayState first, as OnPlaybackProgress(info, true) does.
+        internal void Tick()
+        {
+            var (item, audio, subtitle) = _lastReport ?? throw new InvalidOperationException("No real report to replay.");
+            Session.PlayState.AudioStreamIndex = audio;
+            Session.PlayState.SubtitleStreamIndex = subtitle;
+            Invoke("HandleReport", new PlaybackProgressEventArgs { Session = Session, Item = item, MediaSourceId = SourceId, IsAutomated = true });
+        }
+
+        // A stop for any item (theme media, music, ...), as Jellyfin raises it.
+        internal void StopItem(BaseItem item) => Invoke("OnPlaybackStopped", null, new PlaybackStopEventArgs { Session = Session, Item = item });
+
+        // The session ended (SessionManager.OnSessionEnded): for this session, or for another SessionInfo with the same id.
+        internal void End() => EndSession(Session);
+
+        internal void EndSession(SessionInfo session) => Invoke("OnSessionEnded", null, new SessionEventArgs { SessionInfo = session });
+
+        // Jellyfin queues start, stop and session-end handlers on the thread pool (EventHelper.QueueEventIfNotNull = Task.Run),
+        // after it has updated the session's PlayState. These do the same; the returned task, or Drain(), says when the
+        // handler has run, so a test never waits on time.
+        internal Task QueueStart(Episode item, int? audio, int? subtitle)
+        {
+            Session.PlayState.AudioStreamIndex = audio;
+            Session.PlayState.SubtitleStreamIndex = subtitle;
+            _lastReport = (item, audio, subtitle);
+            var args = new PlaybackProgressEventArgs { Session = Session, Item = item, MediaSourceId = SourceId };
+            return Queue(() => Invoke("OnPlaybackStart", null, args));
+        }
+
+        internal Task QueueStop(Episode item)
+        {
+            var args = new PlaybackStopEventArgs { Session = Session, Item = item };
+            return Queue(() => Invoke("OnPlaybackStopped", null, args));
+        }
+
+        internal Task QueueEnd(SessionInfo? session = null)
+        {
+            var args = new SessionEventArgs { SessionInfo = session ?? Session };
+            return Queue(() => Invoke("OnSessionEnded", null, args));
+        }
+
+        // Waits until every queued handler has run (rethrows a handler's failure).
+        internal Task Drain()
+        {
+            lock (_queued)
+            {
+                return Task.WhenAll(_queued.ToList());
+            }
+        }
+
+        private Task Queue(Action handler)
+        {
+            var task = Task.Run(handler);
+            lock (_queued)
+            {
+                _queued.Add(task);
+            }
+
+            return task;
         }
 
         // The tracks stay selected: a report one settle period later confirms the latest change.

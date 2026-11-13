@@ -42,7 +42,7 @@ namespace Jellyfin.Plugin.Babelfin.Storage;
 /// <item>A handler of <see cref="Changed"/> that throws is logged and doesn't fail the save.</item>
 /// </list>
 /// </remarks>
-public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonStoreSafety, IPersonStoreInventory
+public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonStoreSafety, IPersonStoreInventory, IPersonRecordSalvage
 {
     private const string DamagedMessage = "These settings were damaged. The original file or a recovery archive was retained. Restore a valid settings file for this account before exporting or resetting it; the original bytes were not overwritten.";
 
@@ -379,6 +379,126 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         }
     }
 
+    /// <inheritdoc />
+    public JellyfinChanges? TrySalvageRecord(Guid userId)
+    {
+        try
+        {
+            if (!Directory.Exists(_usersFolder)) return null;
+            var prefix = userId.ToString("N", CultureInfo.InvariantCulture) + ".json.corrupt-";
+            var newest = Directory.EnumerateFiles(_usersFolder, prefix + "*")
+                .Select(path => (Path: path, Name: Path.GetFileName(path)))
+                .OrderByDescending(archive => ArchiveTicks(archive.Name.Substring(prefix.Length)))
+                .ThenByDescending(archive => archive.Name, StringComparer.Ordinal)
+                .Select(archive => archive.Path)
+                .FirstOrDefault();
+            if (newest is null) return null;
+            using var stream = new FileStream(newest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var record = SalvageRecord(stream);
+            if (record is not null)
+            {
+                _logger.LogInformation("[Babelfin] Read the Jellyfin remember-flags record of {UserId} from the recovery archive {Archive}", userId, Path.GetFileName(newest));
+            }
+
+            return record;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[Babelfin] Couldn't read the Jellyfin remember-flags record of {UserId} from its recovery archive", userId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the top-level <c>jellyfinChanges</c> object from a settings document, forward only and a buffer at a time, stopping at the record:
+    /// it never loads the whole document, and damage after the record (a truncated or edited file) does not matter. Comments and trailing
+    /// commas are accepted and property names are matched case-insensitively, like the settings reader.
+    /// </summary>
+    /// <param name="stream">The document.</param>
+    /// <returns>The record, or null when there is none, it is <c>null</c>, or it can't be read completely.</returns>
+    internal static JellyfinChanges? SalvageRecord(Stream stream)
+    {
+        const int MaxBuffer = 1 << 20;
+        var buffer = new byte[16 * 1024];
+        var length = 0;
+        var final = false;
+        var state = new JsonReaderState(new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        var phase = 0; // 0: looking for the property, 1: its value, 2: inside the record, 3: a field's value
+        string? field = null;
+        var record = new JellyfinChanges();
+        while (true)
+        {
+            if (!final)
+            {
+                if (length == buffer.Length)
+                {
+                    // One token larger than the buffer: grow, within reason.
+                    if (buffer.Length >= MaxBuffer) return null;
+                    Array.Resize(ref buffer, buffer.Length * 2);
+                }
+
+                var read = stream.Read(buffer, length, buffer.Length - length);
+                if (read == 0) final = true;
+                else length += read;
+            }
+
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, length), final, state);
+            try
+            {
+                while (reader.Read())
+                {
+                    switch (phase)
+                    {
+                        case 0:
+                            if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1
+                                && string.Equals(reader.GetString(), "jellyfinChanges", StringComparison.OrdinalIgnoreCase))
+                            {
+                                phase = 1;
+                            }
+
+                            break;
+                        case 1:
+                            if (reader.TokenType != JsonTokenType.StartObject) return null;
+                            phase = 2;
+                            break;
+                        case 2:
+                            if (reader.TokenType == JsonTokenType.EndObject) return record;
+                            if (reader.TokenType != JsonTokenType.PropertyName) return null;
+                            field = reader.GetString();
+                            phase = 3;
+                            break;
+                        default:
+                            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) return null;
+                            bool? flag = reader.TokenType switch { JsonTokenType.True => true, JsonTokenType.False => false, _ => null };
+                            if (string.Equals(field, "rememberAudioSelections", StringComparison.OrdinalIgnoreCase)) record.RememberAudioSelections = flag;
+                            else if (string.Equals(field, "rememberSubtitleSelections", StringComparison.OrdinalIgnoreCase)) record.RememberSubtitleSelections = flag;
+                            else if (string.Equals(field, "changedAt", StringComparison.OrdinalIgnoreCase) && reader.TokenType == JsonTokenType.String
+                                && reader.TryGetDateTime(out var changedAt)) record.ChangedAt = changedAt;
+                            phase = 2;
+                            break;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Damaged before the record was complete.
+                return null;
+            }
+
+            if (final) return null;
+            var consumed = (int)reader.BytesConsumed;
+            state = reader.CurrentState;
+            Buffer.BlockCopy(buffer, consumed, buffer, 0, length - consumed);
+            length -= consumed;
+        }
+    }
+
+    private static long ArchiveTicks(string suffix)
+    {
+        var end = suffix.IndexOf('-', StringComparison.Ordinal);
+        return long.TryParse(end < 0 ? suffix : suffix[..end], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ? ticks : 0;
+    }
+
     private string? QuarantineFingerprint(Guid id)
     {
         if (!Directory.Exists(_usersFolder)) return null;
@@ -510,7 +630,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
 
             if (onDisk is not null && onDisk.SchemaVersion != PersonSettings.CurrentSchemaVersion)
             {
-                File.Copy(path, path + ".schema-" + onDisk.SchemaVersion.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak", overwrite: false);
+                AtomicJsonFile.CopyDurably(path, path + ".schema-" + onDisk.SchemaVersion.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
             }
         }
 
@@ -523,7 +643,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         if (_newerSchema.TryGetValue(userId, out var newer) && File.Exists(path))
         {
             var backup = path + ".schema-" + newer.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak";
-            File.Copy(path, backup, overwrite: false);
+            AtomicJsonFile.CopyDurably(path, backup);
             _logger.LogWarning("[Babelfin] Settings of person {UserId} were written by a newer Babelfin (schema {Version}); a copy was kept as {Backup}", userId, newer, backup);
         }
 
@@ -617,7 +737,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
             var kept = Directory.EnumerateFiles(_usersFolder, userId.ToString("N") + ".json.repaired-*.bak")
                 .Any(backup => SHA256.HashData(File.ReadAllBytes(backup)).SequenceEqual(hash));
             if (!kept)
-                File.Copy(path, path + ".repaired-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak", overwrite: false);
+                AtomicJsonFile.CopyDurably(path, path + ".repaired-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
         }
         Migrate(settings, out var dropped);
         settings.UserId = userId;
@@ -698,7 +818,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
     {
         var stamp = Stamp(path);
         if (_migrationBackups.TryGetValue(userId, out var kept) && kept == stamp) return;
-        File.Copy(path, path + ".schema-" + schema.ToString(CultureInfo.InvariantCulture) + "-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak", overwrite: false);
+        AtomicJsonFile.CopyDurably(path, path + ".schema-" + schema.ToString(CultureInfo.InvariantCulture) + "-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
         _migrationBackups[userId] = stamp;
     }
 

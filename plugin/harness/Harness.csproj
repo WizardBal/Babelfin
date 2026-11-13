@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="../src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj" />
     <Compile Include="../tests/Babelfin.Engine.Tests/Settings/PersonStoreSeedExtensions.cs" Link="PersonStoreSeedExtensions.cs" />
+    <Compile Include="../tests/Babelfin.Engine.Tests/Settings/JellyfinUserModel.cs" Link="JellyfinUserModel.cs" />
   </ItemGroup>
   <ItemGroup>
     <!-- The server's versions: the plugin is compiled against 12.0.0 and binds to these at runtime, as on the server. -->

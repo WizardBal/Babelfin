@@ -56,6 +56,10 @@ internal sealed class PlayStreamState
     // An in-play change waiting to settle before it is remembered.
     internal PendingTrackChange? Pending { get; set; }
 
+    // Never correct this stream after start and never replace its index in a request: its choice is Jellyfin's own (subtitles left
+    // to the video because only unlabelled tracks could fit), registered only so that a change during play is remembered.
+    internal bool NoCorrection { get; set; }
+
     /// <summary>Whether two indices name the same track of this stream: audio compares them as they are; subtitles read every
     /// negative index, and a missing one, as "off".</summary>
     /// <param name="index">One index.</param>
@@ -139,6 +143,7 @@ internal sealed class PlayStreamState
         ManualRevision = 0;
         ManualOrder = null;
         Pending = null;
+        NoCorrection = false;
         ClearCommand();
     }
 

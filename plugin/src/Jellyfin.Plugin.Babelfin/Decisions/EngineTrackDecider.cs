@@ -99,6 +99,7 @@ public sealed class EngineTrackDecider : ITrackDecider
             source.DefaultAudioStreamIndex,
             source.DefaultSubtitleStreamIndex,
             null, // The TrackDecision getter builds the explanation only for diagnostics.
-            decision);
+            decision,
+            decision.SubtitlesLeftToVideo && decision.SubtitlesLeftUnlabelled);
     }
 }

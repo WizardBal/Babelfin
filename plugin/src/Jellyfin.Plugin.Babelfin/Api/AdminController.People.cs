@@ -213,7 +213,7 @@ public partial class AdminController
             ControllerContext.HttpContext?.Request,
             () => GetOrSeed(user),
             text => Record(user.Id, text),
-            saved => _store.TryGet(user.Id) ?? saved.Merged,
+            (saved, _) => _store.TryGet(user.Id) ?? saved.Merged,
             rules,
             settings,
             keepOverrides,

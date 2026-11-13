@@ -301,14 +301,16 @@ public interface IRememberFlags
     /// <summary>Turns the person's remember flags off, keeping the old values in their document.</summary>
     /// <param name="user">The person.</param>
     /// <param name="cancellationToken">Cancellation.</param>
-    /// <returns>A task.</returns>
-    Task ApplyAsync(User user, CancellationToken cancellationToken);
+    /// <returns>True when Jellyfin now holds what Babelfin intends or nothing was needed; false when Jellyfin's update failed (logged),
+    /// writes are stopped, or the call was cancelled.</returns>
+    Task<bool> ApplyAsync(User user, CancellationToken cancellationToken);
 
-    /// <summary>Restores the person's remember flags from their document, if Babelfin changed them.</summary>
+    /// <summary>Restores the person's remember flags from their document, if Babelfin changed them. A restore only ever turns a flag on.</summary>
     /// <param name="user">The person.</param>
     /// <param name="cancellationToken">Cancellation.</param>
-    /// <returns>A task.</returns>
-    Task RestoreAsync(User user, CancellationToken cancellationToken);
+    /// <returns>True when the flags were restored or nothing was recorded; false when Jellyfin's update failed (the record is kept) or the call
+    /// was cancelled.</returns>
+    Task<bool> RestoreAsync(User user, CancellationToken cancellationToken);
 
     /// <summary>Stops accepting changes to Jellyfin's remember flags for this service instance.</summary>
     void StopWrites();

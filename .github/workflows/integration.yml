@@ -1,0 +1,244 @@
+name: Jellyfin integration
+
+# Not a required check: it runs the rig against real Jellyfin servers nightly and on demand, and binds the plugin against the
+# newest Jellyfin packages weekly. Schedules run on the default branch only.
+on:
+  workflow_dispatch:
+    inputs:
+      e2e:
+        description: Also run the browser tests on Jellyfin 12.2 (adds 25-45 minutes)
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 3 * * *'   # nightly, UTC: the rig on Jellyfin 12.2 and 12.4
+    - cron: '41 4 * * 1'   # weekly, Monday UTC: binding check against the newest Jellyfin packages
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  server:
+    name: Jellyfin ${{ matrix.jellyfin }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '23 3 * * *' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Official images by GHCR index digest (verified 2026-11-13). Tags are rebuilt and moved; bump digests by pull request.
+          - jellyfin: '12.2'
+            image: ghcr.io/jellyfin/jellyfin:12.2@sha256:c3efa69a22f2691fc88d6bb035e87a8560e395a6047f062fb381c61c3185e8f5
+            e2e_capable: true
+          - jellyfin: '12.4'
+            image: ghcr.io/jellyfin/jellyfin:12.4@sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771
+            e2e_capable: false   # tools/rig/e2e/run.js targets jellyfin-web 12.2; enable after one triaged 12.4 run
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+      JELLYFIN_IMAGE: ${{ matrix.image }}
+      RIG_PORT: '8097'
+      RUN_E2E: ${{ matrix.e2e_capable && (github.event_name == 'schedule' || inputs.e2e == true) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: env.RUN_E2E == 'true'
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+
+      # runner.temp is not available in job-level env; export the rig's folders once.
+      - name: Rig folders
+        shell: bash
+        run: |
+          root="$RUNNER_TEMP/rig"
+          mkdir -p "$root/tmp" "$root/bin"
+          {
+            echo "RIG_ROOT=$root"
+            echo "TEMP=$root"        # rig.py -> $TEMP/babelfin-rig; run.js -> $TEMP/babelfin-e2e
+            echo "TMPDIR=$root/tmp"  # make_media.py's subtitle files must be inside the folder the ffmpeg container mounts
+          } >> "$GITHUB_ENV"
+
+      - name: Pull Jellyfin ${{ matrix.jellyfin }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          # ASSUMPTION: Docker is usable by the runner user on ubuntu-latest; this line shows it on the first run.
+          docker version --format 'Docker client {{.Client.Version}}, server {{.Server.Version}}'
+          for attempt in 1 2 3; do
+            docker pull --quiet "$JELLYFIN_IMAGE" && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 20))
+          done
+          docker image inspect "$JELLYFIN_IMAGE" \
+            --format 'version label {{index .Config.Labels "org.opencontainers.image.version"}}, entrypoint {{.Config.Entrypoint}}'
+
+      - name: Check the image's ffmpeg can build the sample library
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          # ASSUMPTION: jellyfin-ffmpeg has libx264, aac and the lavfi color and sine filters; otherwise install the runner's ffmpeg.
+          ff() { docker run --rm --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg "$JELLYFIN_IMAGE" -hide_banner "$@"; }
+          ff -encoders | grep -E ' (libx264|aac) '
+          ff -filters | grep -E ' (color|sine) '
+
+      - name: Build the plugin
+        timeout-minutes: 10
+        run: dotnet build plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj --configuration Release --warnaserror
+
+      # make_media.py runs FFMPEG as one executable; this wrapper runs the image's own ffmpeg on the mounted rig folder.
+      - name: Generate the sample library
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          cat > "$RIG_ROOT/bin/ffmpeg" <<'SH'
+          #!/usr/bin/env bash
+          exec docker run --rm --user "$(id -u):$(id -g)" -v "$RIG_ROOT:$RIG_ROOT" \
+            --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg "$JELLYFIN_IMAGE" "$@"
+          SH
+          chmod +x "$RIG_ROOT/bin/ffmpeg"
+          FFMPEG="$RIG_ROOT/bin/ffmpeg" python -I tools/rig/make_media.py "$RIG_ROOT/media"
+          count="$(find "$RIG_ROOT/media" -name '*.mkv' | wc -l)"
+          echo "$count sample files"
+          [ "$count" -eq 11 ]
+
+      - name: Locate Chrome
+        if: env.RUN_E2E == 'true'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          import shutil
+          from pathlib import Path
+          candidates = [os.environ.get('CHROME_PATH'), shutil.which('google-chrome'),
+                        shutil.which('chromium'), shutil.which('chromium-browser')]
+          chrome = next((str(Path(value).resolve()) for value in candidates
+                         if value and Path(value).is_file()), None)
+          if not chrome or any(ord(char) < 32 for char in chrome):
+              raise SystemExit('Chrome is required for the browser tests; set CHROME_PATH.')
+          with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as stream:
+              stream.write('CHROME_PATH=' + chrome + '\n')
+          PY
+
+      # The API checks always run; the browser tests only on 12.2, nightly or when asked. If the keyboard sweeps flake on the
+      # shared runner, add --e2e-arg=--serial or --e2e-arg=--quick-sweeps; skip font-dependent tests with --e2e-arg=--skip --e2e-arg=20,36.
+      - name: Rig on Jellyfin ${{ matrix.jellyfin }}
+        id: rig
+        timeout-minutes: 55
+        shell: bash
+        run: |
+          set -o pipefail
+          extra=()
+          if [ "$RUN_E2E" = true ]; then
+            extra+=(--e2e --e2e-arg=--shots --e2e-arg="$RIG_ROOT/babelfin-e2e")
+          fi
+          python -X utf8 tools/rig/rig.py \
+            --docker-image "$JELLYFIN_IMAGE" \
+            --media "$RIG_ROOT/media" --port "$RIG_PORT" "${extra[@]}" \
+            2>&1 | tee "$RIG_ROOT/rig-output.log"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          [ -f "$RIG_ROOT/rig-output.log" ] || exit 0
+          {
+            echo "### Jellyfin ${{ matrix.jellyfin }}"
+            echo '```'
+            grep -E '^(FAIL |ALL PASS|[0-9]+ FAILURES|FAILURES: |e2e: )' "$RIG_ROOT/rig-output.log" | head -150
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          tail -n 80 "$RIG_ROOT"/babelfin-rig/run-*/stdout.log 2>/dev/null || true
+
+      # The rig removes its container itself; this catches a rig that was killed by the step timeout.
+      - name: Stop Jellyfin
+        if: always()
+        shell: bash
+        run: |
+          docker ps -a --filter name=babelfin-rig --format '{{.Names}} {{.Status}}'
+          ids="$(docker ps -aq --filter name=babelfin-rig)"
+          [ -z "$ids" ] || docker rm -f $ids
+
+      # No Jellyfin database files: they hold the disposable server's access tokens. The Babelfin data holds synthetic accounts only.
+      # ASSUMPTION: files the root-run container wrote are world-readable (0644), so the upload can read them.
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-jellyfin-${{ matrix.jellyfin }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/rig/rig-output.log
+            ${{ runner.temp }}/rig/babelfin-rig/run-*/stdout.log
+            ${{ runner.temp }}/rig/babelfin-rig/run-*/log/
+            ${{ runner.temp }}/rig/babelfin-rig/run-*/config/*.xml
+            ${{ runner.temp }}/rig/babelfin-rig/run-*/plugins/configurations/
+            ${{ runner.temp }}/rig/babelfin-rig/run-*/data/babelfin/
+            ${{ runner.temp }}/rig/babelfin-e2e/
+            .artifacts/screenshots/
+
+  # A breaking Jellyfin release shows up here before people upgrade: the plugin must load, map every Jellyfin interface member
+  # and JIT against the newest released Jellyfin.Controller (stable versions only).
+  newest-jellyfin-binding:
+    name: Binding with the newest Jellyfin packages
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.schedule == '41 4 * * 1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+
+      - name: Resolve the newest Jellyfin.Controller
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --retry 3 \
+            https://api.nuget.org/v3-flatcontainer/jellyfin.controller/index.json -o "$RUNNER_TEMP/jellyfin-controller.json"
+          python - "$RUNNER_TEMP/jellyfin-controller.json" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+          versions = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))['versions']
+          stable = [v for v in versions if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', v)]
+          if not stable:
+              raise SystemExit('No stable Jellyfin.Controller version in the NuGet index.')
+          newest = max(stable, key=lambda v: tuple(int(part) for part in v.split('.')))
+          print('Newest Jellyfin.Controller: ' + newest)
+          with Path(os.environ['GITHUB_ENV']).open('a', encoding='utf-8') as stream:
+              stream.write('BABELFIN_BINDTEST_JELLYFIN=' + newest + '\n')
+          PY
+
+      - name: Build the plugin
+        timeout-minutes: 10
+        run: dotnet build plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj --configuration Release --warnaserror
+      - name: Newest Jellyfin binding and JIT
+        timeout-minutes: 10
+        shell: bash
+        run: dotnet run --project plugin/bindtest/app/App.csproj --configuration Release --property:JellyfinVersion="$BABELFIN_BINDTEST_JELLYFIN" -- "${{ github.workspace }}/plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0"

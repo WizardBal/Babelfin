@@ -1,7 +1,8 @@
-// Simulates Jellyfin 12.2: the server assemblies (12.2.0.0, from NuGet) live in the default context; the plugin
-// (compiled against the 12.0.0 packages) is loaded through a copy of Jellyfin's PluginLoadContext, validated with
-// GetTypes(), instantiated, asked to register its services, and every method is JIT-compiled so any member that
-// doesn't exist in 12.2 fails here instead of on the server. Usage: dotnet run -c Release -- <plugin output folder>
+// Simulates a Jellyfin server (12.2 by default): the server assemblies (from the NuGet packages of the requested version) live in
+// the default context; the plugin (compiled against the 12.0.0 packages) is loaded through a copy of Jellyfin's PluginLoadContext,
+// validated with GetTypes(), checked for Jellyfin interface members it leaves to a default body, instantiated, asked to register
+// its services, and every method is JIT-compiled so any member that doesn't exist in that version fails here instead of on the
+// server. Usage: dotnet run -c Release [-p:JellyfinVersion=12.4.0] -- <plugin output folder>
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -33,6 +34,16 @@ static int Run(string[] args)
     var dll = Path.Combine(pluginDir, "Jellyfin.Plugin.Babelfin.dll");
     if (!File.Exists(dll)) throw new FileNotFoundException("Build the plugin first (Release)", dll);
 
+    // The Jellyfin version this app was built against (App.csproj's JellyfinVersion, recorded as assembly metadata).
+    var requested = RequestedJellyfinVersion();
+    Console.WriteLine($"requested Jellyfin {requested}");
+    // CI also names the version in BABELFIN_BINDTEST_JELLYFIN, so a build property that didn't reach the build can't pass as 12.2.
+    var expected = Environment.GetEnvironmentVariable("BABELFIN_BINDTEST_JELLYFIN");
+    if (!string.IsNullOrWhiteSpace(expected) && AssemblyVersionOf(expected) != requested)
+    {
+        throw new InvalidOperationException($"built against Jellyfin {requested}, but BABELFIN_BINDTEST_JELLYFIN asks for {expected}; pass --property:JellyfinVersion={expected}");
+    }
+
     // The server's own assemblies, loaded in the default context like Jellyfin does.
     var server = new[] { typeof(BasePlugin).Assembly, typeof(IMediaSourceManager).Assembly, typeof(MediaStream).Assembly, typeof(Jellyfin.Data.Enums.MediaType).Assembly, typeof(User).Assembly };
     foreach (var a in server)
@@ -61,7 +72,7 @@ static int Run(string[] args)
         var context = AssemblyLoadContext.GetLoadContext(loaded) == AssemblyLoadContext.Default ? "default" : "plugin";
         Console.WriteLine($"  plugin references {r.Name} {r.Version} -> loaded {loaded.GetName().Version} ({context} context)");
         if (r.Version != new Version(12, 0, 0, 0)) badRefs.Add($"{r.Name} referenced as {r.Version}, expected 12.0.0.0");
-        if (loaded.GetName().Version != new Version(12, 2, 0, 0)) badRefs.Add($"{r.Name} loaded as {loaded.GetName().Version}, expected 12.2.0.0");
+        if (loaded.GetName().Version != requested) badRefs.Add($"{r.Name} loaded as {loaded.GetName().Version}, expected {requested}");
         if (context != "default") badRefs.Add($"{r.Name} was loaded into the plugin context; Jellyfin's types would not match");
     }
 
@@ -78,6 +89,19 @@ static int Run(string[] args)
     }
 
     Console.WriteLine($"GetTypes OK: {types.Length} types");
+
+    // GetTypes() accepts a Jellyfin interface member that Babelfin doesn't implement when the interface supplies a default body;
+    // calls through Babelfin would then run that default instead of Jellyfin's real implementation. Fail on every such member.
+    // Read in Jellyfin's source at v12.2 and v12.4, none of the interfaces Babelfin implements has a default member: IMediaSourceManager,
+    // IScheduledTask, IEventConsumer<T>, IPluginServiceRegistrator, IHasWebPages, and through BasePlugin IPlugin,
+    // IHasPluginConfiguration and IPluginAssembly. ASSUMPTION: the compiled 12.2.0 and 12.4.0 packages match that source.
+    var unmapped = UnmappedJellyfinMembers(types);
+    if (unmapped.Count > 0)
+    {
+        throw new InvalidOperationException($"Jellyfin {requested} interface members not implemented by Babelfin (the interface's default body would run):\n  " + string.Join("\n  ", unmapped));
+    }
+
+    Console.WriteLine("interface maps OK: every Jellyfin interface member is implemented");
     var pluginType = types.Single(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract);
     var regType = types.Single(t => typeof(IPluginServiceRegistrator).IsAssignableFrom(t) && !t.IsAbstract);
     Console.WriteLine($"plugin type {pluginType.FullName}, base {pluginType.BaseType} from the {(AssemblyLoadContext.GetLoadContext(pluginType.BaseType!.Assembly) == AssemblyLoadContext.Default ? "default" : "plugin")} context");
@@ -163,7 +187,7 @@ static int Run(string[] args)
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<IMediaSourceManager>(_ => core.Create());
-    // The server services Babelfin's resolver asks for (12.2 types from the default context), reduced to what a decision needs.
+    // The server services Babelfin's resolver asks for (Jellyfin types from the default context), reduced to what a decision needs.
     services.AddSingleton<ILibraryManager>(DispatchProxy.Create<ILibraryManager, EmptyLibraryManager>());
     services.AddSingleton<ICollectionManager>(DispatchProxy.Create<ICollectionManager, EmptyCollectionManager>());
     ((IPluginServiceRegistrator)Activator.CreateInstance(regType)!).RegisterServices(services, null!);
@@ -183,7 +207,7 @@ static int Run(string[] args)
         Console.WriteLine($"resolved {msm.GetType().FullName} (from the {(AssemblyLoadContext.GetLoadContext(msm.GetType().Assembly) == alc ? "plugin" : "default")} context); admin default jpn / full eng chose {source.DefaultAudioStreamIndex}/{source.DefaultSubtitleStreamIndex}");
         if (msm.GetType().Name != "BabelfinMediaSourceManager" || source.DefaultAudioStreamIndex != 2 || source.DefaultSubtitleStreamIndex != 4)
         {
-            throw new InvalidOperationException("the decorator did not apply the engine's choice 2/4 on Jellyfin 12.2 types");
+            throw new InvalidOperationException($"the decorator did not apply the engine's choice 2/4 on Jellyfin {requested} types");
         }
 
         var personFile = Directory.GetFiles(Path.Combine(tmp, "babelfin", "users"), "*.json").SingleOrDefault();
@@ -227,7 +251,7 @@ static int Run(string[] args)
         throw new InvalidOperationException("explicit save lost the preserved newer-format XML");
     Console.WriteLine("PASS: newer configuration retained byte-for-byte on startup; explicit save preserves an original backup");
 
-    // JIT every method so any member reference that doesn't exist in Jellyfin 12.2 fails here, not on the server.
+    // JIT every method so any member reference that doesn't exist in the requested Jellyfin fails here, not on the server.
     var jitted = 0;
     var jitFailures = new List<string>();
     foreach (var t in types.Where(t => !t.ContainsGenericParameters))
@@ -249,10 +273,54 @@ static int Run(string[] args)
         }
     }
 
-    if (jitFailures.Count > 0) throw new InvalidOperationException("JIT failed (member missing in Jellyfin 12.2?):\n  " + string.Join("\n  ", jitFailures));
+    if (jitFailures.Count > 0) throw new InvalidOperationException($"JIT failed (member missing in Jellyfin {requested}?):\n  " + string.Join("\n  ", jitFailures));
     Console.WriteLine($"JIT of every plugin method OK ({jitted} methods and constructors)");
     Console.WriteLine("BIND TEST PASS");
     return 0;
+}
+
+// The version App.csproj restored the Jellyfin packages at, as a four-part assembly version (12.2.0 -> 12.2.0.0).
+static Version RequestedJellyfinVersion()
+{
+    var text = typeof(PluginLoadContext).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().SingleOrDefault(a => a.Key == "JellyfinVersion")?.Value
+        ?? throw new InvalidOperationException("App.csproj did not record JellyfinVersion");
+    return AssemblyVersionOf(text);
+}
+
+// A package version as Jellyfin's assembly version: 12.4.0 -> 12.4.0.0; a prerelease suffix (12.5.0-rc1) is not part of it.
+static Version AssemblyVersionOf(string packageVersion)
+{
+    var parsed = Version.Parse(packageVersion.Trim().Split('-', '+')[0]);
+    return new Version(parsed.Major, parsed.Minor, Math.Max(parsed.Build, 0), Math.Max(parsed.Revision, 0));
+}
+
+// Every member of a Jellyfin interface that a Babelfin type gets from the interface's default body instead of implementing it.
+static List<string> UnmappedJellyfinMembers(Type[] types)
+{
+    var unmapped = new List<string>();
+    foreach (var type in types.Where(t => !t.IsInterface && !t.ContainsGenericParameters))
+    {
+        foreach (var iface in type.GetInterfaces())
+        {
+            var host = iface.Assembly.GetName().Name ?? string.Empty;
+            if (!host.StartsWith("MediaBrowser", StringComparison.Ordinal) && !host.StartsWith("Jellyfin", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var map = type.GetInterfaceMap(iface);
+            for (var i = 0; i < map.InterfaceMethods.Length; i++)
+            {
+                var target = map.TargetMethods[i];
+                if (target is null || target.DeclaringType is null || target.DeclaringType.IsInterface)
+                {
+                    unmapped.Add($"{type.FullName} leaves {iface.FullName}.{map.InterfaceMethods[i].Name} unmapped");
+                }
+            }
+        }
+    }
+
+    return unmapped;
 }
 
 // Adapted from Jellyfin Project contributors' PluginLoadContext.cs; loader body retained.

@@ -2623,18 +2623,17 @@ public class FakeUserManager : DispatchProxy
         => targetMethod!.Name switch
         {
             "GetUserById" => Users.FirstOrDefault(u => u.Id == (Guid)args![0]!),
+            "GetUserDto" => JellyfinUserModel.Dto((User)args![0]!),
             "GetUsers" => Users.AsEnumerable(),
             "GetUsersIds" => Users.Select(u => u.Id),
             "UpdateConfigurationAsync" => UpdateConfiguration((Guid)args![0]!, (UserConfiguration)args[1]!),
             _ => throw new NotSupportedException("FakeUserManager." + targetMethod.Name),
         };
 
-    // Only the two remember flags are applied: the part of a user's configuration Babelfin changes (and puts back).
+    // Every field is applied, as Jellyfin's UserManager does, so a setting Babelfin's write dropped would show.
     private Task UpdateConfiguration(Guid userId, UserConfiguration config)
     {
-        var user = Users.First(u => u.Id == userId);
-        user.RememberAudioSelections = config.RememberAudioSelections;
-        user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+        JellyfinUserModel.Apply(Users.First(u => u.Id == userId), config);
         return Task.CompletedTask;
     }
 }

@@ -69,7 +69,7 @@ Use a manual installation when you do not install from the plugin catalog. The [
 
 Audio options include a specific language, **My languages, in order**, and **The title's original language**. Original language comes from the title's metadata, inherited from its show for episodes.
 
-Subtitle options include **When the audio isn't in my languages**, **Signs and songs only**, and **Always show subtitles**. When an option asks for full subtitles and no track labelled with a wanted language exists, but the file has subtitle tracks with no language tag, Babelfin leaves the subtitle choice to Jellyfin instead of turning subtitles off. You can also set accessibility preferences such as SDH. Requested tracks must exist in the file or as available external subtitles.
+Subtitle options include **When the audio isn't in my languages**, **Signs and songs only**, and **Always show subtitles**. When an option asks for full subtitles and no track labelled with a wanted language exists, but the file has subtitle tracks with no language tag, Babelfin leaves the subtitle choice to Jellyfin instead of turning subtitles off. A subtitle track you then pick during playback is remembered like any other choice. You can also set accessibility preferences such as SDH. Requested tracks must exist in the file or as available external subtitles.
 
 Audio and subtitles inherit separately. Personal show/movie choices and remembered changes take priority, followed by personal genre rows, personal library choices, administrator genre rows, and administrator library choices. Within genre rows, the first matching row that sets the field wins. The show/movie editor applies to a whole show or movie.
 

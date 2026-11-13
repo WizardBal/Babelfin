@@ -12,6 +12,8 @@ namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 /// <param name="AudioUnderstood">Whether the chosen audio counts as understood.</param>
 /// <param name="Tracks">Every track, classified, ordered by index.</param>
 /// <param name="Trace">The explanation trace, in decision order.</param>
+/// <param name="SubtitlesLeftUnlabelled">The subtitles are left to the video (<paramref name="SubtitlesLeftToVideo"/>) because full subtitles
+/// were wanted, no labelled track fits and some tracks have no language (trace code <c>subs.unlabelled.videodefault</c>).</param>
 public sealed record Decision(
     int? AudioIndex,
     int? SubtitleIndex,
@@ -20,7 +22,8 @@ public sealed record Decision(
     IReadOnlyList<ClassifiedTrack> Tracks,
     IReadOnlyList<TraceLine> Trace,
     bool AudioLeftToVideo = false,
-    bool SubtitlesLeftToVideo = false)
+    bool SubtitlesLeftToVideo = false,
+    bool SubtitlesLeftUnlabelled = false)
 {
     private static readonly string[] AudioDeciders = { TraceCodes.AudioStepMatched, TraceCodes.AudioManual, TraceCodes.AudioFallback, TraceCodes.AudioVideoDefault, TraceCodes.AudioNone };
 

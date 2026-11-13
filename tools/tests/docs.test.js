@@ -219,8 +219,47 @@ test('CI builds main, version tags and pull requests once each, within bounded t
     }
     const steps = workflow.split(/^      - name: /m).slice(1);
     const dotnet = steps.filter(step => /^\s+run: dotnet /m.test(step));
-    assert.equal(dotnet.length, 5);
+    assert.equal(dotnet.length, 6);
     for (const step of dotnet) assert.match(step, /^\s+timeout-minutes: \d+$/m, step.split('\n')[0]);
+});
+
+test('the binding check runs against Jellyfin 12.2 and 12.4 and the native TV browser tests run in CI', () => {
+    const steps = workflow.split(/^      - name: /m).slice(1);
+    for (const version of ['12.2', '12.4']) {
+        const step = steps.find(item => item.startsWith('Jellyfin ' + version + ' binding and JIT\n'));
+        assert.ok(step, 'Bind against Jellyfin ' + version);
+        assert.match(step, new RegExp('^\\s+BABELFIN_BINDTEST_JELLYFIN: ' + escapeRegExp(version) + '\\.0$', 'm'));
+        assert.match(step, /--property:JellyfinVersion="\$BABELFIN_BINDTEST_JELLYFIN"/);
+    }
+    const app = read('plugin/bindtest/app/App.csproj');
+    assert.match(app, /<JellyfinVersion Condition="'\$\(JellyfinVersion\)' == ''">12\.2\.0<\/JellyfinVersion>/);
+    assert.equal((app.match(/Version="\$\(JellyfinVersion\)"/g) || []).length, 5, 'Every Jellyfin package follows JellyfinVersion');
+    const shared = steps.find(step => step.startsWith('Auth and UI regressions\n'));
+    assert.match(shared, /^\s+BF_TV_BROWSER: '1'/m);
+});
+
+test('the Jellyfin integration workflow runs only on demand and on a schedule, read-only, with pinned actions and images', () => {
+    const integration = read('.github/workflows/integration.yml');
+    const triggers = integration.split(/^on:\n/m)[1].split(/^\S/m)[0];
+    assert.match(triggers, /^  workflow_dispatch:$/m);
+    assert.match(triggers, /^  schedule:$/m);
+    assert.deepEqual([...triggers.matchAll(/^  ([\w-]+):/gm)].map(match => match[1]), ['workflow_dispatch', 'schedule'], 'No push or pull_request trigger');
+    assert.doesNotMatch(integration, /\bpull_request(?:_target)?\b|^\s+push:/m);
+    assert.match(integration, /^permissions:\n  contents: read\n/m);
+    assert.doesNotMatch(integration, /^\s*[\w-]+:\s*write\b/m);
+    assert.doesNotMatch(integration, /\bsecrets\./);
+    const actions = [...integration.matchAll(/^\s+(?:- )?uses: (\S+)/gm)].map(match => match[1]);
+    assert.ok(actions.length >= 4);
+    for (const action of actions) {
+        assert.match(action, /^actions\/[\w-]+@[a-f0-9]{40}$/);
+        assert.ok(workflow.includes('uses: ' + action + ' '), 'Reuse an action pin from verify.yml: ' + action);
+    }
+    assert.match(integration, /persist-credentials: false/);
+    const images = [...integration.matchAll(/^\s+image: (\S+)$/gm)].map(match => match[1]);
+    assert.deepEqual(images.map(image => image.split('@')[0]), ['ghcr.io/jellyfin/jellyfin:12.2', 'ghcr.io/jellyfin/jellyfin:12.4']);
+    for (const image of images) assert.match(image, /@sha256:[a-f0-9]{64}$/);
+    assert.match(integration, /tools\/rig\/rig\.py \\\n\s+--docker-image "\$JELLYFIN_IMAGE"/);
+    assert.match(integration, /v3-flatcontainer\/jellyfin\.controller\/index\.json/);
 });
 
 test('a pushed release tag gets a draft release with the exact files CI built and tested', () => {

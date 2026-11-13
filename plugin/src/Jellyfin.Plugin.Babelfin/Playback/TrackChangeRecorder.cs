@@ -82,12 +82,14 @@ public sealed class TrackChangeRecorder
     /// <param name="previousSubtitle">The subtitle index before the change (null = unknown, negative = off).</param>
     /// <param name="client">The app that reported the change.</param>
     /// <param name="order">The order assigned when the change was observed; omitted callers receive a new order.</param>
+    /// <param name="streams">What the indices meant when the play's indices were fixed; when given, the tracks are described from it
+    /// rather than from <paramref name="source"/>, which a rescan may have renumbered since (null = describe <paramref name="source"/>).</param>
     /// <returns>The stored memory, or null when nothing was stored.</returns>
-    public ManualMemory? Record(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder? order = null)
+    public ManualMemory? Record(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder? order = null, PlayStreams? streams = null)
     {
         try
         {
-            return RecordCore(user, item, source, audioIndex, subtitleIndex, previousAudio, previousSubtitle, client, order ?? ManualChangeOrder.Next());
+            return RecordCore(user, item, source, audioIndex, subtitleIndex, previousAudio, previousSubtitle, client, order ?? ManualChangeOrder.Next(), streams);
         }
         catch (Exception ex)
         {
@@ -234,7 +236,7 @@ public sealed class TrackChangeRecorder
         ? string.Empty
         : string.Join(' ', new[] { track.Variety ?? track.Language ?? "unlabelled", track.Kind }.Where(s => !string.IsNullOrEmpty(s)));
 
-    private ManualMemory? RecordCore(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder order)
+    private ManualMemory? RecordCore(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder order, PlayStreams? streams)
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(item);
@@ -271,7 +273,9 @@ public sealed class TrackChangeRecorder
         RememberedTrack? audio = null;
         if (audioChanged)
         {
-            var descriptor = TrackComparer.Describe(source, audioIndex, TrackType.Audio, classifier);
+            var descriptor = streams is not null
+                ? streams.Describe(audioIndex, TrackType.Audio, classifier)
+                : TrackComparer.Describe(source, audioIndex, TrackType.Audio, classifier);
             audio = descriptor is null ? null : RememberedTrack.From(descriptor);
             audioChanged = audio is not null;
         }
@@ -287,7 +291,9 @@ public sealed class TrackChangeRecorder
             }
             else
             {
-                var descriptor = TrackComparer.Describe(source, subtitleIndex, TrackType.Subtitle, classifier);
+                var descriptor = streams is not null
+                    ? streams.Describe(subtitleIndex, TrackType.Subtitle, classifier)
+                    : TrackComparer.Describe(source, subtitleIndex, TrackType.Subtitle, classifier);
                 subtitle = descriptor is null ? null : RememberedTrack.From(descriptor);
                 subtitleChanged = subtitle is not null;
             }

@@ -189,6 +189,8 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         var source = Source();
         h.Stats.Record(h.User.Id, h.First.Id, source.Id,
             new DecisionRecord(h.Now, 1, -1, new TrackDecision(2, 4, Array.Empty<string>()), DecisionOutcome.Applied), source);
+        // The item page, then the app's fetch right before PlaybackInfo: the picker is the serve before the fetch.
+        h.Stats.RecordResponse(h.User.Id, source, h.Session.DeviceId, h.Session.Client);
         h.Stats.RecordResponse(h.User.Id, source, h.Session.DeviceId, h.Session.Client);
 
         await h.Request(h.First, audio: 5);

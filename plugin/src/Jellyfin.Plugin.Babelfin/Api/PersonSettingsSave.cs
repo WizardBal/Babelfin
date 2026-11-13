@@ -26,6 +26,9 @@ internal sealed record PersonSaveRules(bool Admin, bool Import, Func<ActionResul
 /// <summary>The person-settings save shared by the person's own save and the admin's save of one person's document.</summary>
 internal static class PersonSettingsSave
 {
+    /// <summary>The response header that carries the codes of a save's warnings (comma-separated), for answers whose body can't carry them.</summary>
+    internal const string WarningHeader = "X-Babelfin-Warning";
+
     /// <summary>
     /// Validates, access-checks and stores a body for a person whose Jellyfin user exists (the caller looked it up and opened any write actor), then drops
     /// the resolver's cache, records the activity entry and syncs the remember flags.
@@ -39,7 +42,7 @@ internal static class PersonSettingsSave
     /// <param name="request">The HTTP request, when there is one (the <c>fields</c> query and expected values).</param>
     /// <param name="getOrSeed">Reads the person's document, seeding it when there is none.</param>
     /// <param name="record">Writes an activity entry for the person.</param>
-    /// <param name="view">Builds the 200 answer from what was saved.</param>
+    /// <param name="view">Builds the 200 answer from what was saved and the save's warnings (null when there are none).</param>
     /// <param name="rules">What differs between the callers.</param>
     /// <param name="settings">The decoded body.</param>
     /// <param name="keepOverrides">True to keep the stored overrides and burned-in flags.</param>
@@ -56,7 +59,7 @@ internal static class PersonSettingsSave
         HttpRequest? request,
         Func<PersonSettings> getOrSeed,
         Action<string> record,
-        Func<MergeResult, T> view,
+        Func<MergeResult, IReadOnlyList<ApiWarning>?, T> view,
         PersonSaveRules rules,
         PersonSettings settings,
         bool keepOverrides,
@@ -141,7 +144,18 @@ internal static class PersonSettingsSave
         }
         resolver.Invalidate(user.Id);
         record(rules.ActivityText);
-        await PersonDocuments.SyncRememberFlagsAsync(rememberFlags, user, saved.Before, saved.Merged).ConfigureAwait(false);
-        return new OkObjectResult(view(saved));
+        // The settings are saved either way; a flags failure is reported with the 200 (header, and the body where the view carries it).
+        var code = await PersonDocuments.SyncRememberFlagsAsync(rememberFlags, user, saved.Before, saved.Merged).ConfigureAwait(false);
+        IReadOnlyList<ApiWarning>? warnings = null;
+        if (code is not null)
+        {
+            warnings = new[] { new ApiWarning(code, PersonDocuments.WarningText(code)) };
+            if (request is not null)
+            {
+                request.HttpContext.Response.Headers[WarningHeader] = code;
+            }
+        }
+
+        return new OkObjectResult(view(saved, warnings));
     }
 }

@@ -66,7 +66,9 @@ public readonly record struct PlaybackInfoFacts(
 /// Behavior:
 /// <list type="bullet">
 /// <item>"Served" means media sources included in a successful response for this person, item and source. Internal lookups and
-/// simulator results never populate that map; entries expire after 30 minutes.</item>
+/// simulator results never populate that map; entries expire after 30 minutes. A request is compared with the picker serve
+/// (<see cref="PickerServe"/>): a serve younger than <see cref="PickerUseTime"/> is the app's fetch right before PlaybackInfo, so the
+/// serve before it counts, and with none there is no picker evidence (never a remembered pre-play choice).</item>
 /// <item>A repeat during play is considered first. Apps opted into pre-play memory may preserve a fresh served-picker change
 /// before autoplay replacement; during autoplay a picker counts as fresh only when served after the previous item stopped and at
 /// least <see cref="PickerUseTime"/> before the request. Other apps only remember changes made during play.</item>
@@ -130,12 +132,15 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
 
     // The media source, Babelfin's choice and what it served (LookUpChoice). AskedAudio and AskedSubtitle are the request's
     // indices without the streams left to the video; MediaSourceId is the request's, or the only source's when SetSourceId.
+    // SubtitleUnlabelled: the subtitles are left to the video only because nothing but unlabelled tracks could fit (SubtitleLeft is
+    // set too); ChoiceSubtitle is then Jellyfin's own default. Served is the picker serve (PickerServe).
     private sealed record PlaybackInfoChoice(
         MediaSourceInfo Source,
         string? MediaSourceId,
         bool SetSourceId,
         bool AudioLeft,
         bool SubtitleLeft,
+        bool SubtitleUnlabelled,
         int? AskedAudio,
         int? AskedSubtitle,
         int? ChoiceAudio,
@@ -176,6 +181,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         int? PreviousSubtitle,
         int? ChoiceAudio,
         int? ChoiceSubtitle,
+        bool SubtitleNoCorrection,
         int? ObservedAudio,
         int? ObservedSubtitle,
         DateTime Now,
@@ -461,6 +467,9 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         // expected after start, remembered as a manual change or written in compatibility mode.
         var audioLeft = decision.AudioIndex is null;
         var subtitleLeft = decision.SubtitleIndex is null;
+        // Subtitles left only because nothing but tracks without a language could fit: still never compared, replaced, corrected or
+        // written in compatibility mode, but Jellyfin's own default (or off) is the play's choice, so a change during play is remembered.
+        var subtitleUnlabelled = subtitleLeft && decision.SubtitleLeftUnlabelled;
         if (audioLeft)
         {
             askedAudio = null;
@@ -473,13 +482,18 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
 
         // Babelfin's choice: what the wrapper wrote into the source (in a dry run, the planned decision).
         int? choiceAudio = audioLeft ? null : config.DryRun ? decision.AudioIndex ?? source.DefaultAudioStreamIndex : source.DefaultAudioStreamIndex;
-        int? choiceSubtitle = subtitleLeft ? null : config.DryRun ? decision.SubtitleIndex ?? source.DefaultSubtitleStreamIndex : source.DefaultSubtitleStreamIndex;
+        int? choiceSubtitle = subtitleUnlabelled
+            ? (config.DryRun ? decision.JellyfinSubtitleIndex ?? source.DefaultSubtitleStreamIndex : source.DefaultSubtitleStreamIndex) ?? -1
+            : subtitleLeft ? null : config.DryRun ? decision.SubtitleIndex ?? source.DefaultSubtitleStreamIndex : source.DefaultSubtitleStreamIndex;
 
+        var windowStart = request.Now.AddMinutes(-Math.Max(0, config.ServedWindowMinutes));
         var served = _stats.GetServed(user.Id, item.Id, source.Id, request.DeviceId, request.Client);
-        if (served is not null && served.At < request.Now.AddMinutes(-Math.Max(0, config.ServedWindowMinutes)))
+        if (served is not null && served.At < windowStart)
         {
             served = null;
         }
+
+        served = PickerServe(served, request.Now, windowStart);
 
         int? servedAudio = null, servedSubtitle = null;
         if (served is not null)
@@ -495,6 +509,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             SetSourceId: setSourceId,
             AudioLeft: audioLeft,
             SubtitleLeft: subtitleLeft,
+            SubtitleUnlabelled: subtitleUnlabelled,
             AskedAudio: askedAudio,
             AskedSubtitle: askedSubtitle,
             ChoiceAudio: choiceAudio,
@@ -595,21 +610,21 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         {
             expectedAudio = choiceAudio;
             expectedSubtitle = choiceSubtitle;
-            _logger.LogInformation(
-                "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): audio {OldAudio}→{NewAudio}, subs {OldSubtitle}→{NewSubtitle}, mediaSourceId {Id}",
+            // The replacement itself is logged once the play accepted the request (after Register).
+            _logger.LogDebug(
+                "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): Babelfin's {NewAudio}/{NewSubtitle} differs from the request's {OldAudio}/{OldSubtitle}",
                 item.Name,
                 client,
                 mode,
-                askedAudio,
                 choiceAudio,
-                askedSubtitle,
                 choiceSubtitle,
-                mediaSourceId);
+                askedAudio,
+                askedSubtitle);
         }
         else
         {
             expectedAudio = choice.AudioLeft ? null : askedAudio ?? (repeat ? entry!.ExpectedAudio : choiceAudio);
-            expectedSubtitle = choice.SubtitleLeft ? null : askedSubtitle ?? (repeat ? entry!.ExpectedSubtitle : choiceSubtitle);
+            expectedSubtitle = choice.SubtitleLeft && !choice.SubtitleUnlabelled ? null : askedSubtitle ?? (repeat ? entry!.ExpectedSubtitle : choiceSubtitle);
         }
 
         var trusted = outcome != PlaybackInfoOutcome.Replace && assessment.HasExplicit && assessment.DiffersFromChoice;
@@ -652,7 +667,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         else if (outcome == PlaybackInfoOutcome.Trust && trusted && !repeat)
         {
             _logger.LogInformation("[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): the app's own choice {Audio}/{Subtitle} is kept", item.Name, client, mode, askedAudio, askedSubtitle);
-            AddTrustedEntry(user, item, client, askedAudio, askedSubtitle, choiceAudio, choiceSubtitle);
+            // Subtitles left to the video are Jellyfin's, not Babelfin's choice.
+            AddTrustedEntry(user, item, client, askedAudio, askedSubtitle, choiceAudio, choice.SubtitleLeft ? null : choiceSubtitle);
         }
 
         var registration = new PlaybackInfoRegistration(
@@ -676,6 +692,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             PreviousSubtitle: previousSubtitle,
             ChoiceAudio: choiceAudio,
             ChoiceSubtitle: choiceSubtitle,
+            SubtitleNoCorrection: choice.SubtitleUnlabelled,
             ObservedAudio: request.ObservedAudio,
             ObservedSubtitle: request.ObservedSubtitle,
             Now: request.Now,
@@ -687,6 +704,28 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                     Replace(request.Args, request.Dto, choice.Source, audio && subtitle && choice.SetSourceId ? mediaSourceId : null, !choice.AudioLeft && audio, !choice.SubtitleLeft && subtitle);
             });
 
+        if (!accepted.Registered)
+        {
+            _logger.LogDebug(
+                "[Babelfin] PlaybackInfo for {Item} from {Client}: the session's play changed during the request; request left unchanged ({Outcome} not applied)",
+                item.Name,
+                client,
+                outcome);
+        }
+        else if (outcome == PlaybackInfoOutcome.Replace && (accepted.Audio || accepted.Subtitle))
+        {
+            _logger.LogInformation(
+                "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): audio {OldAudio}→{NewAudio}, subs {OldSubtitle}→{NewSubtitle}, mediaSourceId {Id}",
+                item.Name,
+                client,
+                mode,
+                askedAudio,
+                choiceAudio,
+                askedSubtitle,
+                choice.SubtitleLeft ? null : choiceSubtitle,
+                mediaSourceId);
+        }
+
         // A change during play is held on the play until it settles (Register); a pre-play choice is remembered now.
         if (outcome == PlaybackInfoOutcome.Manual && !repeat && ((manualAudio && accepted.Audio) || (manualSubtitle && accepted.Subtitle)))
         {
@@ -696,16 +735,22 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                 previousAudio, previousSubtitle, client, request.Order);
         }
 
-        if (config.CompatibilityMode && accepted.Audio && accepted.Subtitle)
+        // Jellyfin clears a remembered index on every progress report while the person's own "remember selections" flag for that
+        // stream is off, so such a write is pointless: that stream gets no value (left alone), and with both flags off nothing is written.
+        // Subtitles left to the video are never written.
+        if (config.CompatibilityMode && accepted.Audio && accepted.Subtitle
+            && (user.RememberAudioSelections || user.RememberSubtitleSelections))
         {
-            WriteCompatibility(user, item, expectedAudio, expectedSubtitle);
+            WriteCompatibility(user, item,
+                user.RememberAudioSelections ? expectedAudio : null,
+                user.RememberSubtitleSelections && !choice.SubtitleLeft ? expectedSubtitle : null);
         }
     }
 
     private static bool IsNewer(ManualChangeOrder order, ManualChangeOrder? previous) =>
         previous is { } value && order.Epoch == value.Epoch && order.Sequence > value.Sequence;
 
-    private (bool Audio, bool Subtitle) Register(PlaybackInfoRegistration info, Action<bool, bool> applyRequest)
+    private (bool Registered, bool Audio, bool Subtitle) Register(PlaybackInfoRegistration info, Action<bool, bool> applyRequest)
     {
         var pending = info.Session is null || info.Switching;
         var snapshot = pending ? info.PendingSnapshot : info.SessionSnapshot;
@@ -760,7 +805,11 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             r.Client = info.Client ?? r.Client;
             r.DeviceId = info.DeviceId ?? r.DeviceId;
             r.DeviceName = info.Session?.DeviceName ?? r.DeviceName;
+            if (info.Session is not null) r.SessionToken = PlayRegistry.SessionToken(info.Session);
             r.MediaSourceId = info.Source.Id;
+            // The numbering the app plays with is fixed by the play's first PlaybackInfo: a later one during the same play keeps it,
+            // so a rescan that renumbers the streams mid-play cannot change what a settled change describes.
+            if (r.Streams?.IsFor(info.Source.Id) != true) r.Streams = PlayStreams.Of(info.Source);
             r.HasExpected = true;
             if (acceptAudio)
             {
@@ -771,6 +820,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             {
                 r.ExpectedSubtitle = info.ExpectedSubtitle;
                 r.ChoiceSubtitle = info.ChoiceSubtitle;
+                r.SubtitleNoCorrection = info.SubtitleNoCorrection;
             }
             r.Trusted |= info.Trusted;
             if (info.Outcome == PlaybackInfoOutcome.Manual && ((info.ManualAudio && acceptAudio) || (info.ManualSubtitle && acceptSubtitle)))
@@ -811,15 +861,15 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
 
         if (info.Session is not null || !string.IsNullOrEmpty(info.DeviceId))
         {
-            if (!_registry.TryUpdatePlaybackInfo(info.Session?.Id, info.DeviceId, info.Client, info.Item.Id, info.User.Id, info.SessionSnapshot, info.PendingSnapshot, pending, info.Source.Id, info.Order, Apply))
-                return (false, false);
+            if (!_registry.TryUpdatePlaybackInfo(info.Session?.Id, info.DeviceId, info.Client, info.Item.Id, info.User.Id, info.SessionSnapshot, info.PendingSnapshot, pending, info.Source.Id, info.Order, Apply, info.Repeat))
+                return (false, false, false);
         }
         else
         {
             // Without a session or device there is no tracked identity to compare.
             applyRequest(true, true);
         }
-        return (acceptAudio, acceptSubtitle);
+        return (true, acceptAudio, acceptSubtitle);
     }
 
     private void Replace(IDictionary<string, object?> args, object? dto, MediaSourceInfo source, string? setSourceId, bool audio, bool subtitle)
@@ -884,6 +934,25 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         // While another item still plays, its last stop belongs to an older transition. A response may just be a prefetch.
         => served is not null && !switching && (!autoplay
             || (entry?.LastStoppedAt is { } lastStop && (UsableAfter(served.At, lastStop, now) || UsableAfter(served.PreviousServedAt, lastStop, now))));
+
+    /// <summary>The serve a pre-play picker was filled from. A serve younger than <see cref="PickerUseTime"/> at the request is the app's
+    /// fetch right before PlaybackInfo (jellyfin-web always makes one), which shows Babelfin's current choice, never what the page's
+    /// picker showed: the serve before it is the picker. With no earlier serve inside the served window there is no picker evidence.</summary>
+    /// <param name="served">The newest serve within the served window, or null.</param>
+    /// <param name="now">The time of the request (UTC).</param>
+    /// <param name="windowStart">The start of the served window (UTC).</param>
+    /// <returns>The picker serve, or null when there is none.</returns>
+    public static DecisionRecord? PickerServe(DecisionRecord? served, DateTime now, DateTime windowStart)
+    {
+        if (served is null || served.At <= now - PickerUseTime)
+        {
+            return served;
+        }
+
+        return served.PreviousServedAt is { } previous && previous >= windowStart
+            ? new DecisionRecord(previous, served.PreviousServedAudio, served.PreviousServedSubtitle, null, DecisionOutcome.PassedThrough)
+            : null;
+    }
 
     private static bool UsableAfter(DateTime? servedAt, DateTime lastStop, DateTime now)
         => servedAt > lastStop && servedAt <= now - PickerUseTime;

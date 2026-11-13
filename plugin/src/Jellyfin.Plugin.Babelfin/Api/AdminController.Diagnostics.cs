@@ -59,8 +59,17 @@ public partial class AdminController
     /// <param name="userId">The existing Jellyfin person.</param>
     /// <param name="after">The previous report's continuation id, or null for the first page.</param>
     /// <returns>Report-only counts, readiness or skipped reason, and the next continuation id, if any.</returns>
+    [HttpGet("Users/{userId}/Overrides/Missing")]
+    public ActionResult ReportMissingUserOverrides([FromRoute] Guid userId, [FromQuery] Guid? after = null) => MissingUserOverridesReport(userId, after);
+
+    /// <summary>Deprecated alias of <c>GET Admin/Users/{userId}/Overrides/Missing</c>, kept for older clients: the same report, which removes nothing.</summary>
+    /// <param name="userId">The existing Jellyfin person.</param>
+    /// <param name="after">The previous report's continuation id, or null for the first page.</param>
+    /// <returns>Report-only counts, readiness or skipped reason, and the next continuation id, if any.</returns>
     [HttpPost("Users/{userId}/Overrides/Prune")]
-    public ActionResult PruneUserOverrides([FromRoute] Guid userId, [FromQuery] Guid? after = null)
+    public ActionResult PruneUserOverrides([FromRoute] Guid userId, [FromQuery] Guid? after = null) => MissingUserOverridesReport(userId, after);
+
+    private ActionResult MissingUserOverridesReport(Guid userId, Guid? after)
     {
         using var writeActor = PersonWriteActor.Admin(ControllerContext.HttpContext?.User);
         if (userId == Guid.Empty || _userManager.GetUserById(userId) is null) return NotFound();

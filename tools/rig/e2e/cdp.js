@@ -16,7 +16,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const CHROME_PATH = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+/** CHROME_PATH selects the browser on every platform; without it, the usual install location for this platform. */
+function defaultChromePath() {
+    if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+    if (process.platform === 'win32') return 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    if (process.platform === 'darwin') return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    const candidates = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+    return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
+const CHROME_PATH = defaultChromePath();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Kills a process and its children (Chrome starts several). Synchronous so it also works from an 'exit' handler. */

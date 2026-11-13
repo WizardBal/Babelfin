@@ -191,42 +191,71 @@ internal static class PersonDocuments
         return new MergeResult(before, merged ?? throw new InvalidOperationException("The store did not run the change"));
     }
 
-    /// <summary>Applies the next-episode preference only while the server and person are enabled; disabling restores Jellyfin's flags.</summary>
-    /// <returns>False when the flags service throws or a requested restoration leaves its undo record, so multi-person operations can report partial failure.</returns>
-    internal static async Task<bool> SyncRememberFlagsAsync(IRememberFlags? flags, JellyfinUser user, PersonSettings? before, PersonSettings after, IPersonStore? store = null)
+    /// <summary>The warning code of a save whose Jellyfin remember flags could not be turned off.</summary>
+    internal const string FlagsNotChanged = "remember-flags-not-changed";
+
+    /// <summary>The warning code of a save whose Jellyfin remember flags could not be put back.</summary>
+    internal const string FlagsNotRestored = "remember-flags-not-restored";
+
+    /// <summary>
+    /// Applies the next-episode preference only while the server and person are enabled; disabling restores Jellyfin's flags. A save whose
+    /// switch stays on while Jellyfin's flags are still on applies again, so a failed apply heals on the next save.
+    /// </summary>
+    /// <returns>Null when Jellyfin's flags are as intended; <see cref="FlagsNotChanged"/> when they could not be turned off and
+    /// <see cref="FlagsNotRestored"/> when they could not be put back (the undo record is kept), so callers can report it. The save itself stands.</returns>
+    internal static async Task<string?> SyncRememberFlagsAsync(IRememberFlags? flags, JellyfinUser user, PersonSettings? before, PersonSettings after, IPersonStore? store = null)
     {
         var wasOn = before is { Enabled: true, HandleNextEpisode: true };
         var recorded = before?.JellyfinChanges is not null;
         var isOn = Plugin.Instance?.Configuration.Enabled != false && after.Enabled && after.HandleNextEpisode;
         if (flags is null)
         {
-            return true;
+            return null;
         }
 
-        try
+        if (isOn && (!wasOn || !recorded || user.RememberAudioSelections || user.RememberSubtitleSelections))
         {
-            if (isOn && (!wasOn || !recorded))
+            try
             {
-                await flags.ApplyAsync(user, CancellationToken.None).ConfigureAwait(false);
+                return await flags.ApplyAsync(user, CancellationToken.None).ConfigureAwait(false) ? null : FlagsNotChanged;
             }
-            else if (!isOn && (wasOn || recorded))
+            catch (Exception)
             {
-                await flags.RestoreAsync(user, CancellationToken.None).ConfigureAwait(false);
-                // The production service logs failures and keeps the undo record instead of throwing.
-                if (store?.TryGet(user.Id)?.JellyfinChanges is not null)
+                // The service logs its own failures; a save never fails over Jellyfin's flags.
+                return FlagsNotChanged;
+            }
+        }
+
+        if (!isOn && (wasOn || recorded))
+        {
+            try
+            {
+                if (!await flags.RestoreAsync(user, CancellationToken.None).ConfigureAwait(false))
                 {
-                    return false;
+                    return FlagsNotRestored;
                 }
+
+                // A record left behind (for example a store update that failed after Jellyfin was restored) still counts as not restored.
+                return store?.TryGet(user.Id)?.JellyfinChanges is not null ? FlagsNotRestored : null;
+            }
+            catch (Exception)
+            {
+                return FlagsNotRestored;
             }
         }
-        catch (Exception)
-        {
-            // The service logs its own failures; a save never fails over Jellyfin's flags.
-            return false;
-        }
 
-        return true;
+        return null;
     }
+
+    /// <summary>The English text of a save warning, for <see cref="ApiWarning.Message"/> (the pages show their own translation of the code).</summary>
+    /// <param name="code">The warning code.</param>
+    /// <returns>The text.</returns>
+    internal static string WarningText(string code) => code switch
+    {
+        FlagsNotChanged => "Saved. Jellyfin's \"Set audio track based on previous item\" and \"Set subtitle track based on previous item\" could not be turned off, so the next episode may still copy the previous tracks. Save again or restart Jellyfin to retry.",
+        FlagsNotRestored => "Saved. Jellyfin's \"Set audio track based on previous item\" and \"Set subtitle track based on previous item\" settings could not be put back yet. Babelfin keeps the original values and tries again on the next save or when Jellyfin restarts.",
+        _ => "Saved with a warning.",
+    };
 
     /// <summary>
     /// The body of a copy from one person to another: the source's everyday layer, "everyday everywhere", libraries, smart rules, overrides' explicit

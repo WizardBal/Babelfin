@@ -189,6 +189,8 @@ public static class PlaybackChecks
 
             // (3) Explicit indices that differ from the served choice: trusted and remembered for the series.
             var s3 = NewSession("Jellyfin Web");
+            // The item page, then Jellyfin Web's fetch right before PlaybackInfo: the picker is the serve before the fetch.
+            Served(episode, s3);
             Served(episode, s3);
             var r3 = await Post(episode, "?audioStreamIndex=1&subtitleStreamIndex=3", "Jellyfin Web", s3.DeviceId);
             var m3 = Manual();
@@ -221,6 +223,8 @@ public static class PlaybackChecks
             Restore();
             // The other episode was served audio 2 and subtitle 4; a differing request within the served window is a manual choice.
             var s5 = NewSession("Jellyfin Web");
+            // The item page, then Jellyfin Web's fetch right before PlaybackInfo: the picker is the serve before the fetch.
+            Served(otherEpisode, s5);
             Served(otherEpisode, s5);
             var r5 = await Post(otherEpisode, "?audioStreamIndex=1&subtitleStreamIndex=3", "Jellyfin Web", s5.DeviceId);
             var rememberedOther = store.TryGet(user.Id)?.Overrides.Any(o => o.Manual is not null && PersonSettings.SameId(o.ItemId, otherSeriesId)) == true;
@@ -359,6 +363,8 @@ public static class PlaybackChecks
 public sealed class FakeSessionManager : ISessionManager
 {
     private readonly List<SessionInfo> _sessions = new();
+    private readonly Dictionary<string, (PlaybackProgressEventArgs Args, int? Audio, int? Subtitle)> _lastReports = new(StringComparer.Ordinal);
+    private readonly List<Task> _queued = new();
     private readonly object _lock = new();
 
     public event EventHandler<PlaybackProgressEventArgs>? PlaybackStart;
@@ -405,23 +411,111 @@ public sealed class FakeSessionManager : ISessionManager
         SessionStarted?.Invoke(this, new SessionEventArgs { SessionInfo = session });
     }
 
+    /// <summary>
+    /// Gets or sets a value indicating whether start, stop and session-end handlers run on the thread pool, as Jellyfin's
+    /// EventHelper.QueueEventIfNotNull runs them (progress stays synchronous, as in Jellyfin). Off by default: every event is
+    /// handled before its Raise call returns. When on, <see cref="Drain"/> waits until the queued handlers have run.
+    /// </summary>
+    public bool QueueEvents { get; set; }
+
     public void RaiseStart(SessionInfo session, BaseItem item, User user, int? audio, int? subtitle)
-        => PlaybackStart?.Invoke(this, Args<PlaybackProgressEventArgs>(session, item, user, audio, subtitle));
+    {
+        var args = Args<PlaybackProgressEventArgs>(session, item, user, audio, subtitle);
+        Remember(session, args, audio, subtitle);
+        Deliver(() => PlaybackStart?.Invoke(this, args));
+    }
 
     public void RaiseProgress(SessionInfo session, BaseItem item, User user, int? audio, int? subtitle)
-        => PlaybackProgress?.Invoke(this, Args<PlaybackProgressEventArgs>(session, item, user, audio, subtitle));
+    {
+        var args = Args<PlaybackProgressEventArgs>(session, item, user, audio, subtitle);
+        Remember(session, args, audio, subtitle);
+        PlaybackProgress?.Invoke(this, args);
+    }
+
+    /// <summary>Jellyfin's automatic progress (SessionInfo's 1 s timer): replays the session's last real start or progress report
+    /// with <c>IsAutomated</c>, writing its indices back into the session's PlayState first. Synchronous, like Jellyfin's.</summary>
+    /// <param name="session">The session.</param>
+    /// <returns>False when the session has no real report to replay.</returns>
+    public bool RaiseAutomatedProgress(SessionInfo session)
+    {
+        (PlaybackProgressEventArgs Args, int? Audio, int? Subtitle) last;
+        lock (_lock)
+        {
+            if (!_lastReports.TryGetValue(session.Id, out last))
+            {
+                return false;
+            }
+        }
+
+        session.PlayState ??= new PlayerStateInfo();
+        session.PlayState.AudioStreamIndex = last.Audio;
+        session.PlayState.SubtitleStreamIndex = last.Subtitle;
+        PlaybackProgress?.Invoke(this, new PlaybackProgressEventArgs
+        {
+            Session = session,
+            Item = last.Args.Item,
+            Users = last.Args.Users,
+            MediaSourceId = last.Args.MediaSourceId,
+            DeviceId = last.Args.DeviceId,
+            DeviceName = last.Args.DeviceName,
+            ClientName = last.Args.ClientName,
+            PlaySessionId = last.Args.PlaySessionId,
+            IsAutomated = true,
+        });
+        return true;
+    }
 
     public void RaiseStopped(SessionInfo session, BaseItem item, User user)
-        => PlaybackStopped?.Invoke(this, Args<PlaybackStopEventArgs>(session, item, user, session.PlayState?.AudioStreamIndex, session.PlayState?.SubtitleStreamIndex));
+    {
+        var args = Args<PlaybackStopEventArgs>(session, item, user, session.PlayState?.AudioStreamIndex, session.PlayState?.SubtitleStreamIndex);
+        Deliver(() => PlaybackStopped?.Invoke(this, args));
+    }
 
     public void End(SessionInfo session)
     {
         lock (_lock)
         {
             _sessions.Remove(session);
+            _lastReports.Remove(session.Id);
         }
 
-        SessionEnded?.Invoke(this, new SessionEventArgs { SessionInfo = session });
+        var args = new SessionEventArgs { SessionInfo = session };
+        Deliver(() => SessionEnded?.Invoke(this, args));
+    }
+
+    /// <summary>Waits until every queued handler has run (rethrows a handler's failure). Completed at once when nothing is queued.</summary>
+    /// <returns>A task.</returns>
+    public Task Drain()
+    {
+        lock (_lock)
+        {
+            var queued = _queued.ToList();
+            _queued.Clear();
+            return Task.WhenAll(queued);
+        }
+    }
+
+    private void Deliver(Action raise)
+    {
+        if (!QueueEvents)
+        {
+            raise();
+            return;
+        }
+
+        var task = Task.Run(raise);
+        lock (_lock)
+        {
+            _queued.Add(task);
+        }
+    }
+
+    private void Remember(SessionInfo session, PlaybackProgressEventArgs args, int? audio, int? subtitle)
+    {
+        lock (_lock)
+        {
+            _lastReports[session.Id] = (args, audio, subtitle);
+        }
     }
 
     public Task SendGeneralCommand(string controllingSessionId, string sessionId, GeneralCommand command, CancellationToken cancellationToken)

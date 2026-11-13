@@ -238,7 +238,7 @@ public sealed class PlaybackReportSafetyTests
         await flags.ApplyAsync(user, CancellationToken.None);
         Assert.False(user.RememberAudioSelections);
         using var provider = Services(flags);
-        await new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StopAsync(CancellationToken.None);
+        await new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StoppingAsync(CancellationToken.None);
         Assert.True(user.RememberAudioSelections);
         Assert.True(user.RememberSubtitleSelections);
         Assert.True(store.TryGet(user.Id)!.HandleNextEpisode);
@@ -336,7 +336,7 @@ public sealed class PlaybackReportSafetyTests
         var flags = new RememberFlags(users, store, new ListActivityLog(), NullLogger<RememberFlags>.Instance);
         await flags.ApplyAsync(user, CancellationToken.None);
         using var provider = Services(flags);
-        var cleanup = new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StopAsync(CancellationToken.None);
+        var cleanup = new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StoppingAsync(CancellationToken.None);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
         var queuedApply = flags.ApplyAsync(user, CancellationToken.None);
         release.SetResult();
@@ -359,7 +359,7 @@ public sealed class PlaybackReportSafetyTests
         await flags.ApplyAsync(user, CancellationToken.None);
         fail = true;
         using var provider = Services(flags);
-        await new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StopAsync(CancellationToken.None);
+        await new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StoppingAsync(CancellationToken.None);
         Assert.True(store.TryGet(user.Id)!.HandleNextEpisode);
         Assert.NotNull(store.TryGet(user.Id)!.JellyfinChanges);
         fail = false;
@@ -380,7 +380,7 @@ public sealed class PlaybackReportSafetyTests
         using var provider = Services(flags);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
-        await new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StopAsync(cancellation.Token);
+        await new PluginDisableCleanup(Disabled(), provider, NullLogger<PluginDisableCleanup>.Instance).StoppingAsync(cancellation.Token);
         await flags.ApplyAsync(user, CancellationToken.None);
         Assert.True(user.RememberAudioSelections);
         Assert.True(store.TryGet(user.Id)!.HandleNextEpisode);
@@ -533,13 +533,13 @@ public sealed class PlaybackReportSafetyTests
         => CallProxy.Create<IUserManager>((method, args) =>
         {
             if (method.Name == "GetUserById") return (Guid)args[0]! == user.Id ? user : other;
-            if (method.Name == "UpdateConfigurationAsync") return Update((UserConfiguration)args[1]!);
+            if (method.Name == "GetUserDto") return JellyfinUserModel.Dto((User)args[0]!);
+            if (method.Name == "UpdateConfigurationAsync") return Update((Guid)args[0]!, (UserConfiguration)args[1]!);
             return null;
-            async Task Update(UserConfiguration configuration)
+            async Task Update(Guid id, UserConfiguration configuration)
             {
                 if (configuration.RememberAudioSelections && onRestore is not null) await onRestore();
-                user.RememberAudioSelections = configuration.RememberAudioSelections;
-                user.RememberSubtitleSelections = configuration.RememberSubtitleSelections;
+                JellyfinUserModel.Apply(id == user.Id ? user : other!, configuration);
             }
         }).Proxy;
     private static ServiceProvider Services(IRememberFlags flags) => new ServiceCollection().AddSingleton(flags)

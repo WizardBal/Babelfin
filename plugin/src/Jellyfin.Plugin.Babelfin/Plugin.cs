@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Babelfin.Configuration;
 using Jellyfin.Plugin.Babelfin.Settings;
+using Jellyfin.Plugin.Babelfin.Storage;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Plugins;
@@ -96,7 +97,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         Directory.CreateDirectory(folder);
         var label = _preserveUnreadableOriginal ? "unreadable" : "version" + version;
         var target = Path.Combine(folder, $"settings-{label}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}.xml");
-        File.Copy(ConfigurationFilePath, target, overwrite: false);
+        AtomicJsonFile.CopyDurably(ConfigurationFilePath, target);
         _preservationVersion = null;
         _preserveUnreadableOriginal = false;
     }
@@ -130,10 +131,19 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
                 || Configuration.ConfigVersion > PluginConfiguration.CurrentVersion
                 || config.ConfigVersion > PluginConfiguration.CurrentVersion)) return;
             if (_preserveUnreadableOriginal || _preservationVersion.HasValue) BackUpBeforeUpgrade();
-            base.SaveConfiguration(config);
+            WriteConfigurationFile(config);
             if (_explicitConfigurationSave) _configurationLoadFailed = false;
         }
     }
+
+    /// <summary>
+    /// Writes the configuration file atomically, in place of Jellyfin's save, which truncates the file before writing it: a full disk or
+    /// a crash there would leave an empty file, and the next start would then disable selection with every server setting unreadable.
+    /// The same serializer writes a new temp file beside the target (so the bytes are exactly Jellyfin's), which is flushed to disk and
+    /// renamed over the target; on failure the temp file is removed and the previous file stays as it was. Callers hold the write lock.
+    /// </summary>
+    private void WriteConfigurationFile(PluginConfiguration config)
+        => AtomicJsonFile.Replace(ConfigurationFilePath, temp => XmlSerializer.SerializeToFile(config, temp));
 
     /// <summary>Gets the running plugin instance.</summary>
     public static Plugin? Instance { get; private set; }
@@ -162,7 +172,8 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>
     /// Puts back what Babelfin changed in Jellyfin before the plugin is removed: every person's remember
     /// flags (<see cref="IRememberFlags.RestoreAllAsync"/>) and the remembered selections written in compatibility mode
-    /// (<see cref="ICompatibilityWriter.UndoAllAsync"/>). Each step runs with a 30-second limit and is logged; nothing here throws.
+    /// (<see cref="ICompatibilityWriter.UndoAllAsync"/>). The uninstall request waits up to 30 seconds for each step; a step still running then is
+    /// not cancelled but continues in the background until Jellyfin restarts. Each step is logged; nothing here throws.
     /// Babelfin's data folder is left as it is.
     /// </summary>
     public override void OnUninstalling()
@@ -216,6 +227,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         };
     }
 
+    /// <summary>Gets or sets how long the uninstall request waits for each restoration step (30 seconds; tests shorten it).</summary>
+    internal static TimeSpan UninstallStepWait { get; set; } = TimeSpan.FromSeconds(30);
+
     private static void RunStep(ILogger logger, string what, Func<CancellationToken, Task>? step)
     {
         if (step is null)
@@ -226,16 +240,24 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-            var task = Task.Run(() => step(cts.Token), cts.Token);
-            if (task.Wait(TimeSpan.FromSeconds(30)))
+            // Never cancelled: Jellyfin keeps running until it restarts, and a step cut short would leave people's settings unrestored for good.
+            var task = Task.Run(() => step(CancellationToken.None));
+            if (task.Wait(UninstallStepWait))
             {
                 logger.LogInformation("[Babelfin] Uninstall: restored {What}", what);
             }
             else
             {
-                cts.Cancel();
-                logger.LogWarning("[Babelfin] Uninstall: restoring {What} took longer than 30 seconds and was left to finish in the background", what);
+                _ = task.ContinueWith(
+                    finished =>
+                    {
+                        if (finished.IsFaulted) logger.LogError(finished.Exception, "[Babelfin] Uninstall: couldn't restore {What}", what);
+                        else logger.LogInformation("[Babelfin] Uninstall: restored {What} in the background", what);
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                logger.LogWarning("[Babelfin] Uninstall: restoring {What} is taking longer than {Seconds} seconds; it continues in the background until Jellyfin restarts", what, UninstallStepWait.TotalSeconds);
             }
         }
         catch (Exception ex)

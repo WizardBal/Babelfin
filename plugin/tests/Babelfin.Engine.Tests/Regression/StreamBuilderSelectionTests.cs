@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Babelfin.Engine.Tests.Settings;
@@ -80,6 +81,28 @@ public sealed class StreamBuilderSelectionTests : IDisposable
 
         var info = Build(source, profile);
         Assert.Equal(profile == DirectPlay ? PlayMethod.DirectPlay : PlayMethod.Transcode, info.PlayMethod);
+        Assert.Equal(2, info.AudioStreamIndex);
+        Assert.Equal(5, info.SubtitleStreamIndex);
+    }
+
+    // Jellyfin's MediaInfoHelper.GetPlaybackInfo runs StreamBuilder on JSON clones of the sources, copying the [JsonIgnore]
+    // DefaultAudioIndexSource back by position: the choice (indices, the flag and the subtitle score) must survive that clone.
+    [Theory]
+    [MemberData(nameof(JellyfinStates))]
+    public async Task ChosenTracksSurviveJellyfinsJsonCloneOfTheSource(AudioIndexSource jellyfinFlags, string profile)
+    {
+        var source = await Applied(new TrackDecision(2, 5, Array.Empty<string>()), jellyfinFlags);
+        var sources = new[] { source };
+        var clones = JsonSerializer.Deserialize<MediaSourceInfo[]>(JsonSerializer.SerializeToUtf8Bytes(sources))!;
+        for (var i = 0; i < sources.Length; i++)
+        {
+            clones[i].DefaultAudioIndexSource = sources[i].DefaultAudioIndexSource;
+        }
+
+        var clone = Assert.Single(clones);
+        Assert.NotSame(source, clone);
+        Assert.Equal(JellyfinScore + 1, Stream(clone, 5).Score);
+        var info = Build(clone, profile);
         Assert.Equal(2, info.AudioStreamIndex);
         Assert.Equal(5, info.SubtitleStreamIndex);
     }

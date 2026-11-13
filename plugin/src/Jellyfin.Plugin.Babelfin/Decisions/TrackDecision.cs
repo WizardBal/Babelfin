@@ -17,6 +17,8 @@ namespace Jellyfin.Plugin.Babelfin.Decisions;
 /// <param name="JellyfinSubtitleIndex">The subtitle index Jellyfin itself had chosen.</param>
 /// <param name="Explanation">The one-paragraph explanation for people, or null.</param>
 /// <param name="Engine">The engine's structured decision (trace codes, classified tracks, fetch language), or null for a decider without the engine.</param>
+/// <param name="SubtitleLeftUnlabelled">The subtitles are left to Jellyfin (<paramref name="SubtitleIndex"/> null) only because full subtitles
+/// were wanted and nothing but tracks without a language could fit: never replaced or corrected, but a change during play is remembered.</param>
 public sealed record TrackDecision(
     int? AudioIndex,
     int? SubtitleIndex,
@@ -24,7 +26,8 @@ public sealed record TrackDecision(
     int? JellyfinAudioIndex = null,
     int? JellyfinSubtitleIndex = null,
     string? Explanation = null,
-    Decision? Engine = null)
+    Decision? Engine = null,
+    bool SubtitleLeftUnlabelled = false)
 {
     private string? _explanation = Explanation;
 

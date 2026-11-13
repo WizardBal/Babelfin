@@ -13,6 +13,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -189,7 +190,8 @@ public sealed class PlaybackMonitor : IHostedService
                     r.AudioCommandSentAt = now;
                 }
 
-                if (firstSubtitle && r.ExpectedSubtitle.HasValue && TrackIndices.Sub(subtitle) != TrackIndices.Sub(r.ExpectedSubtitle) && CanSend(GeneralCommandType.SetSubtitleStreamIndex))
+                // Subtitles left to Jellyfin (only unlabelled tracks could fit) have an expected index only to be remembered when changed.
+                if (firstSubtitle && !r.SubtitleNoCorrection && r.ExpectedSubtitle.HasValue && TrackIndices.Sub(subtitle) != TrackIndices.Sub(r.ExpectedSubtitle) && CanSend(GeneralCommandType.SetSubtitleStreamIndex))
                 {
                     sendSubtitle = TrackIndices.Sub(r.ExpectedSubtitle);
                     r.CommandedSubtitle = sendSubtitle;
@@ -416,13 +418,21 @@ public sealed class PlaybackMonitor : IHostedService
             }
 
             var now = _registry.Now;
-            var stopped = e!.Item?.Id ?? session.FullNowPlayingItem?.Id;
+            var stoppedItem = e!.Item ?? session.FullNowPlayingItem;
+            var stopped = stoppedItem?.Id;
+            // Only a video Babelfin chooses tracks for can precede the next item: a theme song or video, music or Live TV
+            // stopping must not make the next request count as autoplay. An unknown item is the entry's own play.
+            var noteStop = stoppedItem is null || (BabelfinMediaSourceManager.CanChooseTracks(stoppedItem) && !IsThemeMedia(stoppedItem));
             SettledChange? settled = null;
             _registry.Update(session.Id, r =>
             {
                 var itemId = stopped ?? r.ItemId;
-                r.LastStoppedItemId = itemId;
-                r.LastStoppedAt = now;
+                if (noteStop)
+                {
+                    r.LastStoppedItemId = itemId;
+                    r.LastStoppedAt = now;
+                }
+
                 r.Client ??= session.Client;
                 r.DeviceId ??= session.DeviceId;
                 r.DeviceName ??= session.DeviceName;
@@ -434,10 +444,16 @@ public sealed class PlaybackMonitor : IHostedService
                 // A different item may already have prepared expectations in this entry: keep them.
                 if (r.ItemId is null || itemId is null || r.ItemId == itemId)
                 {
-                    // A held change still selected at the stop is remembered when it was selected for the settle period.
-                    if (!config.DryRun) settled = r.TakeSettled(now, true, true, out _);
-                    r.ResetPlay();
-                    r.ItemId = itemId ?? r.ItemId;
+                    // Only a play or a preparation ends here. An entry already idle (a second stop for the same item, which
+                    // jellyfin-web sends before the next item's PlaybackInfo) keeps its PlayId, so that request still registers.
+                    if (r.Playing || r.HasExpected)
+                    {
+                        // A held change still selected at the stop is remembered when it was selected for the settle period.
+                        if (!config.DryRun) settled = r.TakeSettled(now, true, true, out _);
+                        r.ResetPlay();
+                    }
+
+                    if (noteStop) r.ItemId = itemId ?? r.ItemId;
                 }
             });
             if (settled is not null)
@@ -455,18 +471,16 @@ public sealed class PlaybackMonitor : IHostedService
     {
         try
         {
-            if (e?.SessionInfo?.Id is { Length: > 0 } id)
+            if (e?.SessionInfo is { Id: { Length: > 0 } id } ended)
             {
                 var config = Config();
-                SettledChange? settled = null;
-                if (config.Enabled && !config.DryRun)
-                {
-                    // Without a stop report, a held change counts as selected until the play's last report.
-                    var now = _registry.Now;
-                    _registry.UpdateExisting(id, r => settled = r.TakeSettled(r.LastProgressAt ?? now, true, true, out _));
-                }
-
-                _registry.Remove(id);
+                var now = _registry.Now;
+                // Without a stop report, a held change counts as selected until the play's last report. One locked step that
+                // leaves the entry alone when a reconnected session (same id, another SessionInfo) already wrote it.
+                Func<PlayRecord, SettledChange?>? settle = config.Enabled && !config.DryRun
+                    ? r => r.TakeSettled(r.LastProgressAt ?? now, true, true, out _)
+                    : null;
+                _registry.EndSession(id, PlayRegistry.SessionToken(ended), settle, out var settled);
                 if (settled is not null)
                 {
                     RememberSettled(settled, null, null);
@@ -507,6 +521,19 @@ public sealed class PlaybackMonitor : IHostedService
             return;
         }
 
+        // Jellyfin replays the last real report about once a second (IsAutomated), with its old indices, even while the app
+        // restarts its stream after a change. Such a report only shows the current play is alive: it never adopts, looks up,
+        // corrects, detects or settles anything, and never creates or revives a play.
+        if (e.IsAutomated)
+        {
+            var tick = _registry.Now;
+            _registry.UpdateExisting(session.Id, r =>
+            {
+                if (r.Playing && r.UserId == userId && r.ItemId == item.Id) r.LastProgressAt = tick;
+            });
+            return;
+        }
+
         var sourceId = !string.IsNullOrEmpty(e.MediaSourceId) ? e.MediaSourceId : session.PlayState?.MediaSourceId;
         var audio = session.PlayState?.AudioStreamIndex;
         var subtitle = session.PlayState?.SubtitleStreamIndex;
@@ -540,6 +567,7 @@ public sealed class PlaybackMonitor : IHostedService
             r.Client = session.Client ?? r.Client;
             r.DeviceId = session.DeviceId ?? r.DeviceId;
             r.DeviceName = session.DeviceName ?? r.DeviceName;
+            r.SessionToken = PlayRegistry.SessionToken(session);
             r.MediaSourceId = sourceId ?? r.MediaSourceId;
             if (!r.HasExpected && !r.ChoiceLookupAttempted && !config.DryRun)
             {
@@ -562,8 +590,11 @@ public sealed class PlaybackMonitor : IHostedService
             var choice = Choice(user, item, entry.MediaSourceId, config);
             if (choice.Found)
             {
+                // What the indices mean from now on, when the lookup fetched the source (a served decision fetches nothing).
+                var streams = PlayStreams.Of(choice.Source);
                 var reported = audio.HasValue || subtitle.HasValue;
-                var own = reported && TrackIndices.Differs(audio, subtitle, choice.Audio, choice.Subtitle);
+                // Subtitles left to Jellyfin (only unlabelled tracks could fit) are Jellyfin's: never the app's own choice to trust.
+                var own = reported && TrackIndices.Differs(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle);
                 _registry.UpdateExisting(session.Id, r =>
                 {
                     if (r.PlayId == entry.PlayId && !r.HasExpected)
@@ -571,9 +602,11 @@ public sealed class PlaybackMonitor : IHostedService
                         r.HasExpected = true;
                         r.ChoiceAudio = choice.Audio;
                         r.ChoiceSubtitle = choice.Subtitle;
+                        r.SubtitleNoCorrection = choice.SubtitleNoCorrection;
                         r.ExpectedAudio = own ? audio ?? choice.Audio : choice.Audio;
-                        r.ExpectedSubtitle = own ? subtitle ?? choice.Subtitle : choice.Subtitle;
+                        r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle : choice.Subtitle;
                         r.Trusted |= own;
+                        if (streams is not null && r.Streams?.IsFor(streams.SourceId) != true) r.Streams = streams;
                     }
                 });
             }
@@ -621,15 +654,21 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    private (bool Found, int? Audio, int? Subtitle) Choice(User user, BaseItem item, string? sourceId, PluginConfiguration config)
+    private (bool Found, int? Audio, int? Subtitle, bool SubtitleNoCorrection, MediaSourceInfo? Source) Choice(User user, BaseItem item, string? sourceId, PluginConfiguration config)
     {
         var id = string.IsNullOrEmpty(sourceId) ? item.Id.ToString("N") : sourceId;
         if (_stats?.GetDecision(user.Id, item.Id, id) is { Decision: { } decision } record
             && record.Outcome == DecisionOutcome.Applied
             && record.At >= _registry.Now.AddMinutes(-Math.Max(1, config.ServedWindowMinutes)))
         {
-            // A track left to the video has no expected index: the app's choice stands and is never corrected.
-            return (true, decision.AudioIndex, decision.SubtitleIndex);
+            // A track left to the video has no expected index: the app's choice stands and is never corrected. Subtitles left only
+            // because nothing but unlabelled tracks could fit take Jellyfin's own default (or off), never corrected, so a change is remembered.
+            if (decision.SubtitleIndex is null && decision.SubtitleLeftUnlabelled)
+            {
+                return (true, decision.AudioIndex, decision.JellyfinSubtitleIndex ?? record.JellyfinSubtitleIndex ?? -1, true, null);
+            }
+
+            return (true, decision.AudioIndex, decision.SubtitleIndex, false, null);
         }
 
         var source = Source(user, item, sourceId);
@@ -637,10 +676,15 @@ public sealed class PlaybackMonitor : IHostedService
         if (source is null || (_stats is not null && own is null))
         {
             // Babelfin had nothing to say for this play.
-            return (false, null, null);
+            return (false, null, null, false, null);
         }
 
-        return (true, own is not null && own.AudioIndex is null ? null : source.DefaultAudioStreamIndex, own is not null && own.SubtitleIndex is null ? null : source.DefaultSubtitleStreamIndex);
+        var unlabelled = own is not null && own.SubtitleIndex is null && own.SubtitleLeftUnlabelled;
+        return (true,
+            own is not null && own.AudioIndex is null ? null : source.DefaultAudioStreamIndex,
+            unlabelled ? source.DefaultSubtitleStreamIndex ?? -1 : own is not null && own.SubtitleIndex is null ? null : source.DefaultSubtitleStreamIndex,
+            unlabelled,
+            source);
     }
 
     private MediaSourceInfo? Source(User user, BaseItem item, string? sourceId)
@@ -726,7 +770,24 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
+    // Never throws: it runs before a report's own work (a play replaced without a stop), so a failure to remember the previous
+    // play must not leave the next one untracked.
     private void RememberSettled(SettledChange change, User? user, BaseItem? item)
+    {
+        try
+        {
+            RememberSettledCore(change, user, item);
+        }
+        catch (Exception ex)
+        {
+            var name = item is not null && item.Id == change.ItemId ? item.Name : change.ItemId?.ToString("N");
+            _logger.LogWarning(ex, "[Babelfin] Couldn't remember a track change on {Item}", name);
+        }
+    }
+
+    private static bool IsThemeMedia(BaseItem item) => item.ExtraType is ExtraType.ThemeVideo or ExtraType.ThemeSong;
+
+    private void RememberSettledCore(SettledChange change, User? user, BaseItem? item)
     {
         user = user?.Id == change.UserId ? user : _userManager.GetUserById(change.UserId);
         item = item is not null && item.Id == change.ItemId ? item : change.ItemId is { } itemId ? _libraryManager.GetItemById(itemId) : null;
@@ -743,21 +804,29 @@ public sealed class PlaybackMonitor : IHostedService
             return;
         }
 
+        // The app keeps the numbering the play started with: a rescan since then (an external subtitle added) renumbered the
+        // source's streams, so the indices are described against the play's snapshot of them when there is one.
+        var streams = change.Streams is { } snapshot && snapshot.IsFor(source.Id) ? snapshot : null;
+        if (streams is not null && streams.Fingerprint != PlayStreams.FingerprintOf(source))
+        {
+            _logger.LogDebug("[Babelfin] The streams of {Item} were renumbered during play; the track change is described as the play numbered them", item.Name);
+        }
+
         // Each stream keeps the order in which its own change was observed.
         if (change.Audio is { } together && change.Subtitle is { } alongside && together.Order == alongside.Order)
         {
-            _recorder.Record(user, item, source, together.Index, alongside.Index, together.Previous, alongside.Previous, change.Client, together.Order);
+            _recorder.Record(user, item, source, together.Index, alongside.Index, together.Previous, alongside.Previous, change.Client, together.Order, streams);
             return;
         }
 
         if (change.Audio is { } audio)
         {
-            _recorder.Record(user, item, source, audio.Index, null, audio.Previous, null, change.Client, audio.Order);
+            _recorder.Record(user, item, source, audio.Index, null, audio.Previous, null, change.Client, audio.Order, streams);
         }
 
         if (change.Subtitle is { } subtitle)
         {
-            _recorder.Record(user, item, source, null, subtitle.Index, null, subtitle.Previous, change.Client, subtitle.Order);
+            _recorder.Record(user, item, source, null, subtitle.Index, null, subtitle.Previous, change.Client, subtitle.Order, streams);
         }
     }
 }

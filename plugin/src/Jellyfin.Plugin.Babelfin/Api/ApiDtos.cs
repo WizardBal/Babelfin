@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 using Jellyfin.Plugin.Babelfin.Configuration;
 using Jellyfin.Plugin.Babelfin.Engine.Languages;
 using Jellyfin.Plugin.Babelfin.Engine.Selection;
@@ -107,7 +108,18 @@ public sealed record AdminLibraryDto(string Id, string Name, string? CollectionT
 /// <param name="Defaults">What each row of the "Audio and subtitles" table resolves to when left on Default.</param>
 /// <param name="AdvancedDefaults">What every setting is when the person doesn't set it: resolved with no item and without their own everyday
 /// fields (their languages kept). The Advanced options show these when nothing is stored.</param>
-public sealed record MeSettingsResponse(PersonSettings Settings, EffectiveProfileDto Inherited, IReadOnlyList<LibraryInfoDto> Libraries, IReadOnlyList<AssumedLanguage> Assumed, TableDefaultsDto? Defaults = null, EffectiveProfileDto? AdvancedDefaults = null);
+public sealed record MeSettingsResponse(PersonSettings Settings, EffectiveProfileDto Inherited, IReadOnlyList<LibraryInfoDto> Libraries, IReadOnlyList<AssumedLanguage> Assumed, TableDefaultsDto? Defaults = null, EffectiveProfileDto? AdvancedDefaults = null)
+{
+    /// <summary>Gets what went wrong around a save that itself succeeded (<c>PUT Me/Settings</c>, <c>POST Me/Import</c>); null, and left out of the
+    /// JSON, when there is nothing to report.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ApiWarning>? Warnings { get; init; }
+}
+
+/// <summary>A warning about a save that succeeded, for example Jellyfin's remember flags not being updated.</summary>
+/// <param name="Code">The stable code: <c>remember-flags-not-changed</c> or <c>remember-flags-not-restored</c>.</param>
+/// <param name="Message">An English explanation; the pages show their own translation of the code.</param>
+public sealed record ApiWarning(string Code, string Message);
 
 /// <summary>The body of <c>POST Me/BurnedIn/{itemId}</c>.</summary>
 public sealed class BurnedInRequest

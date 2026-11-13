@@ -295,7 +295,7 @@ public partial class AdminController
 
                 _resolver.Invalidate(userId);
                 Record(userId, "An admin reset your Babelfin settings");
-                if (!await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, before, fresh, _store).ConfigureAwait(false))
+                if (await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, before, fresh, _store).ConfigureAwait(false) is not null)
                 {
                     failed.Add(name);
                     problems.Add(new SkippedAccount(userId, name, "The settings were reset, but Jellyfin remember flags could not be restored. Check the server log and retry restoration."));
@@ -354,7 +354,7 @@ public partial class AdminController
         {
             Record(userId, "An admin imported your Babelfin settings");
             var user = _userManager.GetUserById(userId);
-            return user is null || await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, before, imported, _store).ConfigureAwait(false);
+            return user is null || await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, before, imported, _store).ConfigureAwait(false) is null;
         }
         catch (Exception ex)
         {

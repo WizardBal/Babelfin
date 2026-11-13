@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Babelfin.Api;
 using Jellyfin.Plugin.Babelfin.Library;
@@ -81,7 +82,7 @@ public sealed class ResponseRecordingTests
 
     [Theory]
     [InlineData("anonymous")]
-    [InlineData("playback info")]
+    [InlineData("item")]
     [InlineData("query result")]
     [InlineData("dto list")]
     public async Task ResponseEnvelopesAreStillServedThroughTheFilter(string shape)
@@ -90,13 +91,33 @@ public sealed class ResponseRecordingTests
         object value = shape switch
         {
             "anonymous" => new { MediaSources = new[] { source } },
-            "playback info" => new PlaybackInfoResponse { MediaSources = new[] { source } },
+            "item" => new BaseItemDto { MediaSources = new[] { source } },
             "query result" => new QueryResult<BaseItemDto> { Items = new[] { new BaseItemDto { MediaSources = new[] { source } } }, TotalRecordCount = 1 },
             _ => new List<BaseItemDto> { new() { MediaSources = new[] { source } } },
         };
 
         await RunFilter(stats, new OkObjectResult(value));
 
+        Assert.NotNull(stats.GetServed(User, Item, source.Id, "device", "Jellyfin Web"));
+    }
+
+    // Jellyfin's MediaInfoHelper.GetPlaybackInfo returns JSON clones of the media sources (DefaultAudioIndexSource copied back by
+    // position), never the decorator's instances, so a PlaybackInfo response is never recorded as served: only item responses are.
+    [Fact]
+    public async Task PlaybackInfoResponsesHoldJsonClonesAndAreNotServed()
+    {
+        var (stats, source) = Create();
+        var sources = new[] { source };
+        var clones = JsonSerializer.Deserialize<MediaSourceInfo[]>(JsonSerializer.SerializeToUtf8Bytes(sources))!;
+        for (var i = 0; i < sources.Length; i++)
+        {
+            clones[i].DefaultAudioIndexSource = sources[i].DefaultAudioIndexSource;
+        }
+
+        await RunFilter(stats, new OkObjectResult(new PlaybackInfoResponse { MediaSources = clones }));
+        Assert.Null(stats.GetServed(User, Item, source.Id, "device", "Jellyfin Web"));
+
+        await RunFilter(stats, new OkObjectResult(new BaseItemDto { MediaSources = sources }));
         Assert.NotNull(stats.GetServed(User, Item, source.Id, "device", "Jellyfin Web"));
     }
 

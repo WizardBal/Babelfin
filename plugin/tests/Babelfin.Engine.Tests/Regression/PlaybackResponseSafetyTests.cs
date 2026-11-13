@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -309,6 +310,46 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
         Assert.Empty(fixture.Compatibility.Calls);
     }
 
+    // Jellyfin clears a remembered index on every progress report while the person's "remember selections" flag for that stream is
+    // off: compatibility mode writes only the streams Jellyfin keeps (a null value leaves that index alone).
+    [Theory]
+    [InlineData(true, true, 2, -1)]
+    [InlineData(false, true, null, -1)]
+    [InlineData(true, false, 2, null)]
+    public async Task CompatibilityModeWritesOnlyTheStreamsJellyfinRemembers(bool rememberAudio, bool rememberSubtitles, int? audio, int? subtitle)
+    {
+        var fixture = Create();
+        fixture.Config.CompatibilityMode = true;
+        fixture.User.RememberAudioSelections = rememberAudio;
+        fixture.User.RememberSubtitleSelections = rememberSubtitles;
+
+        await fixture.Request("Jellyfin Web", null);
+
+        Assert.True(SpinWait.SpinUntil(() => !fixture.Writes.IsEmpty, TimeSpan.FromSeconds(10)));
+        Assert.Equal((audio, subtitle), Assert.Single(fixture.Writes));
+    }
+
+    [Fact]
+    public async Task CompatibilityModeWritesNothingWhenJellyfinRemembersNeitherStream()
+    {
+        var fixture = Create();
+        fixture.Config.CompatibilityMode = true;
+        fixture.User.RememberAudioSelections = false;
+        fixture.User.RememberSubtitleSelections = false;
+        await fixture.Request("Jellyfin Web", null);
+
+        // A later play with both flags on (and another choice) is written: only its values ever arrive.
+        fixture.User.RememberAudioSelections = true;
+        fixture.User.RememberSubtitleSelections = true;
+        fixture.Choice = new TrackDecision(1, -1, Array.Empty<string>());
+        fixture.Item.Id = Guid.NewGuid();
+        await fixture.Request("Jellyfin Web", null);
+
+        Assert.True(SpinWait.SpinUntil(() => !fixture.Writes.IsEmpty, TimeSpan.FromSeconds(10)));
+        Assert.Equal(((int?)1, (int?)-1), Assert.Single(fixture.Writes));
+        Assert.Equal(1, fixture.Compatibility.Calls.Count(name => name == nameof(ICompatibilityWriter.WriteAsync)));
+    }
+
     [Theory]
     [InlineData(false, true)]
     [InlineData(true, true)]
@@ -459,6 +500,8 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
         Assert.Null(prepared.StartedAt);
         Assert.Null(prepared.LastProgressAt);
         fixture.Item.Id = Guid.NewGuid();
+        // The item page, then the app's fetch right before PlaybackInfo.
+        fixture.ServeAt(T0.AddSeconds(1));
         fixture.ServeAt(T0.AddSeconds(1));
         fixture.SetTime(T0.AddSeconds(2));
         var picked = await fixture.Request("Jellyfin Web", 1);
@@ -474,6 +517,8 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
     public async Task AnUnstartedOrStaleOtherItemDoesNotCountAsAnAutoplayTransition(bool started, int progressSeconds)
     {
         var fixture = Create();
+        // The item page, then the app's fetch right before PlaybackInfo.
+        fixture.ServeAt(T0.AddSeconds(-2));
         fixture.ServeAt(T0.AddSeconds(-1));
         fixture.Registry.Update("session", play =>
         {
@@ -516,6 +561,8 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
         await new Jellyfin.Plugin.Babelfin.Web.GuardedPlaybackInfoFilter().OnResultExecutionAsync(
             new ResultExecutingContext(action, new List<IFilterMetadata>(), result, new object()),
             () => Task.FromResult(new ResultExecutedContext(action, new List<IFilterMetadata>(), result, new object())));
+        // The person looks at the picker for a moment: a serve younger than PickerUseTime would be a fetch right before PlaybackInfo.
+        fixture.SetTime(T0 + PlaybackInfoFilter.PickerUseTime);
         await fixture.Request("Jellyfin Web", 1);
         Assert.Equal(remember ? 1 : 0, fixture.Store.TryGet(fixture.User.Id)!.Overrides.Count);
     }
@@ -675,6 +722,8 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
         internal readonly DecoratorStats Stats;
         internal readonly BabelfinMediaSourceManager Manager;
         internal readonly CallProxy Compatibility;
+        // The (audio, subtitle) values of each compatibility write, as the background write passes them.
+        internal readonly ConcurrentQueue<(int? Audio, int? Subtitle)> Writes = new();
         internal bool FailDecision;
         internal TrackDecision Choice = new(2, -1, Array.Empty<string>());
         internal Func<MediaSourceInfo> NewSource = Source;
@@ -704,7 +753,11 @@ public sealed class PlaybackResponseSafetyTests : IDisposable
             var users = CallProxy.Create<IUserManager>((method, _) => method.Name == nameof(IUserManager.GetUserById) ? User : null).Proxy;
             var library = CallProxy.Create<ILibraryManager>((method, _) => method.Name == nameof(ILibraryManager.GetItemById) ? Item : null).Proxy;
             var sessions = CallProxy.Create<ISessionManager>((method, _) => method.Name == "get_Sessions" ? new[] { new SessionInfo(null!, NullLogger.Instance) { Id = "session", DeviceId = "device", Client = "Jellyfin Web", UserId = User.Id } } : null).Proxy;
-            var compatibility = CallProxy.Create<ICompatibilityWriter>();
+            var compatibility = CallProxy.Create<ICompatibilityWriter>((method, args) =>
+            {
+                if (method.Name == nameof(ICompatibilityWriter.WriteAsync)) Writes.Enqueue(((int?)args[2], (int?)args[3]));
+                return null;
+            });
             Compatibility = compatibility.Recorder;
             _newFilter = () => new PlaybackInfoFilter(users, library, Manager, Stats, Registry, recorder, sessions, activity, compatibility.Proxy, NullLogger<PlaybackInfoFilter>.Instance);
             _monitor = new PlaybackMonitor(sessions, Registry, recorder, Manager, users, library, activity, NullLogger<PlaybackMonitor>.Instance, Stats);

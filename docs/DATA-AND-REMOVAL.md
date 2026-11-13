@@ -20,7 +20,24 @@ Before updating, download all Babelfin settings and back up Jellyfin's configura
 
 To stop selection, use Babelfin's own server/person **Enabled** switch while the plugin is loaded. It restores recorded Jellyfin remember flags for that scope and keeps saved preferences. **Also save choices as Jellyfin's remembered tracks** is a separate compatibility setting; turn it off separately to undo those writes where Jellyfin still holds Babelfin's value.
 
-For removal, uninstall through Jellyfin while Babelfin is loaded, then restart and check the logs. Cleanup attempts to restore remember flags and compatibility selections while respecting later external changes. Uninstall cleanup leaves each person's **Turn off Jellyfin's "based on previous item" track settings** switch as stored, so after a reinstall those Jellyfin settings are turned off again for people with the switch on. **Disabling Babelfin on Jellyfin's Plugins page and restarting** attempts the same restoration before shutdown. A crash or manual folder removal bypasses cleanup, so previously changed Jellyfin settings may remain. Restoration requires the plugin to be running and is best effort.
+For removal, uninstall through Jellyfin while Babelfin is loaded, then restart and check the logs. Cleanup attempts to restore remember flags and compatibility selections while respecting later external changes. Uninstall cleanup leaves each person's **Turn off Jellyfin's "based on previous item" track settings** switch as stored, so after a reinstall those Jellyfin settings are turned off again for people with the switch on. **Disabling Babelfin on Jellyfin's Plugins page and restarting** attempts the same restoration before shutdown. A crash, manual folder removal or a Jellyfin upgrade that stops loading Babelfin bypasses cleanup, so previously changed Jellyfin settings may remain; see [If Babelfin cannot load after a Jellyfin upgrade](#if-babelfin-cannot-load-after-a-jellyfin-upgrade). Restoration requires the plugin to be running and is best effort. A restore only ever turns these two Jellyfin settings back on, so a setting a person turned on in Jellyfin since stays on.
+
+## If Babelfin cannot load after a Jellyfin upgrade
+
+For each person whose **Turn off Jellyfin's "based on previous item" track settings** switch is on, Babelfin turns off Jellyfin's "Set audio track based on previous item" and "Set subtitle track based on previous item". It records the original values in that person's settings file and puts them back only while it runs. If a Jellyfin upgrade stops loading Babelfin (**Dashboard → Plugins** shows it as **Not supported**), nothing puts them back.
+
+Before upgrading Jellyfin, turn Babelfin's server **Enabled** switch off. This restores everyone's two settings. Upgrade Jellyfin, then turn the switch on again once Babelfin shows **Active** in **Dashboard → Plugins**.
+
+If Babelfin is already marked **Not supported**, turn the two settings back on by hand in each person's Jellyfin **Playback** settings, or run `tools/restore_remember_flags.py` from Babelfin's source archive while Babelfin is not loaded. It reads the person files in the `babelfin/users` folder under Jellyfin's data directory:
+
+```sh
+# Prints what it would restore; contacts nothing and changes nothing.
+python3 tools/restore_remember_flags.py /path/to/jellyfin/data/babelfin
+# Restores through Jellyfin's API with an administrator API key from Dashboard → API Keys.
+JELLYFIN_API_KEY='<api-key>' python3 tools/restore_remember_flags.py /path/to/jellyfin/data/babelfin --server https://jellyfin.example --apply
+```
+
+With `--apply`, the script reads each recorded person's current Jellyfin settings and posts them back with only the recorded settings turned on. It never turns a setting off and leaves every other setting as Jellyfin reports it. The API key is read only from the `JELLYFIN_API_KEY` environment variable and is never printed. Plain `http://` is refused unless the address is `127.0.0.1` or `[::1]`. The records stay in the person files. When a compatible Babelfin loads again, it turns the two settings off again for people whose switch is on, as before.
 
 ## Remove all Babelfin data
 

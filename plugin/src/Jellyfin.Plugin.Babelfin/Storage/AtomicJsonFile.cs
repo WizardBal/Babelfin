@@ -179,6 +179,86 @@ public static class AtomicJsonFile
             TryDelete(temp);
             throw;
         }
+
+        // After the rename and outside the clean-up above: the file was replaced, so a sync failure must never report the write as failed.
+        DirectorySync.TrySync(folder);
+    }
+
+    /// <summary>
+    /// Replaces a file atomically with content another writer produces: <paramref name="writeTemp"/> writes a new temp file beside the
+    /// target, which is then flushed to disk and moved over the target, and the folder is synced. On any failure the temp file is
+    /// deleted and the target is left untouched. Stale temp files of the same target are removed first.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="writeTemp">Writes the complete new content to the path it is given (a new file in the same folder).</param>
+    /// <exception cref="IOException">The file couldn't be written (the old file is left untouched).</exception>
+    internal static void Replace(string path, Action<string> writeTemp)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        ArgumentNullException.ThrowIfNull(writeTemp);
+
+        var folder = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        Directory.CreateDirectory(folder);
+        RemoveStaleTempFiles(folder, Path.GetFileName(path));
+
+        var temp = Path.Combine(folder, Path.GetFileName(path) + "." + Path.GetRandomFileName().Replace(".", string.Empty, StringComparison.Ordinal) + ".tmp");
+        try
+        {
+            writeTemp(temp);
+            if (!File.Exists(temp))
+            {
+                // The writer produced nothing (a serializer that writes no file): there is nothing to replace the target with.
+                return;
+            }
+
+            using (var stream = new FileStream(temp, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                stream.Flush(flushToDisk: true);
+            }
+
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(temp);
+            throw;
+        }
+
+        DirectorySync.TrySync(folder);
+    }
+
+    /// <summary>
+    /// Copies a file to a new name and flushes the copy to disk before returning, so a backup taken before a file is replaced is on
+    /// disk before the replacement is. Never replaces an existing file; a partial copy is removed.
+    /// </summary>
+    /// <param name="source">The file to copy.</param>
+    /// <param name="target">The new file.</param>
+    /// <exception cref="IOException">The copy failed, or <paramref name="target"/> already exists.</exception>
+    internal static void CopyDurably(string source, string target)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(source);
+        ArgumentException.ThrowIfNullOrEmpty(target);
+
+        var created = false;
+        try
+        {
+            using var from = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var to = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            created = true;
+            from.CopyTo(to);
+            to.Flush(flushToDisk: true);
+        }
+        catch
+        {
+            if (created)
+            {
+                TryDelete(target);
+            }
+
+            throw;
+        }
+
+        DirectorySync.TrySync(Path.GetDirectoryName(Path.GetFullPath(target)));
     }
 
     /// <summary>

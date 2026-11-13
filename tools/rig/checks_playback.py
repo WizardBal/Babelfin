@@ -1,6 +1,51 @@
 """Playback and web-integration checks, using the signed-in rig administrator."""
 import json
+import os
 import time
+
+
+def _seconds(name, default):
+    value = os.environ.get(name, "").strip()
+    return float(value) if value else default
+
+
+# Babelfin remembers an in-play change once a report at least this long after it still shows it (PlaybackMonitor.SettlePeriod).
+SETTLE_PERIOD = 10.0
+# Extra wait past the settle period before the confirming report, for server-side delays on a shared runner.
+SETTLE_MARGIN = 1.5
+POLL_TIMEOUT = _seconds("BABELFIN_RIG_POLL_TIMEOUT", 15)
+SIMULATE_TIMEOUT = _seconds("BABELFIN_RIG_SIMULATE_TIMEOUT", 60)
+
+
+class PollTimeout(TimeoutError):
+    """The condition did not hold by the deadline; last is the final value read."""
+
+    def __init__(self, what, timeout, last):
+        super().__init__(f"{what} did not hold within {timeout:g} s (last value {last!r})")
+        self.last = last
+
+
+def poll(read, done, timeout=None, interval=0.25, what="the condition", clock=time.monotonic, sleep=time.sleep):
+    """Calls read() until done(value) is true and returns that value at once; raises PollTimeout once the deadline has passed.
+    read() runs at least once, and once more at or after the deadline, so a slow server is not failed by the last sleep."""
+    timeout = POLL_TIMEOUT if timeout is None else timeout
+    deadline = clock() + timeout
+    while True:
+        value = read()
+        if done(value):
+            return value
+        now = clock()
+        if now >= deadline:
+            raise PollTimeout(what, timeout, value)
+        sleep(min(interval, deadline - now))
+
+
+def settled(read, done, **kwargs):
+    """poll(), returning the last value read instead of raising, so the caller's check reports what was seen."""
+    try:
+        return poll(read, done, **kwargs)
+    except PollTimeout as timeout:
+        return timeout.last
 
 
 def run_playback_checks(api, check, viewer, ids, anime_library_id):
@@ -50,17 +95,25 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
         time.sleep(6.5)
         changed = dict(start, PositionTicks=80_000_000, SubtitleStreamIndex=-1, EventName="TimeUpdate")
         status, _, _ = viewer.post("/Sessions/Playing/Progress", changed)
+        # Jellyfin handles a progress report synchronously, so the server has timed the change by the time the POST returns.
+        changed_at = time.monotonic()
+        # A negative check: it stays a single read after a short wait, well inside the settle period.
         time.sleep(1.5)
         status, held, _ = viewer.get("/Babelfin/Me/Settings")
         held_manual = [o for o in (held or {}).get("Settings", {}).get("Overrides", []) if o.get("Manual")]
-        check(status == 200 and not held_manual,
+        check(status == 200 and not held_manual and time.monotonic() - changed_at < SETTLE_PERIOD,
               f"an in-play subtitle change is not remembered before it has stayed selected for 10 s ({[o.get('Manual') for o in held_manual]})")
-        time.sleep(9.5)
+        # The confirming report goes out once the settle period has certainly passed on the server's clock, then memory is polled for.
+        time.sleep(max(0.0, changed_at + SETTLE_PERIOD + SETTLE_MARGIN - time.monotonic()))
         confirmed = dict(changed, PositionTicks=190_000_000)
         viewer.post("/Sessions/Playing/Progress", confirmed)
-        time.sleep(1.5)
-        status, me2, _ = viewer.get("/Babelfin/Me/Settings")
-        manual2 = [o for o in (me2 or {}).get("Settings", {}).get("Overrides", []) if o.get("Manual")]
+
+        def manual_overrides():
+            st, doc, _ = viewer.get("/Babelfin/Me/Settings")
+            return st, [o for o in (doc or {}).get("Settings", {}).get("Overrides", []) if o.get("Manual")]
+
+        status, manual2 = settled(manual_overrides, lambda r: r[0] == 200 and any(o.get("Scope") == "Series" and o["Manual"].get("SubtitlesOff") is True for o in r[1]),
+                                  what="the in-play subtitle change remembered")
         check(status == 200 and any(o.get("Scope") == "Series" and o["Manual"].get("SubtitlesOff") is True for o in manual2),
               f"an in-play subtitle change from the generic app is still remembered for the show ({[o.get('Manual') for o in manual2]})")
         status, played_events, _ = api.get("/Babelfin/Admin/Activity", limit=50, kind="override-created", userId=viewer.user_id)
@@ -98,16 +151,26 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
         status, _, _ = api.put("/Babelfin/Admin/Settings", admin)
         check(status == 200, f"compatibility mode on: {status}")
         viewer.post(f"/Items/{dualAudio}/PlaybackInfo", {"UserId": viewer.user_id, "MediaSourceId": ms["Id"]}, userId=viewer.user_id)
-        time.sleep(2)
+
+        # The compatibility write runs on the thread pool; its activity entry is added after Jellyfin's user data is saved
+        # (CompatibilityWriter.WriteAsync), and the undo's "restored" summary after the undo pass (UndoAllAsync).
+        def compat_activity(kind):
+            st, entries, _ = api.get("/Babelfin/Admin/Activity", limit=50, kind=kind)
+            return st, (entries if isinstance(entries, list) else [])
+
+        status, act = settled(lambda: compat_activity("jellyfin-setting-changed"),
+                              lambda r: r[0] == 200 and any(e.get("ItemId") and "compatibility" in (e.get("Text") or "") for e in r[1]),
+                              what="the compatibility write")
         set_enabled(False)
         with_compat = jellyfin_own()
         check(with_compat == "2/4", f"with Babelfin off, Jellyfin's own choice now follows the remembered selection Babelfin wrote: {with_compat}")
-        status, act, _ = api.get("/Babelfin/Admin/Activity", limit=50, kind="jellyfin-setting-changed")
         check(status == 200 and any(e.get("ItemId") and "compatibility" in (e.get("Text") or "") for e in (act or [])), "the write is in the activity log")
         set_enabled(True)
         admin["CompatibilityMode"] = False
         api.put("/Babelfin/Admin/Settings", admin)
-        time.sleep(3)
+        settled(lambda: compat_activity("restored"),
+                lambda r: r[0] == 200 and any(e.get("UserId") is None and "compatibility mode" in (e.get("Text") or "") for e in r[1]),
+                what="the compatibility undo")
         set_enabled(False)
         after_undo = jellyfin_own()
         check(after_undo == before_compat, f"compatibility mode off: the remembered selection Babelfin overwrote is restored exactly ({after_undo}, was {before_compat})")
@@ -167,10 +230,10 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
     status, job, _ = api.post("/Babelfin/Admin/Simulate", {"UserId": api.user_id, "ItemId": anime_library_id})
     check(status in (200, 202) and job and job.get("JobId"), f"POST Admin/Simulate: {status} {job}")
     rows = []
-    if status in (200, 202):
-        for _ in range(60):
+    if status in (200, 202) and isinstance(job, dict) and job.get("JobId"):
+        for _ in range(int(SIMULATE_TIMEOUT)):
             status, state, _ = api.get(f"/Babelfin/Admin/Simulate/{job['JobId']}")
-            if status == 200 and state.get("Done"):
+            if status == 200 and isinstance(state, dict) and state.get("Done"):
                 rows = state.get("Rows") or []
                 break
             time.sleep(1)

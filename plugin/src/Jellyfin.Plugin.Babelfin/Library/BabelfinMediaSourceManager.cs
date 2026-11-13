@@ -177,9 +177,11 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
         }
     }
 
-    /// <summary>Only library videos are eligible. Live TV channels, programs and active recording streams pass through.</summary>
+    /// <summary>Only library videos are eligible. Live TV channels, programs and active recording streams pass through, and so do
+    /// theme videos (a muted background video on an item page, never a play whose tracks anyone picks).</summary>
     public static bool CanChooseTracks(BaseItem? item)
-        => item is not null && item.MediaType == MediaType.Video && item is not LiveTvChannel && item is not LiveTvProgram;
+        => item is not null && item.MediaType == MediaType.Video && item is not LiveTvChannel && item is not LiveTvProgram
+            && item.ExtraType != ExtraType.ThemeVideo;
 
     private void ApplyAll(BaseItem item, IReadOnlyList<MediaSourceInfo>? sources, User user)
     {

@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Babelfin.Engine.Tests.Settings;
@@ -34,57 +36,105 @@ public sealed class StartupAndDisableRegressionTests
         Assert.Equal(bytes, File.ReadAllBytes(plugin.ConfigurationFilePath));
     }
 
+    /// <summary>Counting restoration services that record the order of their calls.</summary>
+    private sealed class Restorers
+    {
+        internal readonly List<string> Calls = new();
+        internal Func<Task>? RestoreFlags { get; set; }
+        internal IRememberFlags Flags { get; }
+        internal ICompatibilityWriter Writer { get; }
+
+        internal Restorers()
+        {
+            Flags = CallProxy.Create<IRememberFlags>((method, _) =>
+            {
+                lock (Calls) Calls.Add("flags." + method.Name);
+                return method.Name == nameof(IRememberFlags.RestoreAllAsync) ? RestoreFlags?.Invoke() ?? Task.CompletedTask : null;
+            }).Proxy;
+            Writer = CallProxy.Create<ICompatibilityWriter>((method, _) =>
+            {
+                lock (Calls) Calls.Add("writer." + method.Name);
+                return method.Name == nameof(ICompatibilityWriter.UndoAllAsync) ? Task.CompletedTask : null;
+            }).Proxy;
+        }
+
+        internal ServiceProvider Provider() => new ServiceCollection().AddSingleton(Flags).AddSingleton(Writer).BuildServiceProvider();
+    }
+
     [Theory]
     [InlineData(PluginStatus.Active)]
     [InlineData(PluginStatus.Restart)]
     [InlineData(PluginStatus.Deleted)]
-    public async Task NormalOrUnrelatedShutdownNeverResolvesRestorationServices(PluginStatus status)
+    [InlineData(null)]
+    public async Task NormalOrUnrelatedShutdownNeverCallsRestorationServices(PluginStatus? status)
     {
-        var plugins = Manager(status);
-        var services = CallProxy.Create<IServiceProvider>((_, _) => throw new InvalidOperationException("Restoration must not be resolved")).Proxy;
-        await new PluginDisableCleanup(plugins, services, NullLogger<PluginDisableCleanup>.Instance).StopAsync(CancellationToken.None);
+        var restorers = new Restorers();
+        using var provider = restorers.Provider();
+        var logger = new StorageTestLogger<PluginDisableCleanup>();
+        var cleanup = new PluginDisableCleanup(status is { } known ? Manager(known) : Missing(), provider, logger);
+        await cleanup.StoppingAsync(CancellationToken.None);
+        await cleanup.StopAsync(CancellationToken.None);
+        Assert.Empty(restorers.Calls);
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ExplicitDisableRestoresBothKindsAndLogsFailuresIndependently(bool failFlags)
+    public async Task ExplicitDisableRestoresBothKindsOnceInOrderAndLogsFailuresIndependently(bool failFlags)
     {
-        var restored = 0;
-        var undone = 0;
-        var flags = CallProxy.Create<IRememberFlags>((method, _) =>
-        {
-            if (method.Name != "RestoreAllAsync") return null;
-            restored++;
-            return failFlags ? Task.FromException(new IOException("Synthetic restoration failure")) : Task.CompletedTask;
-        }).Proxy;
-        var writer = CallProxy.Create<ICompatibilityWriter>((method, _) =>
-        {
-            if (method.Name == "UndoAllAsync") undone++;
-            return Task.CompletedTask;
-        }).Proxy;
-        using var provider = new ServiceCollection().AddSingleton(flags).AddSingleton(writer).BuildServiceProvider();
+        var restorers = new Restorers();
+        if (failFlags) restorers.RestoreFlags = () => Task.FromException(new IOException("Synthetic restoration failure"));
+        using var provider = restorers.Provider();
         var logger = new StorageTestLogger<PluginDisableCleanup>();
-        await new PluginDisableCleanup(Manager(PluginStatus.Disabled), provider, logger).StopAsync(CancellationToken.None);
-        Assert.Equal(1, restored);
-        Assert.Equal(1, undone);
+        var cleanup = new PluginDisableCleanup(Manager(PluginStatus.Disabled), provider, logger);
+        await cleanup.StoppingAsync(CancellationToken.None);
+        // The host calls StopAsync after StoppingAsync: the restoration is not repeated.
+        await cleanup.StopAsync(CancellationToken.None);
+        Assert.Equal(new[] { "flags.StopWrites", "writer.StopWrites", "flags.RestoreAllAsync", "writer.UndoAllAsync" }, restorers.Calls);
         if (failFlags) Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Error && entry.Error is IOException);
         else Assert.Equal(2, logger.Entries.Count);
     }
 
     [Fact]
-    public async Task CancellationBoundsNonCooperativeRestoration()
+    public async Task ACancelledHostStopTokenDoesNotStopTheRestoration()
+    {
+        var restorers = new Restorers();
+        using var provider = restorers.Provider();
+        var logger = new StorageTestLogger<PluginDisableCleanup>();
+        using var stopping = new CancellationTokenSource();
+        stopping.Cancel();
+        await new PluginDisableCleanup(Manager(PluginStatus.Disabled), provider, logger).StoppingAsync(stopping.Token);
+        Assert.Contains("flags.RestoreAllAsync", restorers.Calls);
+        Assert.Contains("writer.UndoAllAsync", restorers.Calls);
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level == LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task StopAsyncRestoresOnlyForAHostThatNeverCalledStoppingAsync()
+    {
+        var restorers = new Restorers();
+        using var provider = restorers.Provider();
+        await new PluginDisableCleanup(Manager(PluginStatus.Disabled), provider, NullLogger<PluginDisableCleanup>.Instance).StopAsync(CancellationToken.None);
+        Assert.Equal(1, restorers.Calls.Count(call => call == "flags.RestoreAllAsync"));
+        Assert.Equal(1, restorers.Calls.Count(call => call == "writer.UndoAllAsync"));
+    }
+
+    [Fact]
+    public async Task TheLimitBoundsNonCooperativeRestoration()
     {
         var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var flags = CallProxy.Create<IRememberFlags>((_, _) => stalled.Task).Proxy;
         var writer = CallProxy.Create<ICompatibilityWriter>().Proxy;
         using var provider = new ServiceCollection().AddSingleton(flags).AddSingleton(writer).BuildServiceProvider();
         var logger = new StorageTestLogger<PluginDisableCleanup>();
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-        await new PluginDisableCleanup(Manager(PluginStatus.Disabled), provider, logger).StopAsync(cancellation.Token).WaitAsync(TimeSpan.FromSeconds(3));
+        var cleanup = new PluginDisableCleanup(Manager(PluginStatus.Disabled), provider, logger) { Limit = TimeSpan.FromMilliseconds(100) };
+        await cleanup.StoppingAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Contains(logger.Entries, entry => entry.Error is OperationCanceledException);
         stalled.SetResult();
     }
+
+    private static IPluginManager Missing() => CallProxy.Create<IPluginManager>((method, _) => null).Proxy;
 
     private static IPluginManager Manager(PluginStatus status)
     {

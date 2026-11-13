@@ -263,13 +263,23 @@ public static class ImportPlanner
             {
                 // A complete imported document is the repair of damaged settings that were set aside; every other conflict still refuses it.
                 PersonStorageAccess.Require(store, person.UserId, writing: true, repairing: true);
-                // A backup replaces the chosen document fields, but another server's Jellyfin undo record must never travel.
+                // A repair has no current document to take the Jellyfin undo record from: keep the backup's when it is this same account's,
+                // else the one salvaged from the damaged file's recovery archive. Read here, outside the store's lock.
+                JellyfinChanges? repairRecord = null;
+                if (store is IPersonStoreSafety safety && safety.DescribeConflict(person.UserId, writing: true) is { RepairableByImport: true })
+                {
+                    repairRecord = row.SourceUserId == person.UserId && person.JellyfinChanges is not null
+                        ? person.JellyfinChanges.Clone()
+                        : (store as IPersonRecordSalvage)?.TrySalvageRecord(person.UserId);
+                }
+
+                // A backup replaces the chosen document fields, but another account's Jellyfin undo record must never travel.
                 if (!PersonStorageAccess.Update(store, person.UserId, currentPerson =>
                 {
                     PersonStorageAccess.RequireSnapshot(person, currentPerson);
                     before = currentPerson;
                     imported = person.Clone();
-                    imported.JellyfinChanges = currentPerson?.JellyfinChanges?.Clone();
+                    imported.JellyfinChanges = currentPerson is null ? repairRecord?.Clone() : currentPerson.JellyfinChanges?.Clone();
                     return imported;
                 }, repairing: true))
                 {

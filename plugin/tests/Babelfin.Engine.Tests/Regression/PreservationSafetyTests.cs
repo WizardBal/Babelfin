@@ -256,7 +256,7 @@ public sealed class PreservationSafetyTests : IDisposable
         store.Save(after);
         var flags = new RememberFlags(Users(user), store, new ListActivityLog(), NullLogger<RememberFlags>.Instance);
 
-        Assert.True(await PersonDocuments.SyncRememberFlagsAsync(flags, user, before, after, store));
+        Assert.Null(await PersonDocuments.SyncRememberFlagsAsync(flags, user, before, after, store));
 
         Assert.True(user.RememberAudioSelections);
         Assert.True(user.RememberSubtitleSelections);
@@ -370,11 +370,10 @@ public sealed class PreservationSafetyTests : IDisposable
         var users = CallProxy.Create<IUserManager>((method, args) =>
         {
             if (method.Name == "GetUserById") return (Guid)args[0]! == user.Id ? user : null;
+            if (method.Name == "GetUserDto") return JellyfinUserModel.Dto((User)args[0]!);
             if (method.Name != "UpdateConfigurationAsync") return null;
             if (fail) throw new IOException("Jellyfin update failed");
-            var config = (UserConfiguration)args[1]!;
-            user.RememberAudioSelections = config.RememberAudioSelections;
-            user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+            JellyfinUserModel.Apply(user, (UserConfiguration)args[1]!);
             return Task.CompletedTask;
         }).Proxy;
         var flags = new RememberFlags(users, store, new ListActivityLog(), NullLogger<RememberFlags>.Instance);
@@ -420,11 +419,10 @@ public sealed class PreservationSafetyTests : IDisposable
     {
         var user = args.Length > 0 && args[0] is Guid id ? users.Single(u => u.Id == id) : null;
         if (method.Name == "GetUserById") return user;
+        if (method.Name == "GetUserDto") return JellyfinUserModel.Dto((User)args[0]!);
         if (method.Name == "UpdateConfigurationAsync")
         {
-            var config = (UserConfiguration)args[1]!;
-            user!.RememberAudioSelections = config.RememberAudioSelections;
-            user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+            JellyfinUserModel.Apply(user!, (UserConfiguration)args[1]!);
             return Task.CompletedTask;
         }
         return null;

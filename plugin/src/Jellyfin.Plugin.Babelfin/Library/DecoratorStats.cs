@@ -35,7 +35,9 @@ public enum DecisionOutcome
 /// <param name="Decision">Babelfin's decision, or null when it had nothing to say.</param>
 /// <param name="Outcome">What happened to it.</param>
 /// <param name="PreviousServedAt">For a served record, when the same person, item, source, device and app were last served before this response within the 30-minute served window; otherwise null.</param>
-public sealed record DecisionRecord(DateTime At, int? JellyfinAudioIndex, int? JellyfinSubtitleIndex, TrackDecision? Decision, DecisionOutcome Outcome, DateTime? PreviousServedAt = null);
+/// <param name="PreviousServedAudio">For a served record with <paramref name="PreviousServedAt"/>, the audio index that previous serve returned.</param>
+/// <param name="PreviousServedSubtitle">For a served record with <paramref name="PreviousServedAt"/>, the subtitle index that previous serve returned.</param>
+public sealed record DecisionRecord(DateTime At, int? JellyfinAudioIndex, int? JellyfinSubtitleIndex, TrackDecision? Decision, DecisionOutcome Outcome, DateTime? PreviousServedAt = null, int? PreviousServedAudio = null, int? PreviousServedSubtitle = null);
 
 /// <summary>
 /// Counters and recent decisions of the <see cref="BabelfinMediaSourceManager"/>. Thread-safe.
@@ -181,8 +183,8 @@ public sealed class DecoratorStats
         }
     }
 
-    // Bounded: drop a batch of the oldest entries. One thread trims at a time; the others carry on, so the cache can exceed the
-    // cap by at most the number of threads recording at that moment.
+    // Bounded: drop the oldest entries until the cache is a tenth below the cap. One thread trims at a time; the others carry on,
+    // so the cache can exceed the cap by what they add during one trim, and the next write after it trims all of that back.
     private void TrimDecisions()
     {
         if (!Monitor.TryEnter(_decisionTrimGate))
@@ -192,12 +194,17 @@ public sealed class DecoratorStats
 
         try
         {
-            if (Volatile.Read(ref _decisionCount) < DecisionCacheCap)
+            var count = Volatile.Read(ref _decisionCount);
+            if (count < DecisionCacheCap)
             {
                 return;
             }
 
-            foreach (var key in _decisions.OrderBy(p => p.Value.At).Take(DecisionCacheCap / 10).Select(p => p.Key).ToList())
+            // ToArray takes a snapshot under the dictionary's locks. LINQ on the dictionary itself reads Count and then copies,
+            // which throws when another thread adds an entry in between. Everything above the cap goes as well as a tenth of it:
+            // a fixed batch fell behind while other threads kept adding during the trim.
+            var excess = count - DecisionCacheCap + (DecisionCacheCap / 10);
+            foreach (var key in _decisions.ToArray().OrderBy(p => p.Value.At).Take(excess).Select(p => p.Key).ToList())
             {
                 if (_decisions.TryRemove(key, out _))
                 {
@@ -319,7 +326,9 @@ public sealed class DecoratorStats
                 }
             }
 
-            DateTime? previous = known && earlier!.At > now.AddMinutes(-30) ? earlier.At : null;
+            // The previous serve keeps its indices too: an app's fetch right before PlaybackInfo is the newest serve, and the
+            // picker the person saw came from the one before it.
+            var previous = known && earlier!.At > now.AddMinutes(-30) ? earlier : null;
 
             // These are the defaults actually returned, after the controller's changes as well as ours.
             // Every change to _served happens under _servedGate, so the plain counter stays exact.
@@ -328,7 +337,8 @@ public sealed class DecoratorStats
                 _servedCount++;
             }
 
-            _served[key] = new DecisionRecord(now, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex, null, DecisionOutcome.PassedThrough, previous);
+            _served[key] = new DecisionRecord(now, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex, null, DecisionOutcome.PassedThrough,
+                previous?.At, previous?.JellyfinAudioIndex, previous?.JellyfinSubtitleIndex);
         }
     }
 

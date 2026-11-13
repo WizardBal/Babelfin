@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Jellyfin.Plugin.Babelfin.Settings;
+using MediaBrowser.Controller.Session;
 
 namespace Jellyfin.Plugin.Babelfin.Playback;
 
@@ -23,7 +25,8 @@ public sealed record PendingTrackChange(int? Index, int? Previous, DateTime Sinc
 /// <param name="Client">The app.</param>
 /// <param name="Audio">The settled audio change, or null.</param>
 /// <param name="Subtitle">The settled subtitle change, or null.</param>
-public sealed record SettledChange(Guid UserId, Guid? ItemId, string? MediaSourceId, string? Client, PendingTrackChange? Audio, PendingTrackChange? Subtitle);
+/// <param name="Streams">What the indices meant when the play's indices were fixed, or null when unknown (the source is described as it is now).</param>
+public sealed record SettledChange(Guid UserId, Guid? ItemId, string? MediaSourceId, string? Client, PendingTrackChange? Audio, PendingTrackChange? Subtitle, PlayStreams? Streams = null);
 
 /// <summary>
 /// One play as the registry tracks it. A mutable record: the registry hands out copies, and changes go through
@@ -74,6 +77,11 @@ public sealed class PlayRecord
     // Identifies a still-unstarted play prepared by PlaybackInfo, rather than a progress or stop event.
     internal ManualChangeOrder? PreparationOrder { get; set; }
 
+    // The token of the Jellyfin SessionInfo instance that last wrote the entry (PlayRegistry.SessionToken): Jellyfin reuses a
+    // session id for a reconnecting app, so a late session end of the old instance must not remove the new one's play.
+    // Session identity, not play state: ResetPlay keeps it.
+    internal object? SessionToken { get; set; }
+
     internal bool ManualAudioChanged { get => _audio.ManualChanged; set => _audio.ManualChanged = value; }
 
     internal bool ManualSubtitleChanged { get => _subtitle.ManualChanged; set => _subtitle.ManualChanged = value; }
@@ -98,6 +106,9 @@ public sealed class PlayRecord
 
     internal PendingTrackChange? PendingSubtitle { get => _subtitle.Pending; set => _subtitle.Pending = value; }
 
+    // Subtitles left to Jellyfin (only unlabelled tracks could fit): ChoiceSubtitle is Jellyfin's own default, never corrected.
+    internal bool SubtitleNoCorrection { get => _subtitle.NoCorrection; set => _subtitle.NoCorrection = value; }
+
     /// <summary>Gets or sets the Jellyfin session id, or null for an entry keyed by device, client and item (a PlaybackInfo before any session).</summary>
     public string? SessionId { get; set; }
 
@@ -121,6 +132,9 @@ public sealed class PlayRecord
 
     /// <summary>Gets or sets the media source.</summary>
     public string? MediaSourceId { get; set; }
+
+    /// <summary>Gets or sets what the play's indices meant when they were fixed (immutable, so a copy may share it); null when unknown.</summary>
+    public PlayStreams? Streams { get; set; }
 
     /// <summary>Gets or sets a value indicating whether expected tracks are known for this play.</summary>
     public bool HasExpected { get; set; }
@@ -244,7 +258,7 @@ public sealed class PlayRecord
 
         return settledAudio is null && settledSubtitle is null
             ? null
-            : new SettledChange(UserId, ItemId, MediaSourceId, Client, settledAudio, settledSubtitle);
+            : new SettledChange(UserId, ItemId, MediaSourceId, Client, settledAudio, settledSubtitle, Streams);
     }
 
     /// <summary>Clears the fields of the current play, keeping the session's identity and the last stop.</summary>
@@ -254,6 +268,7 @@ public sealed class PlayRecord
         ChoiceLookupAttempted = false;
         PlayId = Guid.NewGuid();
         MediaSourceId = null;
+        Streams = null;
         Playing = false;
         StartedAt = null;
         LastProgressAt = null;
@@ -325,6 +340,9 @@ public sealed class PlayRegistry : IPlayRegistry
     /// <summary>The sweep runs at most this often.</summary>
     public static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(10);
 
+    // One token per SessionInfo instance, held weakly by the instance: an entry keeps the token, never the session itself.
+    private static readonly ConditionalWeakTable<SessionInfo, object> SessionTokens = new();
+
     private readonly object _lock = new();
     private readonly Dictionary<string, PlayRecord> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PlayRecord> _pending = new(StringComparer.OrdinalIgnoreCase);
@@ -367,6 +385,16 @@ public sealed class PlayRegistry : IPlayRegistry
     /// <returns>The key.</returns>
     public static string PendingKey(string? deviceId, string? client, Guid itemId)
         => (deviceId ?? string.Empty).Trim() + "|" + (client ?? string.Empty).Trim() + "|" + itemId.ToString("N");
+
+    /// <summary>The token of one Jellyfin <see cref="SessionInfo"/> instance: the same object for the same instance, another for a
+    /// reconnected session with the same id. The token holds no reference to the session.</summary>
+    /// <param name="session">The session.</param>
+    /// <returns>The token.</returns>
+    public static object SessionToken(SessionInfo session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return SessionTokens.GetValue(session, _ => new object());
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<PlayEntry> Snapshot()
@@ -432,7 +460,8 @@ public sealed class PlayRegistry : IPlayRegistry
     // Validate the request's identities and commit its in-memory changes together. Resolver,
     // recorder and compatibility writes run outside this lock; request argument mutation is local.
     internal bool TryUpdatePlaybackInfo(string? sessionId, string? deviceId, string? client, Guid itemId, Guid userId,
-        PlayRecord? sessionSnapshot, PlayRecord? pendingSnapshot, bool pending, string? sourceId, ManualChangeOrder order, Action<PlayRecord> change)
+        PlayRecord? sessionSnapshot, PlayRecord? pendingSnapshot, bool pending, string? sourceId, ManualChangeOrder order, Action<PlayRecord> change,
+        bool repeat = false)
     {
         lock (_lock)
         {
@@ -451,7 +480,13 @@ public sealed class PlayRegistry : IPlayRegistry
                 && string.Equals(current.Client, client, StringComparison.OrdinalIgnoreCase)
                 && string.Equals(current.MediaSourceId, sourceId, StringComparison.OrdinalIgnoreCase)
                 && previous.Epoch == order.Epoch && order.Sequence > previous.Sequence;
+            // The session's play ended since the snapshot (a stop for the previous item handled during this request's lookup):
+            // nothing newer took the session, so a request for the next item still registers. A session that has since started
+            // or prepared another play is Playing or holds expectations, and still rejects.
+            bool EndedSinceSnapshot(PlayRecord? current) =>
+                !repeat && current is { Playing: false, HasExpected: false } && current.UserId == userId;
             if (!string.IsNullOrEmpty(sessionId) && session?.PlayId != sessionSnapshot?.PlayId
+                && !EndedSinceSnapshot(session)
                 && (pending || !SameUnstartedPreparation(session, sessionSnapshot))) return false;
             if ((pending || session is null) && prepared?.PlayId != pendingSnapshot?.PlayId
                 && (!pending || !SameUnstartedPreparation(prepared, pendingSnapshot))) return false;
@@ -585,6 +620,33 @@ public sealed class PlayRegistry : IPlayRegistry
         lock (_lock)
         {
             return !string.IsNullOrEmpty(sessionId) && _sessions.Remove(sessionId);
+        }
+    }
+
+    /// <summary>
+    /// Ends a session's entry under one lock: takes what settles at the end and drops the entry, only when it still belongs to the
+    /// session instance that ended (its token matches, or it has none). Jellyfin reuses a session id for a reconnecting app and
+    /// raises the end on another thread, so the reconnected session's play may already be in the entry: it is kept.
+    /// </summary>
+    /// <param name="sessionId">The session id.</param>
+    /// <param name="sessionToken">The ended instance's <see cref="SessionToken(SessionInfo)"/>.</param>
+    /// <param name="settle">What settles at the end (runs under the lock: in-memory work only), or null.</param>
+    /// <param name="settled">What settled, or null.</param>
+    /// <returns>True when the entry was dropped.</returns>
+    public bool EndSession(string sessionId, object sessionToken, Func<PlayRecord, SettledChange?>? settle, out SettledChange? settled)
+    {
+        ArgumentNullException.ThrowIfNull(sessionToken);
+        settled = null;
+        lock (_lock)
+        {
+            if (string.IsNullOrEmpty(sessionId) || !_sessions.TryGetValue(sessionId, out var record)
+                || (record.SessionToken is { } token && !ReferenceEquals(token, sessionToken)))
+            {
+                return false;
+            }
+
+            settled = settle?.Invoke(record);
+            return _sessions.Remove(sessionId);
         }
     }
 

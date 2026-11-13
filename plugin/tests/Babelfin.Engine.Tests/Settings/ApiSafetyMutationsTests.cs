@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.Babelfin.Api;
 using Jellyfin.Plugin.Babelfin.Compat;
 using Jellyfin.Plugin.Babelfin.Configuration;
@@ -89,7 +90,11 @@ public class ApiSafetyMutationsTests
             return latest;
         });
         var flags = new ApiSafetyFlags();
-        var response = await ApiSafetyHost.Me(store, ApiSafetyHost.Person(), flags).Reset();
+        // A recorded person's Jellyfin flags are off; ones still on would be applied again (a save heals a failed apply).
+        var person = ApiSafetyHost.Person();
+        person.RememberAudioSelections = false;
+        person.RememberSubtitleSelections = false;
+        var response = await ApiSafetyHost.Me(store, person, flags).Reset();
         Assert.IsType<OkObjectResult>(response.Result);
         var saved = store.TryGet(Ids.Person)!;
         Assert.False(saved.Locks.AvoidCommentary);
@@ -220,7 +225,10 @@ public class ApiSafetyMutationsTests
         var latest = new JellyfinChanges { RememberAudioSelections = true, RememberSubtitleSelections = true };
         store.BeforeUpdate = () => store.Inner.Update(Ids.Person, current => { var copy = current!.Clone(); copy.JellyfinChanges = latest; return copy; });
         var flags = new ApiSafetyFlags { FailRestore = true };
-        var admin = ApiSafetyHost.Admin(store, flags, ApiSafetyHost.Person());
+        var person = ApiSafetyHost.Person();
+        person.RememberAudioSelections = false;
+        person.RememberSubtitleSelections = false;
+        var admin = ApiSafetyHost.Admin(store, flags, person);
         var report = await admin.ResetPeopleAsync("backup.json");
         Assert.Empty(report.FailedNames);
         Assert.Equal(200, admin.ResetResult(report).StatusCode);
@@ -247,12 +255,12 @@ public class ApiSafetyMutationsTests
         var updates = 0;
         var manager = CallProxy.Create<IUserManager>((method, args) =>
         {
+            if (method.Name == nameof(IUserManager.GetUserById)) return (Guid)args[0]! == user.Id ? user : null;
+            if (method.Name == nameof(IUserManager.GetUserDto)) return JellyfinUserModel.Dto((User)args[0]!);
             if (method.Name == nameof(IUserManager.UpdateConfigurationAsync))
             {
                 updates++;
-                var config = (UserConfiguration)args[1]!;
-                user.RememberAudioSelections = config.RememberAudioSelections;
-                user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+                JellyfinUserModel.Apply(user, (UserConfiguration)args[1]!);
                 return Task.CompletedTask;
             }
             return null;

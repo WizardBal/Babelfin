@@ -244,8 +244,16 @@ public class MeController : ControllerBase
     /// <summary>Reports a bounded page of missing item references without changing overrides, burned-in flags or recovery files.</summary>
     /// <param name="after">The previous report's continuation id, or null for the first page.</param>
     /// <returns>Report-only counts, readiness or skipped reason, and the next continuation id, if any.</returns>
+    [HttpGet("Overrides/Missing")]
+    public ActionResult ReportMissingOverrides([FromQuery] Guid? after = null) => MissingOverridesReport(after);
+
+    /// <summary>Deprecated alias of <c>GET Me/Overrides/Missing</c>, kept for older clients: the same report, which removes nothing.</summary>
+    /// <param name="after">The previous report's continuation id, or null for the first page.</param>
+    /// <returns>Report-only counts, readiness or skipped reason, and the next continuation id, if any.</returns>
     [HttpPost("Overrides/Prune")]
-    public ActionResult PruneOverrides([FromQuery] Guid? after = null)
+    public ActionResult PruneOverrides([FromQuery] Guid? after = null) => MissingOverridesReport(after);
+
+    private ActionResult MissingOverridesReport(Guid? after)
     {
         var user = CurrentUser();
         if (user is null) return Unauthorized();
@@ -758,7 +766,7 @@ public class MeController : ControllerBase
             ControllerContext.HttpContext?.Request,
             () => GetOrSeed(user),
             text => Record(user, text),
-            _ => BuildView(user),
+            (_, warnings) => BuildView(user) with { Warnings = warnings },
             rules,
             settings,
             keepOverrides,

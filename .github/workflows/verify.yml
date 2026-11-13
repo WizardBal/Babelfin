@@ -92,6 +92,8 @@ jobs:
       # All Node/Python checks use the standard libraries; no npm/pip install or server credentials.
       - name: Auth and UI regressions
         timeout-minutes: 5
+        env:
+          BF_TV_BROWSER: '1'  # the native TV focus tests use the Chrome located above and a loopback mock
         run: node --test tools/tests/auth-regression.test.js tools/tests/browser-driver.test.js tools/tests/preference-ui.test.js tools/tests/release-ui.test.js tools/tests/web-lifecycle.test.js tools/tests/web-regression.test.js tools/tests/admin-regression.test.js tools/tests/docs.test.js tools/tests/conflict-contrast-browser.test.js
       - name: Coverage collector identity checks
         timeout-minutes: 5
@@ -113,7 +115,7 @@ jobs:
           done
       - name: Package and source tests
         timeout-minutes: 5
-        run: python -m unittest -v tools.tests.test_package tools.tests.test_source_archive tools.tests.test_source_identity tools.tests.test_catalog_package tools.tests.test_language_input tools.tests.test_source_encoding tools.tests.test_bump_version
+        run: python -m unittest -v tools.tests.test_package tools.tests.test_source_archive tools.tests.test_source_identity tools.tests.test_catalog_package tools.tests.test_language_input tools.tests.test_source_encoding tools.tests.test_bump_version tools.tests.test_rig_launcher tools.tests.test_restore_remember_flags
 
       - name: Repository ignore and tracked-file hygiene
         timeout-minutes: 5
@@ -143,10 +145,19 @@ jobs:
       - name: Engine and native-policy unit tests
         timeout-minutes: 15
         run: dotnet test plugin/tests/Babelfin.Engine.Tests/Babelfin.Engine.Tests.csproj --configuration Release --logger "console;verbosity=minimal"
+      # The plugin is built against 12.0; each supported server version must load it, map every interface member and JIT it.
       - name: Jellyfin 12.2 binding and JIT
         shell: bash
         timeout-minutes: 10
-        run: dotnet run --project plugin/bindtest/app/App.csproj --configuration Release -- "${{ github.workspace }}/plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0" --source-commit "$(git rev-parse HEAD)"
+        env:
+          BABELFIN_BINDTEST_JELLYFIN: 12.2.0
+        run: dotnet run --project plugin/bindtest/app/App.csproj --configuration Release --property:JellyfinVersion="$BABELFIN_BINDTEST_JELLYFIN" -- "${{ github.workspace }}/plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0" --source-commit "$(git rev-parse HEAD)"
+      - name: Jellyfin 12.4 binding and JIT
+        shell: bash
+        timeout-minutes: 10
+        env:
+          BABELFIN_BINDTEST_JELLYFIN: 12.4.0
+        run: dotnet run --project plugin/bindtest/app/App.csproj --configuration Release --property:JellyfinVersion="$BABELFIN_BINDTEST_JELLYFIN" -- "${{ github.workspace }}/plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0" --source-commit "$(git rev-parse HEAD)"
       - name: Loopback HTTP and companion middleware checks
         timeout-minutes: 10
         run: dotnet run --project plugin/harness/Harness.csproj --configuration Release -- "${{ runner.temp }}/babelfin-http-${{ github.run_id }}-${{ github.run_attempt }}"
