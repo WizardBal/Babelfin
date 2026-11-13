@@ -127,9 +127,12 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
         check(ms3.get("DefaultSubtitleStreamIndex") in (-1, None), f"the remembered 'off' applies to the next decision for the show ({ms3.get('DefaultAudioStreamIndex')}/{ms3.get('DefaultSubtitleStreamIndex')})")
         viewer.delete(f"/Babelfin/Me/Overrides/{dualAudio}", scope="Series", manual="true")
 
-        # Compatibility mode: a PlaybackInfo writes Jellyfin's remembered selection; turning the mode off restores it.
-        # Jellyfin's UserData endpoint doesn't expose stream indices, so the proof is end to end: with Babelfin off for this person,
-        # Jellyfin's own choice uses the remembered selection (their remember flags are on by default).
+        # Compatibility mode: a PlaybackInfo writes Jellyfin's remembered selection, but only for a stream whose Jellyfin "based on previous
+        # item" setting (RememberAudioSelections / RememberSubtitleSelections) is on for the person; turning the mode off restores it.
+        # Babelfin turns those two settings off for a person whose next-episode handling (HandleNextEpisode) is on, as it is for the viewer
+        # by default, so by default nothing is written (part 1); with the handling off, Babelfin puts the settings back and the write
+        # happens (part 2). Jellyfin's UserData endpoint doesn't expose stream indices, so the proof is end to end: with Babelfin off for
+        # this person, Jellyfin's own choice uses the remembered selection.
         def set_enabled(on):
             st, doc, _ = viewer.get("/Babelfin/Me/Settings")
             settings = doc["Settings"]
@@ -137,10 +140,21 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
             st2, _, _ = viewer.put("/Babelfin/Me/Settings", settings)
             return st2
 
+        def set_handle_next_episode(on):
+            st, doc, _ = viewer.get("/Babelfin/Me/Settings")
+            settings = doc["Settings"]
+            settings["HandleNextEpisode"] = on
+            st2, _, _ = viewer.put("/Babelfin/Me/Settings", settings)
+            return st2
+
         def jellyfin_own():
             st, it, _ = viewer.get(f"/Users/{viewer.user_id}/Items/{dualAudio}")
             m = it["MediaSources"][0]
             return f"{m.get('DefaultAudioStreamIndex')}/{m.get('DefaultSubtitleStreamIndex')}"
+
+        def jellyfin_config():
+            st, u, _ = api.get(f"/Users/{viewer.user_id}")
+            return st, dict((u if isinstance(u, dict) else {}).get("Configuration") or {})
 
         check(set_enabled(False) == 200, "Babelfin turned off for the viewer (to see Jellyfin's own choice)")
         before_compat = jellyfin_own()
@@ -150,7 +164,6 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
         admin["CompatibilityMode"] = True
         status, _, _ = api.put("/Babelfin/Admin/Settings", admin)
         check(status == 200, f"compatibility mode on: {status}")
-        viewer.post(f"/Items/{dualAudio}/PlaybackInfo", {"UserId": viewer.user_id, "MediaSourceId": ms["Id"]}, userId=viewer.user_id)
 
         # The compatibility write runs on the thread pool; its activity entry is added after Jellyfin's user data is saved
         # (CompatibilityWriter.WriteAsync), and the undo's "restored" summary after the undo pass (UndoAllAsync).
@@ -158,25 +171,72 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
             st, entries, _ = api.get("/Babelfin/Admin/Activity", limit=50, kind=kind)
             return st, (entries if isinstance(entries, list) else [])
 
-        status, act = settled(lambda: compat_activity("jellyfin-setting-changed"),
-                              lambda r: r[0] == 200 and any(e.get("ItemId") and "compatibility" in (e.get("Text") or "") for e in r[1]),
-                              what="the compatibility write")
-        set_enabled(False)
-        with_compat = jellyfin_own()
-        check(with_compat == "2/4", f"with Babelfin off, Jellyfin's own choice now follows the remembered selection Babelfin wrote: {with_compat}")
-        check(status == 200 and any(e.get("ItemId") and "compatibility" in (e.get("Text") or "") for e in (act or [])), "the write is in the activity log")
-        set_enabled(True)
-        admin["CompatibilityMode"] = False
-        api.put("/Babelfin/Admin/Settings", admin)
-        settled(lambda: compat_activity("restored"),
-                lambda r: r[0] == 200 and any(e.get("UserId") is None and "compatibility mode" in (e.get("Text") or "") for e in r[1]),
-                what="the compatibility undo")
-        set_enabled(False)
-        after_undo = jellyfin_own()
-        check(after_undo == before_compat, f"compatibility mode off: the remembered selection Babelfin overwrote is restored exactly ({after_undo}, was {before_compat})")
-        status, act2, _ = api.get("/Babelfin/Admin/Activity", limit=50, kind="restored")
-        check(status == 200 and len(act2 or []) >= 1, f"the restore is in the activity log ({len(act2 or [])} entries)")
-        set_enabled(True)
+        original_handle = None
+        config_before_rig = None  # Jellyfin's configuration for the viewer, kept only when the rig itself turned the two settings on
+        try:
+            # Part 1, the default: the viewer's next-episode handling is on, so Babelfin has turned their two Jellyfin settings off
+            # and compatibility mode writes nothing. A negative check: it waits the full poll time for a write that must not come.
+            viewer.post(f"/Items/{dualAudio}/PlaybackInfo", {"UserId": viewer.user_id, "MediaSourceId": ms["Id"]}, userId=viewer.user_id)
+            status, act0 = settled(lambda: compat_activity("jellyfin-setting-changed"),
+                                   lambda r: r[0] == 200 and any(e.get("ItemId") == dualAudio and "compatibility" in (e.get("Text") or "") for e in r[1]),
+                                   what="a compatibility write (none expected)")
+            written0 = [e.get("Text") for e in (act0 or []) if e.get("ItemId") == dualAudio and "compatibility" in (e.get("Text") or "")]
+            check(status == 200 and not written0,
+                  f"compatibility mode with the viewer's Jellyfin remember settings off (next-episode handling on): no write for the item in the activity log ({status}, {written0})")
+            set_enabled(False)
+            without_write = jellyfin_own()
+            check(without_write == before_compat and without_write != "2/4",
+                  f"with Babelfin off, Jellyfin's own choice is unchanged, nothing was remembered for it: {without_write} (was {before_compat})")
+            set_enabled(True)
+
+            # Part 2: the viewer turns off "Use Babelfin's choice when playing the next episode"; Babelfin still chooses for them and
+            # puts their two Jellyfin settings back, so the write happens.
+            status, doc, _ = viewer.get("/Babelfin/Me/Settings")
+            original_handle = ((doc or {}).get("Settings") or {}).get("HandleNextEpisode")
+            check(status == 200 and original_handle is True and set_handle_next_episode(False) == 200,
+                  f"the viewer turns off Babelfin's next-episode handling (it was {original_handle})")
+            status, config = jellyfin_config()
+            how = "put back by Babelfin"
+            if status == 200 and config and not (config.get("RememberAudioSelections") is True and config.get("RememberSubtitleSelections") is True):
+                # Never on for this account, so Babelfin had nothing to put back: turn them on through Jellyfin itself.
+                config_before_rig = dict(config)
+                st_on, _, _ = api.post("/Users/Configuration", dict(config, RememberAudioSelections=True, RememberSubtitleSelections=True), userId=viewer.user_id)
+                how = (f"turned on by the rig through POST /Users/Configuration ({st_on}), as Babelfin had nothing to put back "
+                       f"(they were audio {config.get('RememberAudioSelections')}, subtitles {config.get('RememberSubtitleSelections')})")
+                status, config = jellyfin_config()
+            check(status == 200 and config.get("RememberAudioSelections") is True and config.get("RememberSubtitleSelections") is True,
+                  f"Jellyfin's RememberAudioSelections and RememberSubtitleSelections are on for the viewer: {config.get('RememberAudioSelections')} / {config.get('RememberSubtitleSelections')}, {how}")
+            viewer.post(f"/Items/{dualAudio}/PlaybackInfo", {"UserId": viewer.user_id, "MediaSourceId": ms["Id"]}, userId=viewer.user_id)
+            status, act = settled(lambda: compat_activity("jellyfin-setting-changed"),
+                                  lambda r: r[0] == 200 and any(e.get("ItemId") and "compatibility" in (e.get("Text") or "") for e in r[1]),
+                                  what="the compatibility write")
+            set_enabled(False)
+            with_compat = jellyfin_own()
+            check(with_compat == "2/4", f"with Babelfin off, Jellyfin's own choice now follows the remembered selection Babelfin wrote: {with_compat}")
+            check(status == 200 and any(e.get("ItemId") and "compatibility" in (e.get("Text") or "") for e in (act or [])), "the write is in the activity log")
+            set_enabled(True)
+            admin["CompatibilityMode"] = False
+            api.put("/Babelfin/Admin/Settings", admin)
+            settled(lambda: compat_activity("restored"),
+                    lambda r: r[0] == 200 and any(e.get("UserId") is None and "compatibility mode" in (e.get("Text") or "") for e in r[1]),
+                    what="the compatibility undo")
+            set_enabled(False)
+            after_undo = jellyfin_own()
+            check(after_undo == before_compat, f"compatibility mode off: the remembered selection Babelfin overwrote is restored exactly ({after_undo}, was {before_compat})")
+            status, act2, _ = api.get("/Babelfin/Admin/Activity", limit=50, kind="restored")
+            check(status == 200 and len(act2 or []) >= 1, f"the restore is in the activity log ({len(act2 or [])} entries)")
+            set_enabled(True)
+        finally:
+            # Everything this block changed goes back, also after a failed check or an error: compatibility mode, Babelfin on for the
+            # viewer, Jellyfin's two settings if the rig turned them on, then the next-episode handling (which turns them off again).
+            if admin.get("CompatibilityMode"):
+                admin["CompatibilityMode"] = False
+                api.put("/Babelfin/Admin/Settings", admin)
+            set_enabled(True)
+            if config_before_rig is not None:
+                api.post("/Users/Configuration", config_before_rig, userId=viewer.user_id)
+            if original_handle is not None:
+                set_handle_next_episode(original_handle)
 
     # Babelfin's events stay in its own activity list; Jellyfin's activity log gets none of them.
     status, jf_log, _ = api.get("/System/ActivityLog/Entries", limit=500)
@@ -240,11 +300,21 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
         flags = {f for r in rows for f in (r.get("Flags") or [])}
         partial = [r for r in rows if "partial-chosen" in (r.get("Flags") or [])]
         forcedOnly = ids.get("Quorim Test (2043) S01E01")
-        check(len(rows) >= 7 and all("Explanation" in r for r in rows) and "no-subtitles" in flags
+        # Untagged Test: full subtitles wanted, none labelled English, so the subtitles are left to Jellyfin, which shows the untagged #3.
+        # Coverage sees a shown subtitle (so no "no-subtitles") and audio from a matched step (the file default, step 3).
+        untagged = ids.get("Untagged Test (2007) S01E01")
+        u_rows = [r for r in rows if r.get("ItemId") == untagged]
+        u = u_rows[0] if len(u_rows) == 1 else {}
+        check(len(rows) >= 7 and all("Explanation" in r for r in rows)
+              and len(u_rows) == 1 and u.get("Outcome") == "Applied" and u.get("AudioIndex") == 1 and u.get("SubtitleIndex") == 3
+              and u.get("SubtitleLanguage") is None and u.get("SubtitlesWanted") is True
+              and sorted(u.get("Flags") or []) == ["wanted-audio-found"]
               and len(partial) == 1 and partial[0].get("ItemId") == forcedOnly and partial[0].get("AudioIndex") == 3
               and partial[0].get("SubtitleIndex") == 0 and "coverage" in (partial[0].get("Explanation") or "")
               and "\\\\" not in json.dumps(rows) and "/media/" not in json.dumps(rows),
-              f"simulator over the Anime library: {len(rows)} rows, flags {sorted(flags)}, no paths")
+              f"simulator over the Anime library: {len(rows)} rows, flags {sorted(flags)}, no paths; Untagged Test "
+              f"({len(u_rows)} row(s)): {u.get('Outcome')}, audio {u.get('AudioIndex')}, subtitle {u.get('SubtitleIndex')} "
+              f"({u.get('SubtitleLanguage')}, wanted {u.get('SubtitlesWanted')}), flags {u.get('Flags')}")
     # The retired coverage endpoint answers 404 even with valid parameters.
     status, _, _ = api.call("GET", f"/Babelfin/Admin/Coverage?libraryId={anime_library_id}&userId={api.user_id}", raw=True)
     check(status == 404, f"GET Admin/Coverage is gone: {status} (want 404)")

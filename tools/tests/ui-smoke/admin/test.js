@@ -302,7 +302,7 @@ function createServer(opts) {
         userPuts: [],
         requests: [],
         // opts.statusFields adds fields to the Admin/Status answer (contractProblems, its PascalCase spelling, ...).
-        status: Object.assign({ version: '0.20.0.0', wrapped: opts.wrapped !== false, staticCalls: 98765, playbackCalls: 4321, applied: 777, decisionsCached: 55, lastUpgradeNote: UPGRADE_NOTE }, opts.statusFields || {}),
+        status: Object.assign({ version: '0.21.0.0', wrapped: opts.wrapped !== false, staticCalls: 98765, playbackCalls: 4321, applied: 777, decisionsCached: 55, lastUpgradeNote: UPGRADE_NOTE }, opts.statusFields || {}),
         simPosts: [],
         jobs: {},
         activityQueries: [],
@@ -1709,9 +1709,9 @@ async function main() {
                 e.ctx.BabelfinDashboard.show(e.page, { pluginId: 'dc7f86a9-90f3-4282-93d9-424fb4c64b4d', status: status });
                 await settle(45);
             };
-            await reshow({ version: '0.20.0.0', wrapped: true, [field]: [] });
+            await reshow({ version: '0.21.0.0', wrapped: true, [field]: [] });
             ok(isHidden(box(e)) && items(e).length === 0, field + ': hidden again when the page is shown later with an empty list');
-            await reshow({ version: '0.20.0.0', wrapped: true, [field]: [PROBLEMS[1]] });
+            await reshow({ version: '0.21.0.0', wrapped: true, [field]: [PROBLEMS[1]] });
             eq(items(e).map((li) => li.textContent), [PROBLEMS[1]], field + ': a later list replaces the earlier items');
             await reshow(null);
             ok(isHidden(box(e)) && items(e).length === 0, field + ': hidden when the status could not be loaded');
@@ -1746,9 +1746,9 @@ async function main() {
         eq(body.Enabled, false, 'the rest of the page still saves');
     }
 
-    // 16b. The 0.20.0.0 ui.js (BabelfinUI version 2) in the window: the first copy loaded into a window stays, so a page shown after an
+    // 16b. The 0.21.0.0 ui.js (BabelfinUI version 2) in the window: the first copy loaded into a window stays, so a page shown after an
     // upgrade without a reload meets it. The server-settings save and the person save still send what they send today.
-    section('16b 0.20.0.0 ui.js');
+    section('16b 0.21.0.0 ui.js');
     {
         const NEWER = ['apiError', 'intentPayload', 'isFieldConflict', 'conflictPaths', 'rebaseFields', 'overridesActions', 'deepCopy', 'compactId'];
         const bothSaves = async (e) => {

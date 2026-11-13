@@ -107,7 +107,7 @@ const SPEC = {
     resetButton: 'Reset all settings',
     resetDone: 'All settings were reset.',
     // Server versions and app defaults.
-    pluginVersion: '0.20.0.0',
+    pluginVersion: '0.21.0.0',
     configVersion: 9,
     personSchemaVersion: 4,
     desktop: 'Jellyfin Desktop',
@@ -1296,13 +1296,32 @@ function completePersonSnapshot(snapshot) {
     return doc;
 }
 
-async function restorePersonSnapshot(t, api, path, snapshot, label) {
+/** Whether a person document has Babelfin handle next-episode tracks (so the server keeps an undo record of Jellyfin's two remember settings). */
+function handlesNextEpisode(doc) {
+    return !!doc && doc.Enabled === true && doc.HandleNextEpisode === true;
+}
+
+/**
+ * PUTs a person's snapshot back and fails when any path still differs (server audit stamps aside). The undo record of Jellyfin's two
+ * "based on previous item" settings (JellyfinChanges) is the server's own: a PUT never writes it. Switching next-episode handling off puts
+ * Jellyfin's settings back and clears the record; switching it on records them anew. So when the test left the handling off (this PUT turns
+ * it on again) or `opts.recreated` says the test switched it off and on itself, only the record's ChangedAt may differ, and only to a later
+ * time than the snapshot's; the record must exist and its two values are compared as before.
+ */
+async function restorePersonSnapshot(t, api, path, snapshot, label, opts) {
+    const before = await api.get(path);
+    const current = before.status === 200 && before.body ? (before.body.Settings || before.body) : null;
+    const recreated = !!(opts && opts.recreated) || (handlesNextEpisode(snapshot) && !!current && !handlesNextEpisode(current));
     const result = await api.put(path, completePersonSnapshot(snapshot));
     const read = result.status === 200 ? await api.get(path) : { status: 0 };
     const actual = read.body && (read.body.Settings || read.body);
-    const diff = actual ? changedPaths(snapshot, actual).filter(p => !/(^|\.)(UpdatedAt|LastChangedAt|LastChangedBy|LastChangedByName)$/.test(p)) : ['unavailable'];
+    const was = snapshot.JellyfinChanges, now = actual && actual.JellyfinChanges;
+    const renewed = recreated && !!was && !!now && Date.parse(now.ChangedAt) > Date.parse(was.ChangedAt);
+    const diff = actual ? changedPaths(snapshot, actual).filter(p => !/(^|\.)(UpdatedAt|LastChangedAt|LastChangedBy|LastChangedByName)$/.test(p)
+        && !(renewed && p === 'JellyfinChanges.ChangedAt')) : ['unavailable'];
     await t.check(result.status === 200 && read.status === 200 && diff.length === 0,
-        label + ' (' + result.status + (diff.length ? '; still different: ' + diff.slice(0, 6).join(', ') : '') + ')', null);
+        label + ' (' + result.status + (renewed ? '; the undo record of Jellyfin\'s two remember settings was made again with the same values' : '')
+        + (diff.length ? '; still different: ' + diff.slice(0, 6).join(', ') : '') + ')', null);
 }
 
 async function getAdmin(t) {
@@ -2011,19 +2030,24 @@ async function sweepTable(t, o) {
 
 // ───────────────────────────── 4. Person page: the either/or control ─────────────────────────────
 
-/** Snapshots the person's and the admin's settings, with undo steps that put them back. */
+/**
+ * Snapshots the person's and the admin's settings, with undo steps that put them back. A test that switches the person's next-episode
+ * handling off and on again itself sets `recreatesRecord` on the result (see restorePersonSnapshot).
+ */
 async function keepPersonAndAdmin(t) {
     const me0 = await getMe(t);
     const snapshot = clone(me0.Settings);
+    const kept = { me: me0, snapshot: snapshot, admin: null, recreatesRecord: false };
     t.defer('person settings restored', async () => {
-        await restorePersonSnapshot(t, t.api, '/Babelfin/Me/Settings', snapshot, 'person settings put back through the API');
+        await restorePersonSnapshot(t, t.api, '/Babelfin/Me/Settings', snapshot, 'person settings put back through the API', { recreated: kept.recreatesRecord });
     });
     const adminSnapshot = clone(await getAdmin(t));
+    kept.admin = adminSnapshot;
     t.defer('admin settings restored', async () => {
         const r = await t.api.put('/Babelfin/Admin/Settings', adminSnapshot);
         await t.check(r.status === 200, 'admin settings put back through the API (' + r.status + ')', null);
     });
-    return { me: me0, snapshot: snapshot, admin: adminSnapshot };
+    return kept;
 }
 
 /** The names of the libraries the person can see, as Me/Settings lists them. */
@@ -5257,6 +5281,8 @@ async function testRestoreDefaults(t) {
         await savePersonPage(t, page);
     }
     const before = (await getMe(t)).Settings;
+    // Saving the switch off puts Jellyfin's two settings back and clears the undo record; Restore defaults below switches it on and records them anew.
+    kept.recreatesRecord = nextOff && before.HandleNextEpisode === false;
     const notStored = set.filter((x) => !same((before.Everyday || {})[x.m.field], x.stored)).map((x) => x.m.field);
     await t.check(set.length === PERSON_MENUS.length && !setProblems.length && !notStored.length && nextOn && nextOff && before.HandleNextEpisode === false,
         'person page: every Advanced menu set to another value through the page and saved, "' + NEXT_EPISODE.label + '" shown on and switched off (' + set.length + ' fields stored, HandleNextEpisode ' + before.HandleNextEpisode + ')'
@@ -6706,15 +6732,19 @@ async function endViewerSession(t) {
     t.viewerSession = undefined;
 }
 
-/** Snapshots the second person's settings (the admin's view), with an undo step that puts them back whole; returns the snapshot. */
-async function keepViewer(t) {
+/**
+ * Snapshots the second person's settings (the admin's view), with an undo step that puts them back whole; returns the snapshot. A test that
+ * switches the viewer's next-episode handling off and on again itself sets `recreatesRecord` on `kept` (read when the undo step runs; see
+ * restorePersonSnapshot).
+ */
+async function keepViewer(t, kept) {
     const path = '/Babelfin/Admin/Users/' + t.ids.viewerId + '/Settings';
     const snapshot = clone((await t.api.get(path)).body);
     t.defer('second user\'s settings restored', async () => {
         if (t.viewerSession) {
             await t.viewerSession.del(ME_OVERRIDES + '/All');
         }
-        await restorePersonSnapshot(t, t.api, path, snapshot, t.opts.viewer + "'s settings put back through the API");
+        await restorePersonSnapshot(t, t.api, path, snapshot, t.opts.viewer + "'s settings put back through the API", { recreated: !!(kept && kept.recreatesRecord) });
     });
     return snapshot;
 }
@@ -8561,7 +8591,8 @@ async function choiceStatusFixtures(t, page, admin) {
 
 async function testChoiceStatus(t) {
     requireLoopback(t);
-    const page = t.page, kept = await keepPersonAndAdmin(t), viewer = await keepViewer(t);
+    const viewerKept = { recreatesRecord: false };
+    const page = t.page, kept = await keepPersonAndAdmin(t), viewer = await keepViewer(t, viewerKept);
     await protectOverrides(t, kept);
     const exportBefore = await t.api.get('/Babelfin/Admin/Export');
     if (exportBefore.status !== 200) throw new Error('cannot snapshot the rig settings');
@@ -8575,6 +8606,10 @@ async function testChoiceStatus(t) {
     await putMe(t, person);
     const vr = await t.api.put('/Babelfin/Admin/Users/' + t.ids.viewerId + '/Settings', neutralPerson(viewer));
     if (vr.status !== 200) throw new Error('Cannot prepare viewer');
+    // The neutral documents switch next-episode handling off (Jellyfin's two settings go back, the undo record is cleared); the import
+    // undo step above runs before the snapshots are put back and switches it on again, which records Jellyfin's settings anew.
+    kept.recreatesRecord = handlesNextEpisode(kept.snapshot);
+    viewerKept.recreatesRecord = handlesNextEpisode(viewer);
     const expect = async (mine, all, why) => {
         const me = await t.api.get('/Babelfin/Me/ChoiceStatus'), admin = await t.api.get('/Babelfin/Admin/ChoiceStatus');
         await t.check(me.status === 200 && admin.status === 200 && me.body.HasChoices === mine && admin.body.HasChoices === all,
@@ -8738,8 +8773,17 @@ async function testSettingsScreenshots(t) {
     await protectOverrides(t, kept);
     const viewer = await keepViewer(t);
     for (const person of reviewPeople) {
-        // LIFO undo restores the name before Babelfin settings are saved under that user's current name.
-        t.defer('screenshot account name restored: ' + person.original.Name, () => person.save(person.original));
+        // LIFO undo restores the name before Babelfin settings are saved under that user's current name. Only the name: the original
+        // configuration holds the "based on previous item" settings Babelfin had turned off, and writing them while next-episode handling
+        // is off for this test would make them the person's own, so Babelfin would record them as such when its settings are put back.
+        // The configuration (as Babelfin's restore left it) goes back with Babelfin's settings, and the original DTO is put back last.
+        t.defer('screenshot account name restored: ' + person.original.Name, async () => {
+            const current = await t.api.get('/Users/' + person.id);
+            if (current.status !== 200 || compactId(current.body?.Id) !== person.id || !current.body.Configuration) {
+                throw new Error('Cannot read the screenshot account to restore its name: ' + current.status);
+            }
+            await person.save(Object.assign(clone(current.body), { Name: person.original.Name }));
+        });
         await person.save(Object.assign(clone(person.original), { Name: person.name }));
         await eventually(() => t.api.get('/Users/' + person.id), r => r.status === 200 && r.body.Name === person.name
             && same(r.body.Configuration, person.original.Configuration) && same(r.body.Policy, person.original.Policy),
@@ -8861,26 +8905,32 @@ function pgPlayerTrackMenu() {
 
 async function testForcedOnlySubtitles(t) {
     requireLoopback(t);
-    const kept = await keepPersonAndAdmin(t);
-    await protectOverrides(t, kept);
-    const uid = compactId(t.api.userId), seriesId = t.ids.series['Quorim Test'];
-    if (!seriesId || !t.ids.libraries.Anime) throw new Error('The forced-only regression needs the generated Quorim Test in Anime');
-    const episodes = await t.api.get('/Shows/' + compactId(seriesId) + '/Episodes', { userId: uid });
-    const episode = (episodes.body?.Items || []).find(e => e.ParentIndexNumber === 1 && e.IndexNumber === 1);
-    if (episodes.status !== 200 || !episode) throw new Error('Cannot find the forced-only episode fixture');
-    const id = compactId(episode.Id);
+    const uid = compactId(t.api.userId);
+    // Register first: Jellyfin's playback configuration is restored last, after Babelfin's settings, whose restore records Jellyfin's two
+    // "based on previous item" settings and turns them off again. Restored before that, while next-episode handling is still off for this
+    // test, the snapshot's values (the ones Babelfin had turned off) would become the person's own in Babelfin's undo record.
     const account = await t.api.get('/Users/' + uid);
-    const item = await t.api.get('/Users/' + uid + '/Items/' + id);
-    if (account.status !== 200 || !account.body.Configuration || item.status !== 200 || !item.body.UserData) {
-        throw new Error('Cannot snapshot the playback configuration and episode watch state');
-    }
-    const configuration = clone(account.body.Configuration), userData = clone(item.body.UserData);
+    if (account.status !== 200 || !account.body.Configuration) throw new Error('Cannot snapshot the playback configuration');
+    const configuration = clone(account.body.Configuration);
     t.defer('forced-only Jellyfin playback configuration restored', async () => {
         const r = await t.api.post('/Users/' + uid + '/Configuration', configuration);
         const actual = await t.api.get('/Users/' + uid);
         await t.check((r.status === 200 || r.status === 204) && actual.status === 200 && same(actual.body.Configuration, configuration),
             'Jellyfin playback configuration is restored after the forced-only regression');
     });
+    const kept = await keepPersonAndAdmin(t);
+    await protectOverrides(t, kept);
+    const seriesId = t.ids.series['Quorim Test'];
+    if (!seriesId || !t.ids.libraries.Anime) throw new Error('The forced-only regression needs the generated Quorim Test in Anime');
+    const episodes = await t.api.get('/Shows/' + compactId(seriesId) + '/Episodes', { userId: uid });
+    const episode = (episodes.body?.Items || []).find(e => e.ParentIndexNumber === 1 && e.IndexNumber === 1);
+    if (episodes.status !== 200 || !episode) throw new Error('Cannot find the forced-only episode fixture');
+    const id = compactId(episode.Id);
+    const item = await t.api.get('/Users/' + uid + '/Items/' + id);
+    if (item.status !== 200 || !item.body.UserData) {
+        throw new Error('Cannot snapshot the episode watch state');
+    }
+    const userData = clone(item.body.UserData);
     t.defer('forced-only episode watch state restored', async () => {
         // Jellyfin's UserData update keeps the existing LastPlayedDate when null is supplied.
         // Its native mark-unplayed route clears that timestamp before the complete snapshot is reapplied.

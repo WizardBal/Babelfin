@@ -1020,8 +1020,8 @@
 
     /**
      * The body of a field-intent save: BabelfinUI.intentPayload when this window's ui.js has it. The first ui.js loaded into a window is the
-     * one that stays (Jellyfin Web's tab may hold the 0.20.0.0 copy, BabelfinUI version 2, after an upgrade without a reload), so an older
-     * one sends the same request through withExpected, as 0.20.0.0 did; with neither, the page says its files are out of date.
+     * one that stays (Jellyfin Web's tab may hold an earlier release's copy, BabelfinUI version 2, after an upgrade without a reload), so an older
+     * one sends the same request through withExpected, as that release did; with neither, the page says its files are out of date.
      */
     function intentBodyFor(body, original, fields, force) {
         const UI = ui();

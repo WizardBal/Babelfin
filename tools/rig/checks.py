@@ -109,7 +109,7 @@ def run_checks(api, check, media):
         "Velmora Test (2042) S01E01": ("2/4", "Signs & Songs flagged default but not forced is skipped by its title; Dialogue chosen"),
         "Commentary Test (2010) S01E01": ("1/3", "the commentary track avoided; English full subtitles"),
         "Quorim Test (2043) S01E01": ("3/0", "Japanese audio and the only English track, whose Forced metadata leaves dialogue coverage uncertain"),
-        "Untagged Test (2007) S01E01": ("1/-1", "untagged audio with a second track stays unknown; the untagged subtitle is ignored"),
+        "Untagged Test (2007) S01E01": ("1/3", "untagged audio with a second track stays unknown, so full subtitles are wanted; no subtitle is labelled English, so the choice is left to Jellyfin, which shows the untagged default #3"),
         "Plain Test (2020) S01E01": ("1/-1", "English understood: partial only wanted, only SDH exists"),
         "Berlin Test (2019)": ("2/-1", "my languages first: the English dub, understood, no partial track"),
         "Harbour Test (2002)": ("1/5", "no English audio or original: file default (Mandarin), full English subtitles"),
@@ -123,6 +123,20 @@ def run_checks(api, check, media):
             continue
         ms, by_index = streams(api, item_id)
         check(idx(ms) == want, f"{name}: {idx(ms)} (expected {want}: {why})")
+
+    # The untagged subtitle shows because Babelfin deliberately left the subtitles to Jellyfin (TraceCodes.SubsUnlabelledLeftToVideo),
+    # not because no decision was made: the audio is still Babelfin's and the subtitle index is not set by Babelfin.
+    untagged = ids.get("Untagged Test (2007) S01E01")
+    if untagged:
+        status, ex, _ = api.get("/Babelfin/Me/Explain", itemId=untagged)
+        u0 = (ex or [{}])[0] if isinstance(ex, list) else {}
+        lines = [l for l in (u0.get("engineTrace") or []) if isinstance(l, dict)]
+        left = [l for l in lines if (l.get("Code") or l.get("code")) == "subs.unlabelled.videodefault"]
+        check(status == 200 and u0.get("outcome") == "Applied" and u0.get("babelfinAudioIndex") == 1 and u0.get("babelfinSubtitleIndex") is None
+              and len(left) == 1 and (left[0].get("TrackIndex", left[0].get("trackIndex"))) == 3,
+              f"Untagged Test: Babelfin left the untagged subtitles to Jellyfin on purpose (trace subs.unlabelled.videodefault on #3) "
+              f"({status}, {u0.get('outcome')}, audio {u0.get('babelfinAudioIndex')}, subtitle {u0.get('babelfinSubtitleIndex')}, "
+              f"codes {[l.get('Code') or l.get('code') for l in lines]})")
 
     dualAudio = ids.get("Astercoil Test (2041) S01E01")
     if dualAudio:

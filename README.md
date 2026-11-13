@@ -6,7 +6,7 @@ Audio and subtitle preferences for each person, genre, library, show, and movie 
 
 Babelfin helps when episodes have tracks in different orders, a file marks Signs & Songs as its default subtitle, or people in one household want different languages. Set your preferences once and Babelfin matches them against the tracks available for each title.
 
-**0.20.0.0 — Beta (`v0.20.0-beta.1`)** by [WizardBal](https://github.com/WizardBal).
+**0.21.0.0 — Beta (`v0.21.0-beta.1`)** by [WizardBal](https://github.com/WizardBal).
 
 AI tools are used for development, review and all translations. Tested with Jellyfin 12.4 and the Jellyfin Android app on Google Pixel 11 Pro XL. Automated integration tests use Jellyfin Web on a disposable Jellyfin 12.2 test instance. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.
 
@@ -48,13 +48,13 @@ Add this repository address in **Dashboard → Plugins → Repositories** (or **
 https://github.com/WizardBal/Babelfin/releases/download/catalog/manifest.json
 ```
 
-Install **Babelfin** from the plugin **Catalog**, restart Jellyfin, and confirm version **0.20.0.0** is **Active** in **Dashboard → Plugins**. Open Babelfin there to configure it.
+Install **Babelfin** from the plugin **Catalog**, restart Jellyfin, and confirm version **0.21.0.0** is **Active** in **Dashboard → Plugins**. Open Babelfin there to configure it.
 
 Jellyfin checks the catalog for newer versions. New catalog installations allow automatic plugin updates; restart Jellyfin after an update. You can also install updates from the catalog manually. For a manual installation, follow the update steps in [Installing Babelfin manually](docs/INSTALL.md).
 
 ### Manual installation
 
-Use a manual installation when you do not install from the plugin catalog. The [beta release](https://github.com/WizardBal/Babelfin/releases/tag/v0.20.0-beta.1) contains the plugin ZIP with checksums. See [Installing Babelfin manually](docs/INSTALL.md) for the files, verification, plugins folders and update steps.
+Use a manual installation when you do not install from the plugin catalog. The [beta release](https://github.com/WizardBal/Babelfin/releases/tag/v0.21.0-beta.1) contains the plugin ZIP with checksums. See [Installing Babelfin manually](docs/INSTALL.md) for the files, verification, plugins folders and update steps.
 
 ## Set your preferences
 

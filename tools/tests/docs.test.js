@@ -55,8 +55,8 @@ test('public prose avoids observer and maintainer narrative', () => {
 test('release notes describe the current release, keep the first beta as history and prescribe no upgrade from private releases', () => {
     assert.ok(releaseTag, 'release-config.json names the release tag');
     const tag = releaseTag[1];
-    const current = section(changelog, tag + ' — Track choices across autoplay and native players');
-    assert.match(release.changelog, /^Track choices across autoplay and native players\./);
+    const current = section(changelog, tag + ' — Jellyfin settings left intact and a sturdier server hook');
+    assert.match(release.changelog, /^Jellyfin settings left intact and a sturdier server hook\./);
     assert.match(changelog, /^## v0\.19\.0-beta\.1 — First public beta$/m, 'Keep the first public beta as history');
     assert.ok(changelog.indexOf('## ' + tag) < changelog.indexOf('## v0.19.0-beta.1'), 'List the newest release first');
     for (const notes of [changelog, release.changelog]) {
@@ -68,9 +68,16 @@ test('release notes describe the current release, keep the first beta as history
         assert.match(notes, /disposable Jellyfin 12\.2 test instance/);
         assert.match(notes, /download all settings before installing/i);
     }
-    assert.match(current, /Tested with Jellyfin 12\.4, the Jellyfin Android app 2\.7\.3 on Google Pixel 11 Pro XL and Jellyfin Desktop 2\.0\.0 on Linux/);
-    assert.match(release.changelog, /Tested with Jellyfin 12\.4 and the Jellyfin Android app on Google Pixel 11 Pro XL\./);
-    assert.match(release.changelog, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
+    // Only what was checked for this release is claimed; app and device tests are named once they have been repeated.
+    for (const notes of [current, release.changelog]) {
+        assert.match(notes, /binding checks against Jellyfin 12\.2 and 12\.4/);
+        assert.match(notes, /The Jellyfin Android app and Jellyfin Desktop have not been retested with this release\./);
+        assert.doesNotMatch(notes, /Tested with Jellyfin 12\.4/);
+    }
+    // The release before this one stays as history, with the devices it was tested on.
+    const earlier = changelog.match(/^## (v0\.20\.0-beta\.1 — Track choices across autoplay and native players)$/m);
+    assert.ok(earlier, 'Keep the release before this one as history');
+    assert.match(section(changelog, earlier[1]), /Tested with Jellyfin 12\.4, the Jellyfin Android app 2\.7\.3 on Google Pixel 11 Pro XL and Jellyfin Desktop 2\.0\.0 on Linux/);
     assert.match(section(changelog, 'v0.19.0-beta.1 — First public beta'), /Tested with Jellyfin 12\.4 and the Jellyfin Android app on Google Pixel 11 Pro XL/);
     assert.match(readme, /New catalog installations allow automatic plugin updates/);
     assert.match(readme, /Manual installation/);
@@ -398,11 +405,11 @@ test('package fallback and catalog share a plain feature summary of the current 
     assert.match(packager, /def default_changelog\(/);
     assert.ok(!packager.includes(release.changelog.slice(0, 60)), 'Do not repeat the release summary in the packager');
     const fallback = release.changelog;
-    assert.match(fallback, /^Track choices across autoplay and native players\./);
-    assert.match(fallback, /Use Babelfin's choice when playing the next episode/);
+    assert.match(fallback, /^Jellyfin settings left intact and a sturdier server hook\./);
     assert.match(fallback, /Set audio track based on previous item/);
+    assert.match(fallback, /starts from Jellyfin's own copy of the person's settings and changes nothing else/);
     assert.match(fallback, /Set subtitle track based on previous item/);
-    assert.match(fallback, /remembered once it has stayed selected for 10 seconds/);
+    assert.match(fallback, /A subtitle track picked during playback is remembered when the file's subtitle tracks have no language tag/);
     assert.match(fallback, /Android TV, Swiftfin, Streamyfin and physical TVs have not been tested/);
     assert.doesNotMatch(fallback, /\b(?:fixed|safer|previous release|internal|checkpoint)\b/i);
 });
@@ -464,7 +471,6 @@ test('Linux release package and upload preserve seven verified files and their s
 test('README support, troubleshooting, subtitle and reproducibility notes stay accurate', () => {
     const support = section(readme, 'App support');
     assert.match(support, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
-    assert.match(release.changelog, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
     assert.doesNotMatch(support, /Jellyfin Desktop, MPV Shim/);
     assert.match(section(readme, 'Troubleshooting'), /\[App support\]\(#app-support\) section/);
     assert.doesNotMatch(readme, /app-support table/);
