@@ -268,7 +268,7 @@
     // Genre controls close over their rule object. Keep surviving objects, even when the response assigns a new row its id.
     function retainGenreRules(previous, incoming) {
         const UI = ui(), before = previous || [], used = new Set();
-        if (!UI || typeof UI.isGenreRow !== 'function') { return { rows: incoming || [], redraw: true }; }
+        if (!UI) { return { rows: incoming || [], redraw: true }; }
         const genre = function (rule) { return UI.isGenreRow(rule) ? rule.Conditions[0].Values[0].trim().toLowerCase() : null; };
         const visible = before.filter(UI.isGenreRow);
         const displayed = function (list) { return list.map(function (rule) { return { name: rule.Conditions[0].Values[0], fields: tableFields(rule.Settings) }; }); };
@@ -325,7 +325,7 @@
             return t('common.unknownLanguage');
         }
         const UI = ui();
-        if (UI && typeof UI.languageName === 'function') {
+        if (UI) {
             try {
                 const name = UI.languageName(code, { languages: S.languageList || [], uiLanguage: S.lang });
                 if (name && name.name) {
@@ -367,7 +367,7 @@
 
     function toast(message, kind) {
         const UI = ui();
-        if (UI && typeof UI.toast === 'function') {
+        if (UI) {
             try {
                 UI.toast(message, { kind: kind || 'info' });
                 return;
@@ -387,7 +387,7 @@
     function confirmAsync(message, options) {
         const o = options || {};
         const UI = ui();
-        if (UI && typeof UI.confirm === 'function') {
+        if (UI) {
             try {
                 const state = S;
                 const previousDialogs = Array.from(document.querySelectorAll('.bfui-dialog'));
@@ -638,7 +638,7 @@
         box.textContent = box.textContent ? box.textContent + ' · ' + message : message;
         box.classList.remove('hide');
         const UI = ui();
-        if (UI && typeof UI.reveal === 'function') {
+        if (UI) {
             UI.reveal(node);
         }
     }
@@ -895,7 +895,7 @@
             const intended = clone(original);
             mutate(intended);
             const fields = editedFields(original, intended);
-            return fields.length ? api.put('Babelfin/Admin/Settings', force === true ? changed : ui().withExpected(changed, original, fields), { fields: fields.join(',') }) : fresh;
+            return fields.length ? api.put('Babelfin/Admin/Settings', ui().intentPayload(changed, original, fields, force), { fields: fields.join(',') }) : fresh;
         }).then(function (saved) {
             if (!current(state, revision)) { return; }
             state.config = saved;
@@ -906,12 +906,18 @@
         }, function (err) {
             if (current(state, revision)) {
                 finish();
-                if (err.status === 409 && err.problem && (err.problem.Code || err.problem.code) === 'field-conflict') {
+                if (fieldConflict(err)) {
                     serverConflict(err.problem, box);
                 } else { showErrors(err, box, state.claims); }
             }
             throw err;
         }).finally(finish);
+    }
+
+    /** Whether a failed save is the field-conflict answer (BabelfinUI.isFieldConflict; never with no ui.js to draw the conflict panel). */
+    function fieldConflict(err) {
+        const UI = ui();
+        return !!UI && typeof UI.isFieldConflict === 'function' && UI.isFieldConflict(err.status, err.problem);
     }
 
     function conflictActor(problem) {
@@ -930,17 +936,14 @@
 
     function serverConflict(problem, box) {
         const state = S, revision = state.revision, UI = ui();
-        const paths = problem.ConflictingPaths || problem.conflictingPaths || [];
+        const paths = UI.conflictPaths(problem);
         const panel = UI.conflictPanel({ t: t, problem: problem, actor: conflictActor(problem), label: conflictLabel,
             reload: function () {
                 return api.get('Babelfin/Admin/Settings').then(function (fresh) {
                     if (!current(state, revision)) { if (panel.parentNode) { panel.parentNode.removeChild(panel); } return; }
                     const baseline = clone(state.expectedBase || state.config), draft = clone(state.config);
                     Object.keys(state.pending).forEach(function (key) { state.pending[key](draft); });
-                    paths.forEach(function (path) {
-                        UI.setFieldValue(baseline, path, UI.fieldValue(fresh, path));
-                        UI.setFieldValue(draft, path, UI.fieldValue(fresh, path));
-                    });
+                    UI.rebaseFields(fresh, paths, [baseline, draft]);
                     const remaining = editedFields(baseline, draft);
                     state.config = draft; state.expectedBase = baseline;
                     state.pending = remaining.length ? { retained: function (target) { applyEditedFields(target, draft, remaining); } } : {};
@@ -1013,7 +1016,7 @@
     /** An "i" button explaining a setting (BabelfinUI.infoTip), or null before the shared components load. Returns { element, tipId }. */
     function info(label, text) {
         const UI = ui();
-        return UI && typeof UI.infoTip === 'function' && text ? UI.infoTip({ t: S.uiT || t, label: label, text: text }) : null;
+        return UI && text ? UI.infoTip({ t: S.uiT || t, label: label, text: text }) : null;
     }
 
     /** Adds the tip's text to a control's accessible description. */
@@ -1226,7 +1229,7 @@
         const priorStatus = q('#bfChoiceStatus');
         if (priorStatus && priorStatus.parentNode) { priorStatus.parentNode.removeChild(priorStatus); }
         const UI = ui();
-        if (UI && typeof UI.choiceStatus === 'function') {
+        if (UI) {
             S.choiceStatus = UI.choiceStatus({
                 className: 'bf-hint', text: t('page.noChoices'),
                 load: function () { return api.get('Babelfin/Admin/ChoiceStatus'); }
@@ -1441,7 +1444,7 @@
         }
         const UI = ui();
         const layer = u.Table && typeof u.Table === 'object' ? u.Table : null;
-        if (!UI || typeof UI.tableAudioValue !== 'function' || typeof UI.tableSubtitleValue !== 'function') {
+        if (!UI) {
             return layer ? uiWord('ui.table.custom') : uiWord('ui.default');
         }
         const value = kind === 'audio' ? UI.tableAudioValue(layer, []) : UI.tableSubtitleValue(layer, []);
@@ -1474,7 +1477,7 @@
     function tableNames(list) {
         const UI = ui();
         const names = new Map();
-        if (!UI || typeof UI.tableLanguages !== 'function') {
+        if (!UI) {
             return names;
         }
         const codes = [];
@@ -1711,7 +1714,7 @@
         claims.push({ path: 'everyday.understood', node: langRow });
         const UI = ui();
         const codes = (work.Everyday.Understood || []).slice();
-        if (UI && typeof UI.languageList === 'function') {
+        if (UI) {
             UI.languageList(langHost, codes, {
                 t: S.uiT,
                 languages: S.languageList || [],
@@ -1794,34 +1797,32 @@
             return Array.isArray(own) ? own : ((row && Array.isArray(row[field]) && row[field]) || []);
         }
 
-        // The list again from the server (after a removal, so an override added meanwhile shows too); a failure keeps what is shown.
-        function reloadOverrides() {
-            if (S.choiceStatus) { S.choiceStatus.refresh(); }
-            return api.get(overridesPath(u.UserId)).then(function (list) {
-                overrideRows = Array.isArray(list) ? list : [];
+        // The section's steps and its stale-answer guard come from ui.js (shared with the person page); the requests and the repainting are
+        // this editor's. Without them (an older ui.js) the section says the files are out of date, like it does without ui.js.
+        const overrideActions = UI && typeof UI.overridesActions === 'function' ? UI.overridesActions({
+            beforeReload: function () { if (S.choiceStatus) { S.choiceStatus.refresh(); } },
+            // The list again from the server (after a removal, so an override added meanwhile shows too); a failure keeps what is shown.
+            // Only the answer to the latest request is shown: an earlier one that arrives after it is stale.
+            load: function () { return api.get(overridesPath(u.UserId)); },
+            loaded: function (rows) {
+                overrideRows = rows;
                 overridesError = null;
                 paintOverridesTitle();
                 if (overridesView) {
                     overridesView.refresh(overrideRows);
                 }
-            }, function (err) {
-                overridesError = err;
-            });
-        }
-
-        // DELETE Admin/Users/{id}/Overrides/{itemId}?scope=…: the explicit settings and the remembered track change go together.
-        function removeOverride(row) {
-            clearProblem(box);
-            // Inside a promise, so a row overridesPath refuses (no real id) comes back as a rejection and nothing is sent.
-            return Promise.resolve().then(function () {
-                return api.del(overridesPath(u.UserId, row), { scope: row.Scope });
-            }).then(null, function (err) {
-                // Gone already (removed meanwhile): the list is brought up to date below all the same.
-                if (err && err.status === 404) {
-                    return null;
-                }
-                throw err;
-            }).then(function () {
+            },
+            failed: function (err) { overridesError = err; },
+            beforeRemove: function () { clearProblem(box); },
+            // DELETE Admin/Users/{id}/Overrides/{itemId}?scope=…: the explicit settings and the remembered track change go together.
+            // Inside a promise, so a row overridesPath refuses (no real id) comes back as a rejection and nothing is sent. One gone
+            // already (removed meanwhile) counts as removed: the list is brought up to date all the same.
+            remove: function (row) {
+                return Promise.resolve().then(function () {
+                    return api.del(overridesPath(u.UserId, row), { scope: row.Scope });
+                });
+            },
+            removed: function (row) {
                 [work, original].forEach(function (each) {
                     if (Array.isArray(each.Overrides)) {
                         each.Overrides = each.Overrides.filter(function (o) { return !sameOverride(o, row); });
@@ -1831,21 +1832,28 @@
                 paintOverridesTitle();
                 toast(uiWord('overrides.removed'));
                 changed();
-                return reloadOverrides();
-            });
-        }
-
-        function removeAllOverrides() {
-            clearProblem(box);
-            return api.del(overridesPath(u.UserId) + '/All').then(function () {
+            },
+            removeAll: function () { return api.del(overridesPath(u.UserId) + '/All'); },
+            removedAll: function () {
                 work.Overrides = [];
                 original.Overrides = [];
                 overrideRows = [];
                 paintOverridesTitle();
                 toast(uiWord('overrides.removeAll.done'));
                 changed();
-                return reloadOverrides();
-            });
+            }
+        }) : null;
+
+        function reloadOverrides() {
+            return overrideActions.reload();
+        }
+
+        function removeOverride(row) {
+            return overrideActions.remove(row);
+        }
+
+        function removeAllOverrides() {
+            return overrideActions.removeAll();
         }
 
         // The section's body: the help line, then the table (or a message and "Refresh" when the list couldn't be loaded).
@@ -1854,7 +1862,7 @@
             const listHost = h('div', { class: 'bf-person-overrides-list' });
             overridesView = null;
             append(clear(body), [hint(uiWord('overrides.helpAdmin')), listHost]);
-            if (!UI || typeof UI.overridesTable !== 'function') {
+            if (!UI || !overrideActions) {
                 append(listHost, hint(t('people.needsUpdate')));
                 return;
             }
@@ -1896,7 +1904,7 @@
             Promise.resolve().then(function () {
                 const fields = editedFields(original, submitted);
                 if (!fields.length) { return null; }
-                return api.put(userPath(u.UserId), force === true ? submitted : ui().withExpected(submitted, original, fields), { keepOverrides: true, fields: fields.join(',') });
+                return api.put(userPath(u.UserId), ui().intentPayload(submitted, original, fields, force), { keepOverrides: true, fields: fields.join(',') });
             }).then(function (saved) {
                 if (!saved) { return; }
                 committed = true;
@@ -1951,17 +1959,14 @@
                     clear(host);
                     personEditor(host, u, committedDocument, defaults, libs, { rows: overrideRows, error: overridesError });
                     append(host, hint(t('common.savedReload')));
-                } else if (err.status === 409 && err.problem && (err.problem.Code || err.problem.code) === 'field-conflict') {
-                    const problem = err.problem, UI = ui(), paths = problem.ConflictingPaths || problem.conflictingPaths || [];
+                } else if (fieldConflict(err)) {
+                    const problem = err.problem, UI = ui(), paths = UI.conflictPaths(problem);
                     const panel = UI.conflictPanel({ t: t, problem: problem, actor: conflictActor(problem), label: conflictLabel,
                         reload: function () {
                             return api.get(userPath(u.UserId)).then(function (fresh) {
                                 if (!current(state, revision) || state.person !== editor) { return; }
                                 const latest = personDoc(fresh), nextBase = clone(original), draft = clone(work);
-                                paths.forEach(function (path) {
-                                    UI.setFieldValue(nextBase, path, UI.fieldValue(latest, path));
-                                    UI.setFieldValue(draft, path, UI.fieldValue(latest, path));
-                                });
+                                UI.rebaseFields(latest, paths, [nextBase, draft]);
                                 clear(host); personEditor(host, u, draft, defaults, libs, { rows: overrideRows, error: overridesError }, nextBase);
                             });
                         },
@@ -2235,7 +2240,7 @@
             const langHost = h('div', { class: 'bf-row-control' });
             const langRow = h('div', { class: 'bf-row' }, [h('div', { class: 'bf-row-label', text: uiWord('languages.title') }), langHost, fieldErrorBox()]);
             const UI = ui();
-            if (UI && typeof UI.languageList === 'function') {
+            if (UI) {
                 UI.languageList(langHost, stored.slice(), {
                     t: S.uiT,
                     languages: S.languageList || [],
@@ -2455,7 +2460,7 @@
                     append(searchHost, hint(t('check.choosePerson')));
                     return;
                 }
-                if (!UI || typeof UI.itemSearch !== 'function' || typeof UI.api !== 'function') {
+                if (!UI || typeof UI.itemSearch !== 'function') {
                     append(searchHost, hint(t('people.needsUpdate')));
                     return;
                 }
@@ -2615,9 +2620,13 @@
             load();
         });
         more.classList.add('hide');
+        // A change of filter or Refresh can overlap an earlier request: only the latest one's answer is shown.
+        let revision = 0;
         const load = function () {
+            const token = ++revision;
             busy(more, true);
             api.get('Babelfin/Admin/Activity', { limit: limit, userId: person.value || null }).then(function (entries) {
+                if (token !== revision) { return; }
                 busy(more, false);
                 const list = entries || [];
                 clear(result);
@@ -2635,6 +2644,7 @@
                     ]);
                 }), 'bf-stack bf-activity-table'));
             }, function (err) {
+                if (token !== revision) { return; }
                 busy(more, false);
                 more.classList.add('hide');
                 showLoadError(result, err);
@@ -3147,10 +3157,17 @@
             });
         }
         // Browser history traversal does not call Emby.Page.back; Navigation API can cancel it before the host router sees it.
+        // A navigation that stays on this URL does not leave the page (Jellyfin's dialogs push and pop such entries as they open and
+        // close; a reload is still asked about by beforeunload), so it goes ahead.
+        function staysHere(destination) {
+            if (!destination || !destination.url || !window.location) { return false; }
+            try { return new URL(destination.url, window.location.href).href === new URL(window.location.href).href; }
+            catch (error) { return false; }
+        }
         const navigation = window.navigation;
         if (navigation && navigation.addEventListener) {
             listen(state, navigation, 'navigate', function (event) {
-                if (!event.cancelable || !hasChanges(state) || event.downloadRequest != null) { return; }
+                if (!event.cancelable || !hasChanges(state) || event.downloadRequest != null || staysHere(event.destination)) { return; }
                 event.preventDefault();
                 requestLeave(state, function () {
                     if (event.navigationType === 'traverse') { navigation.traverseTo(event.destination.key); }

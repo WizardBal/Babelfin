@@ -236,13 +236,8 @@
             } catch (ignored) { /* No readable response body. */ }
             const status = e && typeof e.status === 'number' ? e.status : 0;
             const message = data && typeof data === 'object' && (data.Message || data.message || data.title);
-            const error = new Error(message || (status === 0 && e && e.message) || ('HTTP ' + status));
-            error.name = 'BabelfinApiError';
-            error.status = status;
-            error.body = data;
-            error.errors = UI.problemErrors(data);
-            error.itemIds = (data && typeof data === 'object' && (data.ItemIds || data.itemIds)) || null;
-            throw error;
+            // The same error the standalone helper throws (status, body, errors, itemIds).
+            throw UI.apiError(status, data, message || (status === 0 && e && e.message));
         } finally {
             if (signal && onAbort) { signal.removeEventListener('abort', onAbort); }
         }
@@ -277,9 +272,8 @@
         return { t: t, languages: state.languages, uiLanguage: state.uiLanguage };
     }
 
-    function compactId(id) {
-        return String(id || '').replace(/-/g, '').toLowerCase();
-    }
+    const compactId = UI.compactId;
+    const deepCopy = UI.deepCopy;
 
     function pick(obj, name) {
         if (!obj) {
@@ -290,10 +284,6 @@
 
     function camel(name) {
         return name.charAt(0).toLowerCase() + name.slice(1);
-    }
-
-    function deepCopy(value) {
-        return value === null || value === undefined ? value : JSON.parse(JSON.stringify(value));
     }
 
     // A stable text form of the document: keys sorted, null and missing treated alike (decides whether there is anything to save).
@@ -973,26 +963,6 @@
         return Array.isArray(rows) ? rows : [];
     }
 
-    /**
-     * Fetches the summaries again (after a removal or a save, so an override added meanwhile from the ⋮ menu shows too) and redraws the
-     * section. A failure keeps what the page shows: the removal that came before it has happened anyway.
-     */
-    async function reloadOverrides() {
-        if (state.choiceStatus) { state.choiceStatus.refresh(); }
-        try {
-            state.overrides = await fetchOverrides();
-        } catch (e) {
-            return;
-        }
-        paintOverridesTitle();
-        if (overridesView) {
-            overridesView.refresh(state.overrides);
-        } else if (overridesGroup && overridesGroup.body.firstChild) {
-            // Built while the list had not loaded (the error and "Try again" are showing): the body gets its table now, like the title.
-            fillOverrides(overridesGroup.body);
-        }
-    }
-
     // Takes a removed override out of the page's copy of the document and out of its saved baseline: nothing is left to save for it, and
     // the next Save (which keeps the stored overrides) can't bring it back.
     function forgetStored(row) {
@@ -1003,38 +973,64 @@
         });
     }
 
-    // Removal acts at once (no save bar): DELETE Me/Overrides/{itemId}?scope=…, which takes out the explicit settings and the remembered change.
-    // A row without a real id (32 hex digits) is refused before making a single-override request.
-    async function removeOverride(row) {
-        const id = compactId(row.ItemId);
-        if (!/^[0-9a-f]{32}$/.test(id)) {
-            throw new Error('the override has no valid id');
-        }
-        try {
-            await api.deleteJSON('/Babelfin/Me/Overrides/' + id, { scope: row.Scope });
-        } catch (e) {
-            // Gone already (removed on another device): the list is brought up to date below all the same.
-            if (!e || e.status !== 404) {
-                throw e;
+    // The section's steps (and its stale-answer guard) are shared with the admin People editor; the requests and the repainting are this page's.
+    const overrideActions = UI.overridesActions({
+        beforeReload: function () { if (state.choiceStatus) { state.choiceStatus.refresh(); } },
+        load: fetchOverrides,
+        // A failure keeps what the page shows: the removal that came before it has happened anyway.
+        loaded: function (rows) {
+            state.overrides = rows;
+            paintOverridesTitle();
+            if (overridesView) {
+                overridesView.refresh(state.overrides);
+            } else if (overridesGroup && overridesGroup.body.firstChild) {
+                // Built while the list had not loaded (the error and "Try again" are showing): the body gets its table now, like the title.
+                fillOverrides(overridesGroup.body);
             }
+        },
+        // Removal acts at once (no save bar): DELETE Me/Overrides/{itemId}?scope=…, which takes out the explicit settings and the remembered
+        // change. A row without a real id (32 hex digits) is refused before making a single-override request. One gone already (removed
+        // on another device) counts as removed: the list is brought up to date all the same.
+        remove: async function (row) {
+            const id = compactId(row.ItemId);
+            if (!/^[0-9a-f]{32}$/.test(id)) {
+                throw new Error('the override has no valid id');
+            }
+            await api.deleteJSON('/Babelfin/Me/Overrides/' + id, { scope: row.Scope });
+        },
+        removed: function (row) {
+            forgetStored(row);
+            state.overrides = (state.overrides || []).filter(function (each) {
+                return !(compactId(each.ItemId) === compactId(row.ItemId) && String(each.Scope) === String(row.Scope));
+            });
+            paintOverridesTitle();
+            UI.toast(t('overrides.removed'));
+        },
+        removeAll: function () { return api.deleteJSON('/Babelfin/Me/Overrides/All'); },
+        removedAll: function () {
+            state.doc.Overrides = [];
+            state.base.Overrides = [];
+            state.overrides = [];
+            paintOverridesTitle();
+            UI.toast(t('overrides.removeAll.done'));
         }
-        forgetStored(row);
-        state.overrides = (state.overrides || []).filter(function (each) {
-            return !(compactId(each.ItemId) === compactId(row.ItemId) && String(each.Scope) === String(row.Scope));
-        });
-        paintOverridesTitle();
-        UI.toast(t('overrides.removed'));
-        await reloadOverrides();
+    });
+
+    /**
+     * Fetches the summaries again (after a removal or a save, so an override added meanwhile from the ⋮ menu shows too) and redraws the
+     * section. A failure keeps what the page shows: the removal that came before it has happened anyway. Only the answer to the latest
+     * request is shown (Save does not wait for its reload, so a removal right after it can overlap): an earlier one arriving later is stale.
+     */
+    function reloadOverrides() {
+        return overrideActions.reload();
     }
 
-    async function removeAllOverrides() {
-        await api.deleteJSON('/Babelfin/Me/Overrides/All');
-        state.doc.Overrides = [];
-        state.base.Overrides = [];
-        state.overrides = [];
-        paintOverridesTitle();
-        UI.toast(t('overrides.removeAll.done'));
-        await reloadOverrides();
+    function removeOverride(row) {
+        return overrideActions.remove(row);
+    }
+
+    function removeAllOverrides() {
+        return overrideActions.removeAll();
     }
 
     // The section's body: the help line, then the table (or, when the list couldn't be loaded, a line saying so with a way to try again).
@@ -1417,33 +1413,94 @@
         if (!saveBar) {
             return;
         }
-        UI.clear(saveBar);
         const dirty = isDirty();
         const keepFocus = tvLayout() && state.keepSaveFocus;
         const visible = dirty || state.saving || state.errors.length > 0 || keepFocus;
         saveBar.hidden = !visible;
         document.body.classList.toggle('bf-has-savebar', visible);
         if (!visible) {
+            UI.clear(saveBar);
             return;
         }
-        if (state.errors.length) {
-            saveBar.appendChild(h('div', { class: 'bf-savebar-errors', role: 'alert' },
-                h('p', { text: t('app.validation') }),
-                h('ul', null, state.errors.map(function (e) { return h('li', { text: e.message }); }))));
+        // Updated in place: the buttons stay the same nodes, so a focused Save or Discard keeps its focus.
+        const oldErrors = saveBar.querySelector('.bf-savebar-errors');
+        if (oldErrors) {
+            saveBar.removeChild(oldErrors);
         }
-        saveBar.appendChild(h('div', { class: 'bf-savebar-row' },
-            h('span', { class: 'bf-savebar-status', role: 'status', text: state.saving ? t('app.saving') : (dirty ? t('app.unsaved') : (keepFocus ? t('app.saved') : '')) }),
-            h('div', { class: 'bf-actions' },
-                h('button', { type: 'button', class: 'bfui-btn', text: t('app.discard'), disabled: state.saving || state.burnedRemoving.size > 0 || !dirty, onclick: discard }),
-                h('button', { type: 'button', class: 'bfui-btn bfui-btn-primary', text: t('app.save'), disabled: state.saving || state.burnedRemoving.size > 0 || (!dirty && !keepFocus), 'aria-disabled': !dirty ? 'true' : 'false', onclick: save }))));
+        if (state.errors.length) {
+            saveBar.insertBefore(h('div', { class: 'bf-savebar-errors', role: 'alert' },
+                h('p', { text: t('app.validation') }),
+                h('ul', null, state.errors.map(function (e) { return h('li', { text: e.message }); }))), saveBar.firstChild);
+        }
+        let row = saveBar.querySelector('.bf-savebar-row');
+        if (!row) {
+            row = h('div', { class: 'bf-savebar-row' },
+                h('span', { class: 'bf-savebar-status', role: 'status' }),
+                h('div', { class: 'bf-actions' },
+                    h('button', { type: 'button', class: 'bfui-btn', text: t('app.discard'), onclick: discard }),
+                    h('button', { type: 'button', class: 'bfui-btn bfui-btn-primary', text: t('app.save'), onclick: save })));
+            saveBar.appendChild(row);
+        }
+        const status = row.querySelector('.bf-savebar-status');
+        const text = state.saving ? t('app.saving') : (dirty ? t('app.unsaved') : (keepFocus ? t('app.saved') : ''));
+        if (status.textContent !== text) {
+            status.textContent = text;
+        }
+        const buttons = row.querySelectorAll('.bf-actions button');
+        buttons[0].disabled = state.saving || state.burnedRemoving.size > 0 || !dirty;
+        buttons[1].disabled = state.saving || state.burnedRemoving.size > 0 || (!dirty && !keepFocus);
+        buttons[1].setAttribute('aria-disabled', !dirty ? 'true' : 'false');
+    }
+
+    // Where focus is, when it is on one of the page's controls outside the save bar, so that the page drawn again can put it back.
+    const PAGE_CONTROLS = 'a[href], button, input, select, textarea, summary';
+
+    function focusSpot() {
+        const node = document.activeElement;
+        if (!node || node === document.body || !root.contains(node) || (saveBar && saveBar.contains(node))) {
+            return null;
+        }
+        return { id: node.id || null, tag: node.tagName, at: Array.prototype.indexOf.call(root.querySelectorAll(PAGE_CONTROLS), node) };
+    }
+
+    // After Save or Discard has drawn the page again (outside the TV layout): focus goes back to the control it was on (the same id, else
+    // the same place among the page's controls), else to the page's heading, which stays where it is; never left on the body. Focus the
+    // person has moved meanwhile to another live control is left alone.
+    function restoreFocus(spot) {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected && !(saveBar && saveBar.contains(active))) {
+            return;
+        }
+        let target = spot && spot.id ? document.getElementById(spot.id) : null;
+        if (!target && spot && spot.at >= 0) {
+            const same = root.querySelectorAll(PAGE_CONTROLS)[spot.at];
+            target = same && same.tagName === spot.tag ? same : null;
+        }
+        if (!target || !root.contains(target) || target.disabled || target.closest('[hidden]')) {
+            // Edits made while saving leave the save bar up: its Save button, else the heading.
+            target = saveBar && !saveBar.hidden ? saveBar.querySelector('.bfui-btn-primary:not([disabled])') : null;
+        }
+        if (!target) {
+            target = root.querySelector('.bf-header h1');
+            if (target) {
+                target.setAttribute('tabindex', '-1');
+            }
+        }
+        if (target) {
+            target.focus();
+        }
     }
 
     async function discard() {
         if (state.saving || state.burnedRemoving.size > 0) { return; }
+        const spot = focusSpot();
         const ok = await UI.confirm({ t: t, title: t('app.discardConfirm.title'), message: t('app.discardConfirm.text'), okText: t('app.discard'), danger: true });
         if (ok) {
             state.doc = deepCopy(state.base);
             renderPage();
+            if (!tvLayout()) {
+                restoreFocus(spot);
+            }
         }
     }
 
@@ -1622,7 +1679,7 @@
     function showConflict(problem) {
         const old = root.querySelector('.bf-conflict');
         if (old) { old.parentNode.removeChild(old); }
-        const paths = problem.ConflictingPaths || problem.conflictingPaths || [];
+        const paths = UI.conflictPaths(problem);
         const panel = UI.conflictPanel({ t: t, problem: problem,
             label: function (path) {
                 if (/understood$/.test(path)) { return t('languages.title'); }
@@ -1633,10 +1690,7 @@
             reload: async function () {
                 const response = await api.getJSON('/Babelfin/Me/Settings');
                 const fresh = response.Settings || response.settings || response;
-                paths.forEach(function (path) {
-                    UI.setFieldValue(state.doc, path, UI.fieldValue(fresh, path));
-                    UI.setFieldValue(state.base, path, UI.fieldValue(fresh, path));
-                });
+                UI.rebaseFields(fresh, paths, [state.doc, state.base]);
                 renderPage();
             },
             keep: function () { panel.parentNode.removeChild(panel); return save(true); },
@@ -1663,6 +1717,7 @@
         const baseline = deepCopy(state.base), work = deepCopy(state.doc);
         const fields = changedFields(baseline, work);
         if (!fields.length) { return; }
+        const spot = focusSpot();
         state.saving = true;
         if (paintBurnedIn) { paintBurnedIn(); }
         paintSaveBar();
@@ -1670,7 +1725,7 @@
             const body = intentBody(work, fields);
             // Field intent preserves server changes outside the edited paths. keepOverrides
             // also protects the stored overrides and burned-in flags from this page's copy.
-            const response = await api.putJSON('/Babelfin/Me/Settings', force === true ? body : UI.withExpected(body, baseline, fields), { keepOverrides: true, fields: fields.join(',') });
+            const response = await api.putJSON('/Babelfin/Me/Settings', UI.intentPayload(body, baseline, fields, force), { keepOverrides: true, fields: fields.join(',') });
             const later = deepCopy(state.doc);
             state.saving = false;
             applyResponse(response);
@@ -1678,11 +1733,11 @@
             state.keepSaveFocus = tvLayout();
             renderPage();
             UI.toast(t('app.saved'));
-            if (state.keepSaveFocus) { const button = root.querySelector('.bf-savebar .bfui-btn-primary'); if (button) { button.focus(); } }
+            if (state.keepSaveFocus) { const button = root.querySelector('.bf-savebar .bfui-btn-primary'); if (button) { button.focus(); } } else { restoreFocus(spot); }
             reloadOverrides();
         } catch (e) {
             state.saving = false;
-            if (e.status === 409 && e.body && (e.body.Code || e.body.code) === 'field-conflict') {
+            if (UI.isFieldConflict(e.status, e.body)) {
                 paintSaveBar();
                 showConflict(e.body);
                 return;

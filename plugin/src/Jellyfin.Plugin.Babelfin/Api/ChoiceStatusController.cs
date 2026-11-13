@@ -47,7 +47,7 @@ public sealed class ChoiceStatusController : ControllerBase
         {
             (HttpContext?.RequestServices?.GetService(typeof(ILogger<ChoiceStatusController>)) as ILogger<ChoiceStatusController>)
                 ?.LogWarning(ex, "[Babelfin] Saved-choice diagnostic temporarily unavailable; no settings were changed");
-            return StatusCode(503, new ApiProblem("The library is temporarily unavailable. Saved-choice status could not be checked; retry later.", Array.Empty<ValidationError>()));
+            return StatusCode(503, new ApiProblem("The library is temporarily unavailable. Saved-choice status could not be checked; retry later.", Array.Empty<ValidationError>()) { Code = "library-unavailable" });
         }
         return Ok(new ChoiceStatus(ChoiceStatusLogic.ForPerson(_store.TryGet(user.Id), _configuration(), visible)));
     }

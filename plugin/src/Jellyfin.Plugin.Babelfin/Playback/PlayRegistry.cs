@@ -29,63 +29,74 @@ public sealed record SettledChange(Guid UserId, Guid? ItemId, string? MediaSourc
 /// One play as the registry tracks it. A mutable record: the registry hands out copies, and changes go through
 /// <see cref="PlayRegistry.Update(string, Action{PlayRecord})"/> under its lock.
 /// </summary>
+/// <remarks>
+/// The per-stream state lives in one <see cref="PlayStreamState"/> for audio and one for subtitles; the per-stream members here
+/// (<c>ExpectedAudio</c>, <c>PendingSubtitle</c>, ...) read and write it. <see cref="Clone"/> copies both, so a copy never shares
+/// state with the registry's entry.
+/// </remarks>
 public sealed class PlayRecord
 {
+    private PlayStreamState _audio = new(subtitles: false);
+    private PlayStreamState _subtitle = new(subtitles: true);
+
     // Copied with the record; renewed on reset so an in-flight lookup cannot populate a newer play.
     internal Guid PlayId { get; private set; } = Guid.NewGuid();
 
     // The expectation last evaluated by the monitor and whether that target was actually reported.
     // PlaybackInfo can replace expectations at any time; the monitor notices without a filter callback.
-    internal int? ReportExpectedAudio { get; set; }
+    internal int? ReportExpectedAudio { get => _audio.ReportExpected; set => _audio.ReportExpected = value; }
 
-    internal int? ReportExpectedSubtitle { get; set; }
+    internal int? ReportExpectedSubtitle { get => _subtitle.ReportExpected; set => _subtitle.ReportExpected = value; }
 
-    internal bool ExpectedAudioAcknowledged { get; set; }
+    internal bool ExpectedAudioAcknowledged { get => _audio.ExpectedAcknowledged; set => _audio.ExpectedAcknowledged = value; }
 
-    internal bool ExpectedSubtitleAcknowledged { get; set; }
+    internal bool ExpectedSubtitleAcknowledged { get => _subtitle.ExpectedAcknowledged; set => _subtitle.ExpectedAcknowledged = value; }
 
     // A trusted startup report can differ from Babelfin's choice. Its later first application
     // is an acknowledgement, even though the app's initial baseline was trusted.
-    internal int? ReportChoiceAudio { get; set; }
+    internal int? ReportChoiceAudio { get => _audio.ReportChoice; set => _audio.ReportChoice = value; }
 
-    internal int? ReportChoiceSubtitle { get; set; }
+    internal int? ReportChoiceSubtitle { get => _subtitle.ReportChoice; set => _subtitle.ReportChoice = value; }
 
-    internal bool ChoiceAudioAcknowledged { get; set; }
+    internal bool ChoiceAudioAcknowledged { get => _audio.ChoiceAcknowledged; set => _audio.ChoiceAcknowledged = value; }
 
-    internal bool ChoiceSubtitleAcknowledged { get; set; }
+    internal bool ChoiceSubtitleAcknowledged { get => _subtitle.ChoiceAcknowledged; set => _subtitle.ChoiceAcknowledged = value; }
 
     // A real manual pick retires pending startup acknowledgements for that stream only.
-    internal long ManualAudioRevision { get; set; }
+    internal long ManualAudioRevision { get => _audio.ManualRevision; set => _audio.ManualRevision = value; }
 
-    internal long ManualSubtitleRevision { get; set; }
+    internal long ManualSubtitleRevision { get => _subtitle.ManualRevision; set => _subtitle.ManualRevision = value; }
 
-    internal ManualChangeOrder? ManualAudioOrder { get; set; }
+    internal ManualChangeOrder? ManualAudioOrder { get => _audio.ManualOrder; set => _audio.ManualOrder = value; }
 
-    internal ManualChangeOrder? ManualSubtitleOrder { get; set; }
+    internal ManualChangeOrder? ManualSubtitleOrder { get => _subtitle.ManualOrder; set => _subtitle.ManualOrder = value; }
 
     // Identifies a still-unstarted play prepared by PlaybackInfo, rather than a progress or stop event.
     internal ManualChangeOrder? PreparationOrder { get; set; }
 
-    internal bool ManualAudioChanged { get; set; }
+    internal bool ManualAudioChanged { get => _audio.ManualChanged; set => _audio.ManualChanged = value; }
 
-    internal bool ManualSubtitleChanged { get; set; }
+    internal bool ManualSubtitleChanged { get => _subtitle.ManualChanged; set => _subtitle.ManualChanged = value; }
 
     internal DateTime? FirstIndexedAt { get; set; }
 
+    // Not per-stream state: when the observed audio track last changed, and when subtitles last changed by hand
+    // (an audio change clears it). Together they tell an audio-driven subtitle reset from a manual one.
     internal DateTime? LastAudioChangedAt { get; set; }
 
     internal DateTime? LastSubtitleChangedAt { get; set; }
 
+    // Audio only: the last audio index seen in a report or request.
     internal int? LastObservedAudio { get; set; }
 
-    internal DateTime? AudioCommandSentAt { get; set; }
+    internal DateTime? AudioCommandSentAt { get => _audio.CommandSentAt; set => _audio.CommandSentAt = value; }
 
-    internal DateTime? SubtitleCommandSentAt { get; set; }
+    internal DateTime? SubtitleCommandSentAt { get => _subtitle.CommandSentAt; set => _subtitle.CommandSentAt = value; }
 
     // In-play changes waiting to settle before they are remembered; the play's expectations already follow them.
-    internal PendingTrackChange? PendingAudio { get; set; }
+    internal PendingTrackChange? PendingAudio { get => _audio.Pending; set => _audio.Pending = value; }
 
-    internal PendingTrackChange? PendingSubtitle { get; set; }
+    internal PendingTrackChange? PendingSubtitle { get => _subtitle.Pending; set => _subtitle.Pending = value; }
 
     /// <summary>Gets or sets the Jellyfin session id, or null for an entry keyed by device, client and item (a PlaybackInfo before any session).</summary>
     public string? SessionId { get; set; }
@@ -118,16 +129,16 @@ public sealed class PlayRecord
     public bool ChoiceLookupAttempted { get; set; }
 
     /// <summary>Gets or sets the audio index Babelfin trusted or set.</summary>
-    public int? ExpectedAudio { get; set; }
+    public int? ExpectedAudio { get => _audio.Expected; set => _audio.Expected = value; }
 
     /// <summary>Gets or sets the expected subtitle index (-1 = off).</summary>
-    public int? ExpectedSubtitle { get; set; }
+    public int? ExpectedSubtitle { get => _subtitle.Expected; set => _subtitle.Expected = value; }
 
     /// <summary>Gets or sets Babelfin's own choice for this play (audio), when known.</summary>
-    public int? ChoiceAudio { get; set; }
+    public int? ChoiceAudio { get => _audio.Choice; set => _audio.Choice = value; }
 
     /// <summary>Gets or sets Babelfin's own choice for this play (subtitles, -1 = off), when known.</summary>
-    public int? ChoiceSubtitle { get; set; }
+    public int? ChoiceSubtitle { get => _subtitle.Choice; set => _subtitle.Choice = value; }
 
     /// <summary>Gets or sets a value indicating whether the item is playing (after a start/progress report and before a stop).</summary>
     public bool Playing { get; set; }
@@ -142,10 +153,10 @@ public sealed class PlayRecord
     public bool HasReport { get; set; }
 
     /// <summary>Gets or sets the last reported audio index.</summary>
-    public int? LastReportedAudio { get; set; }
+    public int? LastReportedAudio { get => _audio.LastReported; set => _audio.LastReported = value; }
 
     /// <summary>Gets or sets the last reported subtitle index.</summary>
-    public int? LastReportedSubtitle { get; set; }
+    public int? LastReportedSubtitle { get => _subtitle.LastReported; set => _subtitle.LastReported = value; }
 
     /// <summary>Gets or sets a value indicating whether the app's own choice was trusted (such a play is never corrected).</summary>
     public bool Trusted { get; set; }
@@ -157,10 +168,10 @@ public sealed class PlayRecord
     public DateTime? CorrectionSentAt { get; set; }
 
     /// <summary>Gets or sets the audio index Babelfin asked the app to switch to.</summary>
-    public int? CommandedAudio { get; set; }
+    public int? CommandedAudio { get => _audio.Commanded; set => _audio.Commanded = value; }
 
     /// <summary>Gets or sets the subtitle index Babelfin asked the app to switch to.</summary>
-    public int? CommandedSubtitle { get; set; }
+    public int? CommandedSubtitle { get => _subtitle.Commanded; set => _subtitle.Commanded = value; }
 
     /// <summary>Gets or sets the item the same session played last, once it stopped.</summary>
     public Guid? LastStoppedItemId { get; set; }
@@ -171,31 +182,22 @@ public sealed class PlayRecord
     /// <summary>Gets or sets the last time anything touched the entry (UTC; the sweep and the bound use it).</summary>
     public DateTime Touched { get; set; }
 
-    internal bool IsAudioCommandEcho(int? audio, DateTime now)
-        => audio.HasValue && audio == CommandedAudio && LiveCommand(AudioCommandSentAt, now);
+    internal bool IsAudioCommandEcho(int? audio, DateTime now) => _audio.IsCommandEcho(audio, now);
 
-    internal bool IsSubtitleCommandEcho(int? subtitle, DateTime now)
-        => subtitle.HasValue && CommandedSubtitle.HasValue && Math.Max(-1, subtitle.Value) == Math.Max(-1, CommandedSubtitle.Value)
-            && LiveCommand(SubtitleCommandSentAt, now);
+    internal bool IsSubtitleCommandEcho(int? subtitle, DateTime now) => _subtitle.IsCommandEcho(subtitle, now);
 
-    internal void ClearAudioCommand()
-    {
-        CommandedAudio = null;
-        AudioCommandSentAt = null;
-    }
+    internal void ClearAudioCommand() => _audio.ClearCommand();
 
-    internal void ClearSubtitleCommand()
-    {
-        CommandedSubtitle = null;
-        SubtitleCommandSentAt = null;
-    }
+    internal void ClearSubtitleCommand() => _subtitle.ClearCommand();
 
     internal void ExpireCommands(DateTime now)
     {
-        if (AudioCommandSentAt is { } audioAt && now - audioAt > TimeSpan.FromSeconds(30)) ClearAudioCommand();
-        if (SubtitleCommandSentAt is { } subtitleAt && now - subtitleAt > TimeSpan.FromSeconds(30)) ClearSubtitleCommand();
+        _audio.ExpireCommand(now);
+        _subtitle.ExpireCommand(now);
     }
 
+    // Audio only: a change of the observed audio track also forgets the last manual subtitle change,
+    // so a subtitle reset that follows it (IsSubtitleReset) is not read as a manual pick.
     internal void ObserveAudio(int? audio, DateTime now)
     {
         if (!audio.HasValue) return;
@@ -216,20 +218,12 @@ public sealed class PlayRecord
     /// a return to that track drops it.</summary>
     /// <returns>True when a change is held; false when the change returned to the starting track.</returns>
     internal bool HoldAudioChange(int? audio, int? previous, DateTime now, ManualChangeOrder order)
-    {
-        var from = PendingAudio is { } held ? held.Previous : previous;
-        PendingAudio = from.HasValue && audio == from ? null : new PendingTrackChange(audio, from, now, order);
-        return PendingAudio is not null;
-    }
+        => _audio.Hold(audio, previous, now, order);
 
     /// <summary>Holds an in-play subtitle change until it settles, as <see cref="HoldAudioChange"/> does for audio (every negative index is "off").</summary>
     /// <returns>True when a change is held; false when the change returned to the starting track.</returns>
     internal bool HoldSubtitleChange(int? subtitle, int? previous, DateTime now, ManualChangeOrder order)
-    {
-        var from = PendingSubtitle is { } held ? held.Previous : previous;
-        PendingSubtitle = from.HasValue && Off(subtitle) == Off(from) ? null : new PendingTrackChange(subtitle, from, now, order);
-        return PendingSubtitle is not null;
-    }
+        => _subtitle.Hold(subtitle, previous, now, order);
 
     /// <summary>
     /// Takes the held changes that have settled: still the last reported track and selected for at least
@@ -243,44 +237,15 @@ public sealed class PlayRecord
     internal SettledChange? TakeSettled(DateTime now, bool audio, bool subtitle, out bool dropped)
     {
         dropped = false;
-        PendingTrackChange? settledAudio = null, settledSubtitle = null;
-        if (PendingAudio is { } heldAudio)
-        {
-            if (LastReportedAudio != heldAudio.Index)
-            {
-                PendingAudio = null;
-                dropped = true;
-            }
-            else if (audio && now - heldAudio.Since >= PlaybackMonitor.SettlePeriod)
-            {
-                settledAudio = heldAudio;
-                PendingAudio = null;
-            }
-        }
-
-        if (PendingSubtitle is { } heldSubtitle)
-        {
-            if (!LastReportedSubtitle.HasValue || Off(LastReportedSubtitle) != Off(heldSubtitle.Index))
-            {
-                PendingSubtitle = null;
-                dropped = true;
-            }
-            else if (subtitle && now - heldSubtitle.Since >= PlaybackMonitor.SettlePeriod)
-            {
-                settledSubtitle = heldSubtitle;
-                PendingSubtitle = null;
-            }
-        }
+        // Not symmetric: an audio change is dropped when the last reported audio (null included) is another track, while a
+        // subtitle change is also dropped when no subtitle index was ever reported.
+        var settledAudio = _audio.TakeSettled(now, audio, dropWhenUnreported: false, ref dropped);
+        var settledSubtitle = _subtitle.TakeSettled(now, subtitle, dropWhenUnreported: true, ref dropped);
 
         return settledAudio is null && settledSubtitle is null
             ? null
             : new SettledChange(UserId, ItemId, MediaSourceId, Client, settledAudio, settledSubtitle);
     }
-
-    private static int Off(int? subtitle) => subtitle is { } s && s >= 0 ? s : -1;
-
-    private static bool LiveCommand(DateTime? sentAt, DateTime now)
-        => sentAt is { } sent && now >= sent && now - sent <= TimeSpan.FromSeconds(30);
 
     /// <summary>Clears the fields of the current play, keeping the session's identity and the last stop.</summary>
     public void ResetPlay()
@@ -288,48 +253,33 @@ public sealed class PlayRecord
         HasExpected = false;
         ChoiceLookupAttempted = false;
         PlayId = Guid.NewGuid();
-        ReportExpectedAudio = null;
-        ReportExpectedSubtitle = null;
-        ExpectedAudioAcknowledged = false;
-        ExpectedSubtitleAcknowledged = false;
-        ReportChoiceAudio = null;
-        ReportChoiceSubtitle = null;
-        ChoiceAudioAcknowledged = false;
-        ChoiceSubtitleAcknowledged = false;
         MediaSourceId = null;
-        ExpectedAudio = null;
-        ExpectedSubtitle = null;
-        ChoiceAudio = null;
-        ChoiceSubtitle = null;
         Playing = false;
         StartedAt = null;
         LastProgressAt = null;
         HasReport = false;
-        LastReportedAudio = null;
-        LastReportedSubtitle = null;
         Trusted = false;
         ManualChanged = false;
-        ManualAudioChanged = false;
-        ManualSubtitleChanged = false;
-        ManualAudioRevision = 0;
-        ManualSubtitleRevision = 0;
-        ManualAudioOrder = null;
-        ManualSubtitleOrder = null;
         PreparationOrder = null;
         FirstIndexedAt = null;
         LastAudioChangedAt = null;
         LastSubtitleChangedAt = null;
         LastObservedAudio = null;
-        PendingAudio = null;
-        PendingSubtitle = null;
         CorrectionSentAt = null;
-        ClearAudioCommand();
-        ClearSubtitleCommand();
+        // Every per-stream field: expected, choice, last reported, command, acknowledgements, manual change and held change.
+        _audio.Reset();
+        _subtitle.Reset();
     }
 
-    /// <summary>A copy.</summary>
+    /// <summary>A copy, with its own per-stream state.</summary>
     /// <returns>The copy.</returns>
-    public PlayRecord Clone() => (PlayRecord)MemberwiseClone();
+    public PlayRecord Clone()
+    {
+        var copy = (PlayRecord)MemberwiseClone();
+        copy._audio = _audio.Clone();
+        copy._subtitle = _subtitle.Clone();
+        return copy;
+    }
 
     /// <summary>The dashboard's view of the entry.</summary>
     /// <returns>The entry.</returns>

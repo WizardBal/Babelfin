@@ -109,20 +109,20 @@ public class SimulateController : ControllerBase
     {
         if (request is null || request.UserId == Guid.Empty || request.ItemId == Guid.Empty)
         {
-            return BadRequest(new ApiProblem("Choose a person and a library, series or title.", Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem("Choose a person and a library, series or title.", Array.Empty<ValidationError>()) { Code = "simulation-target-required" });
         }
 
         var user = _userManager.GetUserById(request.UserId);
         if (user is null)
         {
-            return NotFound(new ApiProblem("That person doesn't exist.", Array.Empty<ValidationError>()));
+            return NotFound(new ApiProblem("That person doesn't exist.", Array.Empty<ValidationError>()) { Code = "person-unavailable" });
         }
 
         // The access check is made as the chosen person: an item they can't see is not found.
         var item = LibraryQueries.Read(() => _libraryManager.GetItemById<BaseItem>(request.ItemId, user));
         if (item is null)
         {
-            return NotFound(new ApiProblem("That person can't see this item.", Array.Empty<ValidationError>()));
+            return NotFound(new ApiProblem("That person can't see this item.", Array.Empty<ValidationError>()) { Code = "item-unavailable" });
         }
 
         if (!_simulator.TryStart(user, item, UsualLanguage(item), out var job))

@@ -13,7 +13,8 @@ namespace Jellyfin.Plugin.Babelfin.Decisions;
 /// <summary>
 /// The real track decider: resolves the person's profile for the item (cached), maps the
 /// source's streams and asks the selection engine. Returns null (Jellyfin's choice stands) when Babelfin is off on the server or for the person.
-/// A subtitle index of -1 means "subtitles off"; a null audio index (no audio tracks) keeps Jellyfin's.
+/// A subtitle index of -1 means "subtitles off"; a null audio index (no audio tracks) keeps Jellyfin's. Subtitles left to the video keep
+/// Jellyfin's subtitle index too, including when full subtitles were wanted, no labelled track matched and some tracks have no language.
 /// </summary>
 public sealed class EngineTrackDecider : ITrackDecider
 {

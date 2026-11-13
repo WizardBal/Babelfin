@@ -6,8 +6,9 @@ namespace Jellyfin.Plugin.Babelfin.Engine.Languages;
 
 /// <summary>
 /// Raw spellings found on tracks, in files and in metadata, mapped to a canonical code. Keys are matched
-/// case-insensitively with '_' read as '-'. A value is any code <see cref="LanguageTable.Resolve"/> understands structurally
-/// ("zh-Hans", "pt-BR", "jpn"); an empty value means "not a language" (und, mul, zxx, mis…), which resolves to <c>null</c>.
+/// case-insensitively with '_' read as '-'. A value is anything <see cref="LanguageTable.Resolve"/> accepts: a code ("zh-Hans", "pt-BR", "jpn"),
+/// another alias ("nb", "chs") or a name ("Japanese"); a bare code of the table is read as that code even when it is itself an alias key.
+/// An empty value means "not a language" (und, mul, zxx, mis…), which resolves to <c>null</c>.
 /// Explicit aliases win over ISO codes: "sc" and "tw" mean Simplified and Traditional Chinese on tracks, so Sardinian
 /// and Twi are then known by their three-letter codes ("srd", "twi").
 /// </summary>

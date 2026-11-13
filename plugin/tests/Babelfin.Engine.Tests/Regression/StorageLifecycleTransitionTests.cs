@@ -267,5 +267,6 @@ public sealed class StorageLifecycleTransitionTests
         public IReadOnlyList<Guid> UserIds() => inner.UserIds();
         public void Activate(Guid id) => inner.Activate(id);
         public string? Conflict(Guid id, bool writing) => inner.Conflict(id, writing);
+        public PersonStoreConflict? DescribeConflict(Guid id, bool writing) => inner.DescribeConflict(id, writing);
     }
 }

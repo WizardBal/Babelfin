@@ -36,7 +36,7 @@ public readonly record struct ManualChangeOrder(Guid Epoch, long Sequence)
 /// <remarks>
 /// How changes are recorded:
 /// <list type="bullet">
-/// <item>The resolved profile carries no memory scope, so it is read from the layer its provenance label names
+/// <item>The resolved profile carries no memory scope, so it is read from the layer its provenance origin names
 /// (<see cref="MemoryFor"/>): locks, the person's or the admin's scopes, libraries and everyday layers, the starter, else
 /// Babelfin's default (the rest of the show).</item>
 /// <item>Genre rules contribute only audio and subtitle table fields, so they cannot choose a memory scope.</item>
@@ -97,7 +97,7 @@ public sealed class TrackChangeRecorder
     }
 
     /// <summary>
-    /// The memory scope that applies, read from the layer the resolved profile's provenance names for the Memory field.
+    /// The memory scope that applies, read from the layer the resolved profile's <see cref="ResolvedProfileResult.Origins"/> names for the Memory field.
     /// </summary>
     /// <param name="person">The person's document.</param>
     /// <param name="admin">The admin's configuration.</param>
@@ -109,37 +109,36 @@ public sealed class TrackChangeRecorder
         ArgumentNullException.ThrowIfNull(admin);
         ArgumentNullException.ThrowIfNull(result);
         const MemoryScope Default = MemoryScope.RestOfShow;
-        if (!result.Sources.TryGetValue(SettingsFields.Memory, out var label) || string.IsNullOrWhiteSpace(label))
+
+        // The structured origin, never the label: labels are text for people and embed library, rule and collection names.
+        if (!result.Origins.TryGetValue(SettingsFields.Memory, out var origin))
         {
             return Default;
         }
 
         var context = result.Context;
-        if (label == ProfileResolver.LockLabel)
+        bool isAdmin;
+        switch (origin)
         {
-            return person.Locks?.Memory ?? Default;
-        }
-
-        if (label == ProfileResolver.PersonEverydayLabel)
-        {
-            return person.Everyday?.Memory ?? Default;
-        }
-
-        if (label == ProfileResolver.AdminEverydayLabel)
-        {
-            return admin.Everyday?.Memory ?? Default;
-        }
-
-        if (label == StarterRules.LibraryLabel || label == StarterRules.GenreLabel)
-        {
-            return StarterRules.OriginalAudioLayer.Memory ?? Default;
-        }
-
-        var isAdmin = label.StartsWith("the admin's ", StringComparison.Ordinal);
-        var isPerson = label.StartsWith("your ", StringComparison.Ordinal);
-        if (!isAdmin && !isPerson)
-        {
-            return StarterRules.Defaults(admin.Starter?.ForeignTitles ?? ForeignTitlesRule.DubInMyLanguage).Memory ?? Default;
+            case SettingsOrigin.AdminLock:
+                return person.Locks?.Memory ?? Default;
+            case SettingsOrigin.PersonEveryday:
+                return person.Everyday?.Memory ?? Default;
+            case SettingsOrigin.AdminEveryday:
+                return admin.Everyday?.Memory ?? Default;
+            case SettingsOrigin.StarterLibraryRule:
+            case SettingsOrigin.StarterGenreRule:
+                return StarterRules.OriginalAudioLayer.Memory ?? Default;
+            case SettingsOrigin.PersonOther:
+                isAdmin = false;
+                break;
+            case SettingsOrigin.AdminOther:
+                isAdmin = true;
+                break;
+            case SettingsOrigin.Unknown:
+                return Default;
+            default:
+                return StarterRules.Defaults(admin.Starter?.ForeignTitles ?? ForeignTitlesRule.DubInMyLanguage).Memory ?? Default;
         }
 
         // A scope (title, season, show, collection) or library layer from the named settings source:

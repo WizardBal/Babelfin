@@ -387,9 +387,33 @@
         return translated && translated !== key ? translated : body && (body.Message || body.message || body.Title || body.title) || fallback || '';
     }
 
+    // ----- Field-intent saves (the person page, the dashboard's server settings and its People editor) -----
+
+    /** The body a field-intent save sends: with the baseline's values of the named fields (ExpectedValues), or as it is when force is true ("Keep mine"). */
+    function intentPayload(body, original, fields, force) {
+        return force === true ? body : withExpected(body, original, fields);
+    }
+
+    /** Whether a failed save is the field-conflict answer: 409 with Code "field-conflict" (someone else changed a field this save names). */
+    function isFieldConflict(status, body) {
+        return status === 409 && !!body && (body.Code || body.code) === 'field-conflict';
+    }
+
+    /** The field paths a field-conflict answer names. */
+    function conflictPaths(problem) {
+        return problem.ConflictingPaths || problem.conflictingPaths || [];
+    }
+
+    /** "Reload": takes each conflicting path's value from the server's fresh document into every given document (the draft and its baseline), in order. */
+    function rebaseFields(fresh, paths, docs) {
+        paths.forEach(function (path) {
+            docs.forEach(function (doc) { setFieldValue(doc, path, fieldValue(fresh, path)); });
+        });
+    }
+
     function conflictPanel(options) {
         const o = options, p = o.problem, t = o.t;
-        const paths = p.ConflictingPaths || p.conflictingPaths || [];
+        const paths = conflictPaths(p);
         const actor = p.LastChangedBy || p.lastChangedBy;
         const name = p.LastChangedByName || p.lastChangedByName || o.actor || (actor === 'admin' ? t('conflict.admin') : t('conflict.someone'));
         const panel = h('div', { class: 'bfui bf-conflict', role: 'alert', tabindex: '-1' },
@@ -923,6 +947,27 @@
             list.splice(i, 1);
             changed();
             render(list.length ? Math.min(i, list.length - 1) : undefined);
+            if (!list.length) {
+                focusEmpty();
+            }
+        }
+
+        // The last item is gone with its Remove button: focus goes to the add control, else to the "empty" line (unless onChange has
+        // already put it on a live control).
+        function focusEmpty() {
+            const active = document.activeElement;
+            if (!element.isConnected || (active && active !== document.body && active.isConnected)) {
+                return;
+            }
+            let target = element.querySelector('.bfui-list-add input:not([disabled]), .bfui-list-add select:not([disabled]), .bfui-list-add button:not([disabled])');
+            if (target && target.closest('[hidden]')) {
+                target = null;
+            }
+            if (!target) {
+                target = empty;
+                target.setAttribute('tabindex', '-1');
+            }
+            target.focus();
         }
 
         render();
@@ -2427,6 +2472,58 @@
     }
 
     /**
+     * overridesActions(options): the section glue around overridesTable, shared by the person page and the admin People editor. The page
+     * keeps its requests, its copy of the list and its repainting; this keeps the order of the steps and the stale-answer guard.
+     * options: { load() → Promise (the list), loaded(rows) (an array), failed(error) (optional), beforeReload() (optional),
+     *   beforeRemove() (optional), remove(row) → Promise (DELETE one; refuse a row without a real id by rejecting), removed(row),
+     *   removeAll() → Promise, removedAll() }.
+     * Returns { reload(), remove(row), removeAll() }:
+     * - reload() asks for the list again; only the answer to the latest call is used (Save doesn't wait for its reload, so a removal right
+     *   after it can overlap: an earlier answer arriving later is stale). It never rejects for a failed request (failed(error) is told).
+     * - remove(row) treats an override already gone (404, removed meanwhile) as removed; then removed(row) and reload().
+     * - removeAll() then removedAll() and reload(). A failed DELETE rejects before either.
+     */
+    function overridesActions(options) {
+        const o = options;
+        let revision = 0;
+
+        function reload() {
+            if (o.beforeReload) { o.beforeReload(); }
+            const token = ++revision;
+            return Promise.resolve(o.load()).then(function (list) {
+                if (token !== revision) { return; }
+                o.loaded(Array.isArray(list) ? list : []);
+            }, function (err) {
+                if (token !== revision) { return; }
+                if (o.failed) { o.failed(err); }
+            });
+        }
+
+        function remove(row) {
+            if (o.beforeRemove) { o.beforeRemove(); }
+            return Promise.resolve(o.remove(row)).then(null, function (err) {
+                if (err && err.status === 404) {
+                    return null;
+                }
+                throw err;
+            }).then(function () {
+                o.removed(row);
+                return reload();
+            });
+        }
+
+        function removeAll() {
+            if (o.beforeRemove) { o.beforeRemove(); }
+            return Promise.resolve(o.removeAll()).then(function () {
+                o.removedAll();
+                return reload();
+            });
+        }
+
+        return { reload: reload, remove: remove, removeAll: removeAll };
+    }
+
+    /**
      * overridesTable(container, options): a person's show and movie overrides as a table, for the person page and the admin
      * People editor: Show or movie | Library | Audio | Subtitles | Remove, sorted by library then name (a show's seasons after the show; rows
      * in no library last).
@@ -3081,8 +3178,13 @@
         FIELDS: FIELDS,
         api: api,
         problemErrors: problemErrors,
+        apiError: apiError,
         fieldValue: fieldValue, setFieldValue: setFieldValue, withExpected: withExpected,
         expectedHeaders: expectedHeaders, problemMessage: problemMessage, conflictPanel: conflictPanel,
+        intentPayload: intentPayload, isFieldConflict: isFieldConflict, conflictPaths: conflictPaths, rebaseFields: rebaseFields,
+        overridesActions: overridesActions,
+        deepCopy: deepCopy,
+        compactId: compactId,
         h: h,
         clear: clear,
         uid: uid,

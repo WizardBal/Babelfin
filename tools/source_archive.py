@@ -1,6 +1,8 @@
 """Export reproducible corresponding source from one explicit Git commit.
 
-No history, ignored files, runtime downloads or working-tree edits are included.
+Members are stored uncompressed in path order with the commit time and fixed
+permissions, so the same commit gives a byte-identical ZIP on every platform and
+Python build (no zlib dependence). No history, ignored files, runtime downloads or working-tree edits are included.
 The intended tag is recorded, never created or pushed. Use the public release's
 final source commit when preparing its source and binary archives.
 """
@@ -66,7 +68,10 @@ def create_source_archive(root: Path, commit: str, output: Path, *, tag: str | N
             continue
         metadata, raw_name = row.split(b'\t', 1)
         mode, kind, oid = metadata.decode('ascii').split()
-        name = raw_name.decode('utf-8')
+        try:
+            name = raw_name.decode('utf-8')
+        except UnicodeDecodeError as exc:
+            raise SourceArchiveError(f'Source path {raw_name!r} is not valid UTF-8') from exc
         path = PurePosixPath(name)
         if (kind != 'blob' or mode not in ('100644', '100755') or path.is_absolute()
                 or '..' in path.parts or '.git' in path.parts or '\\' in name):
@@ -102,9 +107,10 @@ def create_source_archive(root: Path, commit: str, output: Path, *, tag: str | N
     parts = version.split('.')
     if parts[3] != '0' or any(str(int(part)) != part for part in parts):
         raise SourceArchiveError('Source version must have canonical components and a zero revision for a SemVer tag')
-    tag_prefix = 'v' + '.'.join(parts[:3]) + '-beta.'
-    if tag is not None and not re.fullmatch(re.escape(tag_prefix) + r'[1-9][0-9]*', tag):
-        raise SourceArchiveError('Intended tag must match the source version and use a numbered beta prerelease')
+    stable_tag = 'v' + '.'.join(parts[:3])
+    tag_prefix = stable_tag + '-beta.'
+    if tag is not None and not re.fullmatch(re.escape(stable_tag) + r'(?:-beta\.[1-9][0-9]*)?', tag):
+        raise SourceArchiveError('Intended tag must match the source version, as vX.Y.Z or a numbered vX.Y.Z-beta.N prerelease')
     descriptor = {'commit': commit, 'tree': tree, 'tag': tag or tag_prefix + '1',
                   'version': version, 'timestamp': stamp.strftime('%Y-%m-%dT%H:%M:%SZ')}
     if 'SOURCE.json' in files:
@@ -112,12 +118,14 @@ def create_source_archive(root: Path, commit: str, output: Path, *, tag: str | N
     files['SOURCE.json'] = ((json.dumps(descriptor, indent=2, sort_keys=True) + '\n').encode('utf-8'), 0o644)
     prefix = f'Babelfin-{version}-source/'
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+    # Stored members keep the bytes independent of the interpreter's zlib or zlib-ng.
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_STORED) as archive:
         for name, (content, mode) in sorted(files.items()):
             info = zipfile.ZipInfo(prefix + name, stamp.timetuple()[:6])
             info.create_system = 3
             info.external_attr = (0o100755 if mode & 0o111 else 0o100644) << 16
-            archive.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+            info.compress_type = zipfile.ZIP_STORED
+            archive.writestr(info, content, compress_type=zipfile.ZIP_STORED)
     content = buffer.getvalue()
     digest = hashlib.sha256(content).hexdigest()
     output = output.resolve()

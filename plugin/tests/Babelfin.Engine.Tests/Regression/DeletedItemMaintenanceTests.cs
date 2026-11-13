@@ -151,7 +151,7 @@ public sealed class DeletedItemMaintenanceTests
         var updating = false;
         var store = new ConcurrentUpdateHookStore(inner) { BeforeUpdate = () => updating = true };
         var library = DeletedItemReportTests.ReadyLibrary(Guid.NewGuid(), _ => { Assert.False(updating); return Array.Empty<BaseItem>(); });
-        var report = OverridePruner.Prune(store, library, user.Id, null);
+        var report = MissingItemReporter.Report(store, library, user.Id, null);
         Assert.Equal(1, report.MissingOverrides); Assert.Equal(0, report.RemovedOverrides); Assert.False(updating);
     }
 

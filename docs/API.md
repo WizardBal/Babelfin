@@ -52,7 +52,7 @@ The New users language editor uses `newUserTemplate.everyday.understood`. This c
 
 Person-facing settings responses, personal exports and field-conflict problems identify administrator changes as `admin` without the administrator account ID or name. Administrator responses retain the full identity.
 
-Other explicitly named list fields are atomic replacements. Omitting `fields` uses the legacy settings save: every omitted top-level property keeps its stored value. An explicitly present empty list or `null` clears an editable list; `null` also clears nullable fields. Empty, overlapping, unknown or server-owned paths, or more than 100 paths, return `400`. `keepOverrides=true` preserves both stored overrides and burned-in flags; use their dedicated endpoints to remove them.
+Other explicitly named list fields are atomic replacements. Omitting `fields` uses the legacy settings save on all three routes: only the top-level properties present in the body change, each replaced as a whole, and every omitted top-level property keeps its stored value. On `PUT Admin/Settings`, validation runs on the merged result. An explicitly present empty list or `null` clears an editable list; `null` also clears nullable fields. Empty, overlapping, unknown or server-owned paths, or more than 100 paths, return `400`. `keepOverrides=true` preserves both stored overrides and burned-in flags; use their dedicated endpoints to remove them.
 
 ## Show and movie overrides
 
@@ -64,6 +64,8 @@ Other explicitly named list fields are atomic replacements. Omitting `fields` us
 | `DELETE Me/Overrides/{itemId}?scope={scope}` | Remove one stored override. A missing or invalid item ID must never mean remove all. |
 | `DELETE Me/Overrides/All` | Explicitly remove all overrides for the signed-in person. |
 | `POST Me/Overrides/Prune?after={optionalGuid}` | Report a bounded page of missing item references without changing settings. |
+
+An override needs explicit settings or a remembered track change. An entry left with neither, whether from `PUT Me/Overrides/{itemId}` with an empty layer or from an `Overrides` list in `PUT Me/Settings` or `POST Me/Import`, has no effect and is not stored; the `PUT` still answers `200` with that entry.
 
 The bare `DELETE Me/Overrides` route is not supported. The final `/All` segment is required for bulk removal. Validate IDs before constructing single-item requests.
 
@@ -94,12 +96,14 @@ Burned-in flags are separate from track overrides: `POST Me/BurnedIn/{itemId}?sc
 | `POST Admin/Simulate` | Start an asynchronous check for a selected person and item/search. |
 | `GET Admin/Simulate/{jobId}`, `DELETE Admin/Simulate/{jobId}` | Poll or cancel that check. |
 | `GET Admin/ChoiceStatus` | Whether server defaults affect selection. |
+| `GET Admin/Migrations` | Settings changes made by an upgrade that await acknowledgement: one entry for the server (`UserId` null) and one per person, each with `Name` and the list of `Changes`. |
+| `POST Admin/Migrations/Acknowledge` | Clear those notes for the server and every person. Returns `204`. |
 
 ## Partial backups, reset and maintenance
 
 Import files use the export JSON contract independently of the host's request naming policy: both camelCase exports and PascalCase documents are accepted, including compact and hyphenated GUIDs. Downloaded exports retain their existing format. Empty or unrelated JSON objects are rejected instead of being reported as applied. Preview the file before applying it.
 
-Full export/reset retains the strict failure behavior when an account cannot be read safely. Quarantined accounts remain reported until their settings are repaired; retained recovery archives do not prevent a valid repair from being used. Newer-format documents are omitted with an explicit incomplete-backup warning rather than exported with unknown fields lost. With `allowPartial=true`, an export includes `Complete: false` and `SkippedUsers` entries with account IDs, names and reasons. An incomplete export is not a backup of every account. Reset only processes successfully backed-up account snapshots; accounts changed since backup are retained and reported. Inspect `FailedUsers`, `FailedNames`, `SkippedUsers`, `AdminReset` and `AdminResetReason` as well as the HTTP status. Never treat a partial response as an all-settings reset.
+Full export/reset retains the strict failure behavior when an account cannot be read safely. A person's settings file that cannot be parsed is renamed to `<userId>.json.corrupt-<ticks>` in Babelfin's `users` folder. Such a quarantined account remains reported, also after a restart, until its settings are repaired: its settings endpoints, strict export and strict reset return `409` with code `damaged-settings`. Playback meanwhile uses temporary defaults held in memory, writes nothing and does not end the report; the server log says so once per account. Two actions repair the account: an applied `POST Admin/Import` whose file contains a valid document for that person, or a valid settings file placed at `<userId>.json`. The person's own saves, the administrator's per-person saves and Reset all remain refused until then. The recovery archive is kept after a repair and is acknowledged in `<userId>.json.quarantine-ack`, so the report ends. Newer-format documents are omitted with an explicit incomplete-backup warning rather than exported with unknown fields lost. With `allowPartial=true`, an export includes `Complete: false` and `SkippedUsers` entries with account IDs, names and reasons. An incomplete export is not a backup of every account. Reset only processes successfully backed-up account snapshots; accounts changed since backup are retained and reported. Inspect `FailedUsers`, `FailedNames`, `SkippedUsers`, `AdminReset` and `AdminResetReason` as well as the HTTP status. Never treat a partial response as an all-settings reset.
 
 Prune endpoints inspect at most 500 distinct item IDs per call and return `Ready`, `SkippedReason`, `MissingOverrides`, `MissingBurnedIn`, `MissingItemIds` and optional `NextAfter`. Continue with `NextAfter` until it is absent. Existence checks are global, so an item hidden from the person is not reported as deleted. A skipped report returns **200 with `Ready: false`**. No settings, overrides, burned-in flags or recovery exports are changed.
 
@@ -122,12 +126,16 @@ A mismatch returns `409` with code `field-conflict`, the conflicting paths and i
 
 ## Import and recovery responses
 
-Import previews serialize `StorageBlocked` when a person's stored settings cannot be read. Do not offer Apply for such a preview, even if other people could be updated. A failure containing only `Applied: false` is not an import report; keep the last preview unless an actual `Import` report is returned.
+Import previews serialize `StorageBlocked` when a person's stored settings cannot be read. Damaged settings that were quarantined do not block an import: the preview marks that person as `create` with a warning, and applying it repairs the account. Do not offer Apply for such a preview, even if other people could be updated. A failure containing only `Applied: false` is not an import report; keep the last preview unless an actual `Import` report is returned.
+
+When an applied import cannot save the server settings, people are still imported and the report's `Admin` carries `Reason` and `Code`: `settings-changed` when an administrator changed the server settings during the import (reload the preview and retry), `storage-unavailable` when they could not be written. Apps that playback discovers or marks as seen meanwhile are not treated as a change, here or by Reset all.
 
 Copy settings saves the target's current document in a restorable export first and returns its backup filename. References to items hidden from the target are preserved. Reset-all responses identify their backup by filename and a path relative to Babelfin's data folder, never by an absolute server path.
 
 ## Responses and safety
 
-Jellyfin normally serializes property names in PascalCase. A successful deletion returns `204`; authentication and elevation failures return `401` or `403`. Invalid input returns `400`, invisible or missing targets return `404`, and busy simulator jobs can return `409`. Unavailable, unreadable or newer-format settings also return an actionable `409`; the original file remains untouched. A temporarily unavailable library returns `503` with code `library-unavailable`; retry later. Known API errors also carry stable codes such as `newer-format`, `account-recreated`, `invalid-settings` and `field-conflict`, which the settings pages translate. Unknown codes retain their server message. Reload after a concurrent account/settings change rather than treating the request as saved. Inspect the response body for validation details and partial-reset failures.
+Request bodies are limited to 8 MiB for `PUT Me/Settings`, `POST Me/Import` and `PUT Me/Overrides/{itemId}`, and to 128 MiB for `POST Admin/Import`; a larger body is refused with `413` and code `request-too-large`.
+
+Jellyfin normally serializes property names in PascalCase. A successful deletion returns `204`; authentication and elevation failures return `401` or `403`. Invalid input returns `400`, invisible or missing targets return `404`, and busy simulator jobs can return `409`. Unavailable, unreadable, damaged or newer-format settings also return an actionable `409`; the original file remains untouched. A temporarily unavailable library returns `503` with code `library-unavailable`; retry later. Known API errors also carry stable codes such as `newer-format`, `account-recreated`, `invalid-settings` and `field-conflict`, which the settings pages translate. Unknown codes retain their server message. Reload after a concurrent account/settings change rather than treating the request as saved. Inspect the response body for validation details and partial-reset failures.
 
 Export before destructive operations. Treat exports and activity responses as private: they can identify people, titles and viewing activity. The activity list clears on restart; see the README for settings backup and cleanup behavior.

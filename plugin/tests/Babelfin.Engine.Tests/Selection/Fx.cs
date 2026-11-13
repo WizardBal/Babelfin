@@ -18,6 +18,7 @@ internal static class Fx
         "audio.manual", "audio.manual.nomatch", "audio.step.matched", "audio.step.skipped", "audio.fallback", "audio.videodefault",
         "audio.understood", "audio.notunderstood", "audio.unknown",
         "subs.want", "subs.off", "subs.videodefault", "subs.burnedin", "subs.manual", "subs.manual.off", "subs.manual.nomatch", "subs.unlabelled.ignored",
+        "subs.unlabelled.videodefault",
         "subs.matched", "subs.skipped.partial", "subs.skipped.full", "subs.skipped.sdh", "subs.skipped.image", "subs.skipped.language",
         "subs.nothing", "subs.fallback",
     };

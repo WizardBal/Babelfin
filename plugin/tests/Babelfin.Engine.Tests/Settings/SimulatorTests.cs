@@ -115,6 +115,63 @@ public class SimulatorTests
     }
 
     [Fact]
+    public void RememberedManualOff_IsOff_NotNoSubtitles()
+    {
+        var engine = Decision(1, null, true, new[] { Audio(1, "jpn"), Sub(2, "eng") }, Line(TraceCodes.AudioStepMatched, 1), Line(TraceCodes.SubsWant), Line(TraceCodes.SubsManualOff));
+
+        var row = Coverage.BuildRow(Episode, Source, Record(engine), null, null);
+
+        Assert.False(row.Has(CoverageFlags.NoSubtitles));
+        Assert.False(row.SubtitlesWanted);
+        var c = Coverage.Count(new[] { row });
+        Assert.Equal(0, c.NoSubtitles);
+        Assert.Equal(1, c.SubtitlesOff);
+    }
+
+    [Fact]
+    public void RememberedManualOff_FromTheRealEngine_IsNotNoSubtitles()
+    {
+        var classifier = new TrackClassifier(L, KeywordTables.Default);
+        var selector = new TrackSelector(L, classifier);
+        var tracks = new[]
+        {
+            new Track(1, TrackType.Audio, "jpn", null, null, null, "aac", 2, true, false, false, false, false),
+            new Track(2, TrackType.Subtitle, "eng", null, null, null, "subrip", null, false, false, false, false, false, SubtitleFormat.Text),
+        };
+        var engine = selector.Decide(tracks, new ItemFacts("ja", "ja", Array.Empty<string>(), true), Babelfin.Engine.Tests.Selection.Fx.Starter(new[] { "en" }, new[] { "en" }), null, new ManualOverride(null, true, null));
+
+        var row = Coverage.BuildRow(Episode, Source, Record(engine), Coverage.OriginalLanguageOf(engine), "ja");
+
+        Assert.Null(row.SubtitleIndex);
+        Assert.False(row.Has(CoverageFlags.NoSubtitles));
+    }
+
+    [Theory]
+    [InlineData("cn", "yue")]
+    [InlineData("yue", "yue")]
+    [InlineData("zh", "zh")]
+    [InlineData("ja", "ja")]
+    public void OriginalLanguage_IsReadAsMetadata_ForDecidedAndPassedThroughRows(string original, string expected)
+    {
+        var decided = Coverage.BuildRow(Episode, Source, Record(Decision(1, null, false, new[] { Audio(1, "jpn") }, Line(TraceCodes.AudioStepMatched, 1))), original, null);
+        var passed = Coverage.BuildRow(Episode, Source, new DecisionRecord(DateTime.UtcNow, 1, -1, null, DecisionOutcome.PassedThrough), original, null);
+        var none = Coverage.BuildRow(Episode, Source, null, original, null);
+
+        Assert.Equal(expected, decided.OriginalLanguage);
+        Assert.Equal(expected, passed.OriginalLanguage);
+        Assert.Equal(expected, none.OriginalLanguage);
+    }
+
+    [Fact]
+    public void TmdbCantonese_IsNotUsualInAMandarinLibrary()
+    {
+        var row = Coverage.BuildRow(Episode, Source, null, "cn", "cmn");
+
+        Assert.Equal("yue", row.OriginalLanguage);
+        Assert.True(row.Has(CoverageFlags.OriginalNotUsual));
+    }
+
+    [Fact]
     public void SubtitlesOff_NoSubtitleFlags()
     {
         var engine = Decision(1, null, false, new[] { Audio(1, "eng"), Sub(2, "eng") }, Line(TraceCodes.AudioStepMatched, 1), Line(TraceCodes.SubsOff));

@@ -24,7 +24,7 @@ function fixtures(file, end, exports) {
 const rig = fixtures('web-lifecycle.test.js', 'for (const [embedded, staleParent]', 'environment, appBrowser, retry, settle, translator');
 const admin = fixtures('ui-smoke/admin/test.js', 'async function main()', 'boot, openFold, openGroup, dialogAnswer, Event, settle');
 function instrument(name, hook) { return source(name).replace(/\}\)\(\);\s*$/, hook + '\n})();'); }
-function client() {
+function client(extra = '') {
     const r = rig.environment();
     r.window.getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
     const create = r.document.createElement.bind(r.document);
@@ -42,7 +42,7 @@ function client() {
     r.document.currentScript = { src: 'https://media.example/jf/Babelfin/client.js' };
     r.window.location.hash = '#/home';
     vm.runInContext(source('ui.js'), r.context);
-    vm.runInContext(instrument('client.js', 'window.clientFixture = { state: state, panel: panel, apply: apply, renderDialog: renderDialog, applyUserMenu: applyUserMenu, applyMenu: applyMenu, showFailure: showFailure, showPanel: showPanel };'), r.context);
+    vm.runInContext(instrument('client.js', 'window.clientFixture = { state: state, panel: panel, apply: apply, renderDialog: renderDialog, applyUserMenu: applyUserMenu, applyMenu: applyMenu, showFailure: showFailure, showPanel: showPanel' + extra + ' };'), r.context);
     r.api = r.window.clientFixture; r.api.state.t = rig.translator();
     return r;
 }
@@ -1133,4 +1133,88 @@ test('all stable action-specific problem codes have person and admin translation
         const words = JSON.parse(source(folder + '/' + file));
         for (const code of codes) assert.ok(words['api.' + code], folder + '/' + file + ': ' + code);
     }
+});
+
+test('removing the last item of an ordered list moves focus to its add control, else to its empty line', () => {
+    const r = rig.environment(); vm.runInContext(source('ui.js'), r.context);
+    const UI = r.window.BabelfinUI, t = rig.translator();
+    const add = r.document.createElement('input');
+    const withAdd = UI.orderedList(r.document.body, ['a'], { t, addControl: add });
+    let remove = withAdd.element.querySelector('.bfui-remove'); remove.focus(); remove.click();
+    assert.ok(r.document.activeElement === add, 'the add control takes focus');
+    const plain = UI.orderedList(r.document.body, ['a', 'b'], { t });
+    remove = plain.element.querySelectorAll('.bfui-remove')[1]; remove.focus(); remove.click();
+    assert.ok(r.document.activeElement === plain.element.querySelector('.bfui-remove'), 'one item left: its Remove');
+    plain.element.querySelector('.bfui-remove').click();
+    const empty = plain.element.querySelector('.bfui-empty');
+    assert.equal(empty.hidden, false); assert.equal(empty.getAttribute('tabindex'), '-1');
+    assert.ok(r.document.activeElement === empty, 'no add control: the empty line takes focus, not the body');
+});
+
+// A script element client.js appended to <head> for one of its assets (the fake DOM never loads it: the test answers onload/onerror).
+function assetScripts(r, name) { return r.document.head.querySelectorAll('script').filter(s => String(s.src).includes('/Babelfin/assets/' + name)); }
+function avatarMenu(r) {
+    const menu = node(r, 'div', { id: 'app-user-menu' });
+    node(r, 'a', { href: '#/mypreferencesmenu', role: 'menuitem' }, menu);
+    return menu;
+}
+function runFrames(r, rounds = 5) { for (let i = 0; i < rounds; i++) r.frames.splice(0).forEach(fn => fn()); }
+
+test('a failed ui.js load is not kept: the next item menu asks for it again', async () => {
+    // Deleted inside the context: ui.js defined it there, and a delete on the sandbox object alone leaves the context's copy in place.
+    const r = client(', startUi: startUi'); vm.runInContext('delete window.BabelfinUI', r.context);
+    const first = r.api.startUi(); assert.equal(assetScripts(r, 'ui.js').length, 1);
+    assert.equal(r.api.startUi(), first, 'one request while it is loading');
+    assetScripts(r, 'ui.js')[0].onerror(); assert.equal(await first, null);
+    assert.equal(assetScripts(r, 'ui.js').length, 0, 'the failed script element is removed');
+    const second = r.api.startUi(); assert.notEqual(second, first);
+    assert.equal(assetScripts(r, 'ui.js').length, 1, 'the next attempt asks the server again');
+    const ui = { tableChoice() {} }; r.window.BabelfinUI = ui;
+    assetScripts(r, 'ui.js')[0].onload(); assert.equal(await second, ui);
+    assert.equal(r.api.startUi(), second, 'a loaded ui.js is kept');
+    assert.equal(assetScripts(r, 'ui.js').length, 1);
+});
+
+test('a failed i18n.js load adds the avatar entry from the defaults without a frame loop, and a later load relabels it', async () => {
+    const r = client(); const user = 'a'.repeat(32);
+    r.window.ApiClient = { getUrl: p => p, getCurrentUserId: () => user };
+    delete r.window.BabelfinI18n; r.api.state.t = null;
+    const menu = avatarMenu(r);
+    r.api.applyUserMenu();
+    assert.equal(menu.querySelector('.bfMenuItem'), null, 'the entry waits for the translations');
+    assert.equal(assetScripts(r, 'i18n.js').length, 1);
+    assetScripts(r, 'i18n.js')[0].onerror(); await rig.settle(); runFrames(r);
+    const item = menu.querySelector('.bfMenuItem');
+    assert.ok(item, 'a failed load does not hold the entry back'); assert.equal(item.textContent, 'Babelfin Settings');
+    assert.equal(assetScripts(r, 'i18n.js').length, 0, 'the failed script element is removed');
+    runFrames(r); assert.equal(r.frames.length, 0, 'no pass is queued frame after frame');
+    assert.equal(assetScripts(r, 'i18n.js').length, 0, 'no new request without a trigger');
+    // The next navigation tries again; a successful load relabels the entry that is already there.
+    r.window.listeners.hashchange.forEach(fn => fn());
+    assert.equal(assetScripts(r, 'i18n.js').length, 1, 'a navigation asks for the translations again');
+    r.window.BabelfinI18n = { detectLanguage: () => 'de', load: async () => rig.translator({ 'client.languages': 'Babelfin-Einstellungen' }) };
+    assetScripts(r, 'i18n.js')[0].onload(); await rig.settle(); runFrames(r);
+    assert.ok(menu.querySelector('.bfMenuItem') === item); assert.equal(item.textContent, 'Babelfin-Einstellungen');
+    r.window.listeners.hashchange.forEach(fn => fn()); runFrames(r);
+    assert.equal(assetScripts(r, 'i18n.js').length, 1, 'a working load is not asked for again');
+    assert.equal(r.frames.length, 0);
+});
+
+test('another person signing in without a reload relabels the avatar entry in their language', async () => {
+    const r = client(); const anna = 'a'.repeat(32), ben = 'b'.repeat(32); let user = anna;
+    assert.equal('userId' in r.window.Babelfin, false); assert.equal('hasToken' in r.window.Babelfin, false);
+    r.window.ApiClient = { getUrl: p => p, getCurrentUserId: () => user };
+    const tables = { de: { 'client.languages': 'Babelfin-Einstellungen' }, fr: { 'client.languages': 'Paramètres Babelfin' } };
+    const asked = [];
+    r.window.BabelfinI18n = { detectLanguage: id => { asked.push(id); return id === anna ? 'de' : 'fr'; }, load: async (base, lang) => rig.translator(tables[lang]) };
+    r.api.state.t = null;
+    const menu = avatarMenu(r);
+    r.api.applyUserMenu(); await rig.settle(); runFrames(r);
+    const item = menu.querySelector('.bfMenuItem'); assert.equal(item.textContent, 'Babelfin-Einstellungen');
+    user = ben; runFrames(r); r.api.applyUserMenu(); await rig.settle(); runFrames(r);
+    assert.ok(menu.querySelector('.bfMenuItem') === item, 'the kept-mounted entry is relabelled, not rebuilt');
+    assert.equal(item.textContent, 'Paramètres Babelfin');
+    assert.ok(asked.includes(ben), 'the language is detected for the person signed in now');
+    const lookups = asked.length; runFrames(r); r.api.applyUserMenu(); runFrames(r);
+    assert.equal(asked.length, lookups, 'the same person does not re-detect on every pass'); assert.equal(r.frames.length, 0);
 });

@@ -52,6 +52,13 @@ public sealed class ImportAdminPreview
 
     /// <summary>Gets or sets the top-level sections that differ ("everyday", "smartRules"…).</summary>
     public List<string> ChangedSections { get; set; } = new();
+
+    /// <summary>Gets or sets why an applied import could not save the admin configuration (also listed in the warnings), or null.</summary>
+    public string? Reason { get; set; }
+
+    /// <summary>Gets or sets the stable code for <see cref="Reason"/>: "settings-changed" when the server settings changed during the import,
+    /// "storage-unavailable" when they could not be written; null otherwise.</summary>
+    public string? Code { get; set; }
 }
 
 /// <summary>What an import would do for one person in the file.</summary>
@@ -239,7 +246,11 @@ public static class ImportPlanner
             }
             catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
             {
-                plan.Preview.Warnings.Add("The admin settings could not be saved. Check storage availability and permissions, then retry.");
+                // A conflict is reported as it is (people are still imported, as for a storage failure); only a real storage failure gets the storage advice.
+                var conflict = ex as PersonStorageConflictException;
+                plan.Preview.Admin.Reason = conflict?.Message ?? "The admin settings could not be saved. Check storage availability and permissions, then retry.";
+                plan.Preview.Admin.Code = conflict?.Code ?? "storage-unavailable";
+                plan.Preview.Warnings.Add(plan.Preview.Admin.Reason);
             }
         }
 
@@ -250,7 +261,8 @@ public static class ImportPlanner
             PersonSettings? imported = null;
             try
             {
-                PersonStorageAccess.Require(store, person.UserId, writing: true);
+                // A complete imported document is the repair of damaged settings that were set aside; every other conflict still refuses it.
+                PersonStorageAccess.Require(store, person.UserId, writing: true, repairing: true);
                 // A backup replaces the chosen document fields, but another server's Jellyfin undo record must never travel.
                 if (!PersonStorageAccess.Update(store, person.UserId, currentPerson =>
                 {
@@ -259,7 +271,7 @@ public static class ImportPlanner
                     imported = person.Clone();
                     imported.JellyfinChanges = currentPerson?.JellyfinChanges?.Clone();
                     return imported;
-                }))
+                }, repairing: true))
                 {
                     throw new System.IO.IOException("The store did not save the imported settings.");
                 }
@@ -438,14 +450,22 @@ public static class ImportPlanner
                 continue;
             }
 
-            if (store is IPersonStoreSafety safety && safety.Conflict(target.Id, writing: true) is { } conflict)
+            if (store is IPersonStoreSafety safety && safety.DescribeConflict(target.Id, writing: true) is { } conflict)
             {
-                preview.StorageBlocked = true;
-                preview.Warnings.Add($"{row.UserName}: {conflict}");
-                row.Action = ImportUserPreview.Skip;
-                row.Reason = conflict;
-                preview.Users.Add(row);
-                continue;
+                if (conflict.RepairableByImport)
+                {
+                    // Damaged settings that were set aside: this complete document repairs the account and the recovery archive is kept.
+                    preview.Warnings.Add($"{row.UserName}: the stored settings were damaged; importing replaces them with this file's settings and keeps the recovery archive.");
+                }
+                else
+                {
+                    preview.StorageBlocked = true;
+                    preview.Warnings.Add($"{row.UserName}: {conflict.Message}");
+                    row.Action = ImportUserPreview.Skip;
+                    row.Reason = conflict.Message;
+                    preview.Users.Add(row);
+                    continue;
+                }
             }
             var existing = store.TryGet(target.Id);
             doc.StorageEpoch = existing?.StorageEpoch ?? Guid.Empty;

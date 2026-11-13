@@ -189,9 +189,9 @@ public sealed class PlaybackMonitor : IHostedService
                     r.AudioCommandSentAt = now;
                 }
 
-                if (firstSubtitle && r.ExpectedSubtitle.HasValue && Sub(subtitle) != Sub(r.ExpectedSubtitle) && CanSend(GeneralCommandType.SetSubtitleStreamIndex))
+                if (firstSubtitle && r.ExpectedSubtitle.HasValue && TrackIndices.Sub(subtitle) != TrackIndices.Sub(r.ExpectedSubtitle) && CanSend(GeneralCommandType.SetSubtitleStreamIndex))
                 {
-                    sendSubtitle = Sub(r.ExpectedSubtitle);
+                    sendSubtitle = TrackIndices.Sub(r.ExpectedSubtitle);
                     r.CommandedSubtitle = sendSubtitle;
                     r.SubtitleCommandSentAt = now;
                 }
@@ -218,15 +218,24 @@ public sealed class PlaybackMonitor : IHostedService
             // a manual change than acknowledgement of a correction command. Elapsed time cannot tell
             // us who selected those tracks. Expected indices advance with real changes, so returning
             // to an earlier choice after such a change is still remembered.
-            var audioChanged = !sendAudio.HasValue && r.ChoiceAudio.HasValue && audio.HasValue && (previousAudio.HasValue || (firstAudio && !withinStartup)) && audio != previousAudio
-                && (audio != r.ExpectedAudio || r.ExpectedAudioAcknowledged)
-                && (r.ManualAudioChanged || audio != r.ChoiceAudio || r.ChoiceAudioAcknowledged)
-                && !r.IsAudioCommandEcho(audio, now);
-            var subtitleChanged = !sendSubtitle.HasValue && r.ChoiceSubtitle.HasValue && subtitle.HasValue && (previousSubtitle.HasValue || (firstSubtitle && !withinStartup)) && Sub(subtitle) != Sub(previousSubtitle)
-                && !(r.ExpectedSubtitle.HasValue && Sub(subtitle) == Sub(r.ExpectedSubtitle) && !r.ExpectedSubtitleAcknowledged)
-                && (r.ManualSubtitleChanged || !(r.ChoiceSubtitle.HasValue && Sub(subtitle) == Sub(r.ChoiceSubtitle) && !r.ChoiceSubtitleAcknowledged))
-                && !r.IsSubtitleCommandEcho(subtitle, now)
-                && !r.IsSubtitleReset(subtitle, now);
+            // Audio changed by hand: no command sent now, a Babelfin-chosen track, a reported change from the baseline, not a first
+            // application of the expected track or of the choice, and not a command's echo.
+            bool AudioChangedByHand()
+                => !sendAudio.HasValue && r.ChoiceAudio.HasValue && audio.HasValue && (previousAudio.HasValue || (firstAudio && !withinStartup)) && audio != previousAudio
+                    && (audio != r.ExpectedAudio || r.ExpectedAudioAcknowledged)
+                    && (r.ManualAudioChanged || audio != r.ChoiceAudio || r.ChoiceAudioAcknowledged)
+                    && !r.IsAudioCommandEcho(audio, now);
+
+            // Subtitles changed by hand: as for audio (every negative index is "off"), and also not a reset that follows an audio change.
+            bool SubtitleChangedByHand()
+                => !sendSubtitle.HasValue && r.ChoiceSubtitle.HasValue && subtitle.HasValue && (previousSubtitle.HasValue || (firstSubtitle && !withinStartup)) && TrackIndices.Sub(subtitle) != TrackIndices.Sub(previousSubtitle)
+                    && !(r.ExpectedSubtitle.HasValue && TrackIndices.Sub(subtitle) == TrackIndices.Sub(r.ExpectedSubtitle) && !r.ExpectedSubtitleAcknowledged)
+                    && (r.ManualSubtitleChanged || !(r.ChoiceSubtitle.HasValue && TrackIndices.Sub(subtitle) == TrackIndices.Sub(r.ChoiceSubtitle) && !r.ChoiceSubtitleAcknowledged))
+                    && !r.IsSubtitleCommandEcho(subtitle, now)
+                    && !r.IsSubtitleReset(subtitle, now);
+
+            var audioChanged = AudioChangedByHand();
+            var subtitleChanged = SubtitleChangedByHand();
             if (audioChanged || subtitleChanged)
             {
                 manual = true;
@@ -269,7 +278,7 @@ public sealed class PlaybackMonitor : IHostedService
         // evidence of a manual choice. Advance it when Babelfin's deferred choice arrives.
         if (audio.HasValue && audio == r.ChoiceAudio && !r.ChoiceAudioAcknowledged && sendAudio is null)
             r.ExpectedAudio = audio;
-        if (subtitle.HasValue && r.ChoiceSubtitle.HasValue && Sub(subtitle) == Sub(r.ChoiceSubtitle)
+        if (subtitle.HasValue && r.ChoiceSubtitle.HasValue && TrackIndices.Sub(subtitle) == TrackIndices.Sub(r.ChoiceSubtitle)
             && !r.ChoiceSubtitleAcknowledged && sendSubtitle is null)
             r.ExpectedSubtitle = subtitle;
 
@@ -279,16 +288,16 @@ public sealed class PlaybackMonitor : IHostedService
             r.ClearAudioCommand();
         }
 
-        if (subtitle.HasValue && sendSubtitle is null && r.CommandedSubtitle.HasValue && Sub(subtitle) == Sub(r.CommandedSubtitle))
+        if (subtitle.HasValue && sendSubtitle is null && r.CommandedSubtitle.HasValue && TrackIndices.Sub(subtitle) == TrackIndices.Sub(r.CommandedSubtitle))
         {
             r.ClearSubtitleCommand();
         }
 
         SyncExpectedTargets(r);
         r.ExpectedAudioAcknowledged |= audio.HasValue && audio == r.ExpectedAudio;
-        r.ExpectedSubtitleAcknowledged |= subtitle.HasValue && r.ExpectedSubtitle.HasValue && Sub(subtitle) == Sub(r.ExpectedSubtitle);
+        r.ExpectedSubtitleAcknowledged |= subtitle.HasValue && r.ExpectedSubtitle.HasValue && TrackIndices.Sub(subtitle) == TrackIndices.Sub(r.ExpectedSubtitle);
         r.ChoiceAudioAcknowledged |= audio.HasValue && audio == r.ChoiceAudio;
-        r.ChoiceSubtitleAcknowledged |= subtitle.HasValue && r.ChoiceSubtitle.HasValue && Sub(subtitle) == Sub(r.ChoiceSubtitle);
+        r.ChoiceSubtitleAcknowledged |= subtitle.HasValue && r.ChoiceSubtitle.HasValue && TrackIndices.Sub(subtitle) == TrackIndices.Sub(r.ChoiceSubtitle);
         r.LastReportedAudio = audio ?? r.LastReportedAudio;
         r.LastReportedSubtitle = subtitle ?? r.LastReportedSubtitle;
         r.HasReport = true;
@@ -347,7 +356,7 @@ public sealed class PlaybackMonitor : IHostedService
             r.ExpectedAudioAcknowledged = false;
         }
 
-        var subtitle = r.ExpectedSubtitle.HasValue ? (int?)Sub(r.ExpectedSubtitle) : null;
+        var subtitle = TrackIndices.SubOrNull(r.ExpectedSubtitle);
         if (r.ReportExpectedSubtitle != subtitle)
         {
             r.ReportExpectedSubtitle = subtitle;
@@ -360,7 +369,7 @@ public sealed class PlaybackMonitor : IHostedService
             r.ChoiceAudioAcknowledged = false;
         }
 
-        var choiceSubtitle = r.ChoiceSubtitle.HasValue ? (int?)Sub(r.ChoiceSubtitle) : null;
+        var choiceSubtitle = TrackIndices.SubOrNull(r.ChoiceSubtitle);
         if (r.ReportChoiceSubtitle != choiceSubtitle)
         {
             r.ReportChoiceSubtitle = choiceSubtitle;
@@ -368,11 +377,6 @@ public sealed class PlaybackMonitor : IHostedService
             r.ChoiceSubtitleAcknowledged = false;
         }
     }
-
-    private static int Sub(int? subtitle) => subtitle is { } s && s >= 0 ? s : -1;
-
-    private static bool Differs(int? audio, int? subtitle, int? refAudio, int? refSubtitle)
-        => (audio.HasValue && audio != refAudio) || (subtitle.HasValue && Sub(subtitle) != Sub(refSubtitle));
 
     private static PluginConfiguration Config() => Plugin.Instance?.Configuration ?? DefaultConfiguration;
 
@@ -559,7 +563,7 @@ public sealed class PlaybackMonitor : IHostedService
             if (choice.Found)
             {
                 var reported = audio.HasValue || subtitle.HasValue;
-                var own = reported && Differs(audio, subtitle, choice.Audio, choice.Subtitle);
+                var own = reported && TrackIndices.Differs(audio, subtitle, choice.Audio, choice.Subtitle);
                 _registry.UpdateExisting(session.Id, r =>
                 {
                     if (r.PlayId == entry.PlayId && !r.HasExpected)

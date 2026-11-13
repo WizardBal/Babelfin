@@ -71,6 +71,9 @@ public static class TraceCodes
     /// <summary>A subtitle track with no language was ignored.</summary>
     public const string SubsUnlabelledIgnored = "subs.unlabelled.ignored";
 
+    /// <summary>Full subtitles were wanted, no labelled track matched and some subtitle tracks have no language, so the subtitles are left to Jellyfin.</summary>
+    public const string SubsUnlabelledLeftToVideo = "subs.unlabelled.videodefault";
+
     /// <summary>A subtitle track matched.</summary>
     public const string SubsMatched = "subs.matched";
 
@@ -100,7 +103,7 @@ public static class TraceCodes
     {
         ProfileLanguageUnknown, OriginalKnown, AudioNone, AudioUnlabelledAssumed, AudioUnlabelledUnknown, AudioManual, AudioManualNoMatch,
         AudioStepMatched, AudioStepSkipped, AudioFallback, AudioVideoDefault, AudioUnderstood, AudioNotUnderstood, AudioUnknown,
-        SubsWant, SubsOff, SubsVideoDefault, SubsBurnedIn, SubsManual, SubsManualOff, SubsManualNoMatch, SubsUnlabelledIgnored, SubsMatched,
+        SubsWant, SubsOff, SubsVideoDefault, SubsBurnedIn, SubsManual, SubsManualOff, SubsManualNoMatch, SubsUnlabelledIgnored, SubsUnlabelledLeftToVideo, SubsMatched,
         SubsSkippedPartial, SubsSkippedFull, SubsSkippedSdh, SubsSkippedImage, SubsSkippedLanguage, SubsNothing, SubsFallback,
     };
 }

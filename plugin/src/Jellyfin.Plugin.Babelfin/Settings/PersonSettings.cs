@@ -24,9 +24,45 @@ public enum OverrideScope
     Library,
 }
 
+/// <summary>
+/// The GUID a stored id string names, parsed once per string. A cache is tied to the exact string instance it was parsed from, so an id that is
+/// reassigned is parsed again on its next comparison; the cache is immutable and replaced as a whole, so readers on other threads never see a torn value.
+/// </summary>
+internal sealed class StoredIdCache
+{
+    private readonly string? _source;
+    private readonly Guid _value;
+    private readonly bool _valid;
+
+    private StoredIdCache(string? source)
+    {
+        _source = source;
+        _valid = Guid.TryParse(source, out _value);
+    }
+
+    /// <summary>Whether <paramref name="stored"/> names <paramref name="id"/>, refreshing <paramref name="cache"/> when it was parsed from another string.</summary>
+    /// <param name="cache">The entry's cache (replaced when stale).</param>
+    /// <param name="stored">The entry's current id string.</param>
+    /// <param name="id">The GUID.</param>
+    /// <returns>True when equal.</returns>
+    internal static bool Matches(ref StoredIdCache? cache, string? stored, Guid id)
+    {
+        var current = cache;
+        if (current is null || !ReferenceEquals(current._source, stored))
+        {
+            current = new StoredIdCache(stored);
+            cache = current;
+        }
+
+        return current._valid && current._value == id;
+    }
+}
+
 /// <summary>A person's settings for one library.</summary>
 public class LibraryLayer
 {
+    private StoredIdCache? _parsedId;
+
     /// <summary>Gets or sets the library id ("N" format GUID).</summary>
     public string LibraryId { get; set; } = string.Empty;
 
@@ -38,7 +74,12 @@ public class LibraryLayer
 
     /// <summary>A deep copy.</summary>
     /// <returns>The copy.</returns>
-    public LibraryLayer Clone() => new() { LibraryId = LibraryId, Name = Name, Settings = Settings.Clone() };
+    public LibraryLayer Clone() => new() { LibraryId = LibraryId, Name = Name, Settings = Settings.Clone(), _parsedId = _parsedId };
+
+    /// <summary>Whether <see cref="LibraryId"/> names the GUID (either GUID format, any case), parsing the stored string once.</summary>
+    /// <param name="id">The GUID.</param>
+    /// <returns>True when equal.</returns>
+    internal bool HasId(Guid id) => StoredIdCache.Matches(ref _parsedId, LibraryId, id);
 }
 
 /// <summary>A remembered track (mutable twin of <see cref="TrackDescriptor"/> for storage).</summary>
@@ -130,6 +171,8 @@ public class ManualMemory
 /// <summary>A person's override for a title, season, series or collection (an explicit one, a remembered track change, or both).</summary>
 public class ItemOverride
 {
+    private StoredIdCache? _parsedId;
+
     /// <summary>Gets or sets the id of the item the override is stored under (the episode, season, series or collection; "N" format GUID).</summary>
     public string ItemId { get; set; } = string.Empty;
 
@@ -150,7 +193,15 @@ public class ItemOverride
 
     /// <summary>A deep copy.</summary>
     /// <returns>The copy.</returns>
-    public ItemOverride Clone() => new() { ItemId = ItemId, Scope = Scope, Name = Name, Settings = Settings.Clone(), Manual = Manual?.Clone(), UpdatedAt = UpdatedAt };
+    public ItemOverride Clone() => new() { ItemId = ItemId, Scope = Scope, Name = Name, Settings = Settings.Clone(), Manual = Manual?.Clone(), UpdatedAt = UpdatedAt, _parsedId = _parsedId };
+
+    /// <summary>Whether <see cref="ItemId"/> names the GUID (either GUID format, any case), parsing the stored string once.</summary>
+    /// <param name="id">The GUID.</param>
+    /// <returns>True when equal.</returns>
+    internal bool HasId(Guid id) => StoredIdCache.Matches(ref _parsedId, ItemId, id);
+
+    /// <summary>Whether the entry has any effect: explicit settings or a remembered track change. An entry with neither is never stored.</summary>
+    internal bool HasEffect => Settings is { IsEmpty: false } || Manual is not null;
 }
 
 /// <summary>A "burned-in subtitles in &lt;language&gt;" flag.</summary>
@@ -330,12 +381,34 @@ public class PersonSettings
     /// <summary>Finds the person's layer for a library.</summary>
     /// <param name="libraryId">The library id.</param>
     /// <returns>The layer, or null.</returns>
-    public LibraryLayer? FindLibrary(Guid libraryId) => Libraries.FirstOrDefault(l => SameId(l.LibraryId, libraryId));
+    public LibraryLayer? FindLibrary(Guid libraryId)
+    {
+        foreach (var library in Libraries)
+        {
+            if (library.HasId(libraryId))
+            {
+                return library;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Finds the person's override for an item id.</summary>
     /// <param name="itemId">The episode, season, series or collection id.</param>
     /// <returns>The override, or null.</returns>
-    public ItemOverride? FindOverride(Guid itemId) => Overrides.FirstOrDefault(o => SameId(o.ItemId, itemId));
+    public ItemOverride? FindOverride(Guid itemId)
+    {
+        foreach (var o in Overrides)
+        {
+            if (o.HasId(itemId))
+            {
+                return o;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>Returns a deep copy.</summary>
     /// <returns>The copy.</returns>
@@ -420,5 +493,16 @@ public class PersonSettings
     /// <param name="stored">The stored id.</param>
     /// <param name="id">The GUID.</param>
     /// <returns>True when equal.</returns>
-    public static bool SameId(string? stored, Guid id) => Guid.TryParse(stored, out var parsed) && parsed == id;
+    public static bool SameId(string? stored, Guid id)
+    {
+        // 32 characters can only be the "N" format, which stored ids use: compare the text without parsing it.
+        if (stored is { Length: 32 })
+        {
+            Span<char> canonical = stackalloc char[32];
+            id.TryFormat(canonical, out _, "N");
+            return stored.AsSpan().Equals(canonical, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return Guid.TryParse(stored, out var parsed) && parsed == id;
+    }
 }

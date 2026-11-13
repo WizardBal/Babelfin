@@ -28,6 +28,10 @@ namespace Jellyfin.Plugin.Babelfin.Storage;
 /// <item>A file that exists but can't be read right now (locked, permissions), or a corrupt file that couldn't be renamed, is never
 /// overwritten by a seeded document: the seed is served from memory for one minute, then the file is tried again. An update
 /// over a corrupt file that still can't be renamed fails rather than destroy it.</item>
+/// <item>While damaged settings sit in an unacknowledged <c>.corrupt-*</c> archive and no readable file exists, <see cref="GetOrCreate"/> writes no seed
+/// and raises no <see cref="Changed"/>: the seed is served from memory (retried each minute) and one warning per person is logged, so
+/// <see cref="Conflict"/> keeps reporting the damage, also after a restart. A valid file restored at the path, or any successful write (an admin
+/// import), repairs the account: the archive is kept and acknowledged in <c>.quarantine-ack</c>.</item>
 /// <item>A readable document from a newer Babelfin is backed up before an explicit save. If its values cannot be decoded,
 /// it is left at its original path: seeding, reset and all writes are refused until a compatible version can read it.</item>
 /// <item>The document's <see cref="PersonSettings.UserId"/> always matches its file name; <see cref="Migrate"/> also repairs null
@@ -40,6 +44,8 @@ namespace Jellyfin.Plugin.Babelfin.Storage;
 /// </remarks>
 public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonStoreSafety, IPersonStoreInventory
 {
+    private const string DamagedMessage = "These settings were damaged. The original file or a recovery archive was retained. Restore a valid settings file for this account before exporting or resetting it; the original bytes were not overwritten.";
+
     private static readonly long RetryAfterMs = (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
 
     private readonly ILogger<PersonStore> _logger;
@@ -50,6 +56,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
     private readonly ConcurrentDictionary<Guid, int> _newerSchema = new();
     private readonly ConcurrentDictionary<Guid, CorruptRead> _corruptInPlace = new();
     private readonly ConcurrentDictionary<Guid, bool> _deletedUsers = new();
+    private readonly ConcurrentDictionary<Guid, bool> _quarantineWarned = new();
     private readonly Dictionary<Guid, FileStamp> _unsupported = new();
     private readonly Dictionary<Guid, int> _pendingMigrations = new();
     private readonly Dictionary<Guid, FileStamp> _migrationBackups = new();
@@ -93,26 +100,35 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                 File.Delete(FilePath(userId) + ".deleted");
                 _epochs.Remove(userId);
                 _deletedUsers.TryRemove(userId, out _);
+                // The recreated account starts fresh: damage archived from the deleted account must not hold it on temporary defaults.
+                AcknowledgeQuarantine(userId);
             }
         }
         RaiseChanged(userId);
     }
 
     /// <inheritdoc />
-    public string? Conflict(Guid userId, bool writing)
+    public string? Conflict(Guid userId, bool writing) => DescribeConflict(userId, writing)?.Message;
+
+    /// <inheritdoc />
+    public PersonStoreConflict? DescribeConflict(Guid userId, bool writing)
     {
         lock (_gate)
         {
-            if (IsDeleted(userId)) return "This account's settings are archived. Recreate the Jellyfin account or restart Jellyfin after restoring the account; stale writes remain blocked.";
+            if (IsDeleted(userId))
+                return new PersonStoreConflict(PersonStoreConflict.AccountArchived, "This account's settings are archived. Recreate the Jellyfin account or restart Jellyfin after restoring the account; stale writes remain blocked.");
             RefreshCache(userId);
             var outcome = JsonReadOutcome.Loaded;
             var settings = _cache.TryGetValue(userId, out var cached) ? cached : Load(userId, out outcome);
             if (outcome == JsonReadOutcome.Unreadable)
-                return "The existing settings are temporarily unavailable and were not replaced. Check server storage locks and permissions, then retry.";
+                return new PersonStoreConflict(PersonStoreConflict.StorageUnavailable, "The existing settings are temporarily unavailable and were not replaced. Check server storage locks and permissions, then retry.");
             if (_unsupported.ContainsKey(userId) || (writing && settings is { SchemaVersion: > PersonSettings.CurrentSchemaVersion }))
-                return "These settings use a newer format. Upgrade Babelfin to read or change them. The original file was left untouched.";
+                return new PersonStoreConflict(PersonStoreConflict.NewerFormat, "These settings use a newer format. Upgrade Babelfin to read or change them. The original file was left untouched.");
             if (settings is null && (outcome == JsonReadOutcome.Corrupt || HasQuarantine(userId)))
-                return "These settings were damaged. The original file or a recovery archive was retained. Restore a valid settings file for this account before exporting or resetting it; the original bytes were not overwritten.";
+            {
+                // Only a damaged file that was set aside can be replaced by an import; one still at its path (rename blocked) stays untouched.
+                return new PersonStoreConflict(PersonStoreConflict.DamagedSettings, DamagedMessage) { RepairableByImport = !File.Exists(FilePath(userId)) };
+            }
             return null;
         }
     }
@@ -197,6 +213,16 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                 return created;
             }
 
+            if (outcome == JsonReadOutcome.Corrupt || HasQuarantine(userId))
+            {
+                // Damaged settings were set aside and not yet repaired: a seed would end the damage report with no notice, so serve
+                // temporary defaults from memory and keep reporting until a valid document is restored or imported.
+                _fallback[userId] = new Fallback(created, Environment.TickCount64 + RetryAfterMs);
+                if (_quarantineWarned.TryAdd(userId, true))
+                    _logger.LogWarning("[Babelfin] The settings of person {UserId} were damaged and set aside; the account runs on temporary defaults until its damaged settings are repaired by restoring a valid settings file or importing a backup", userId);
+                return created;
+            }
+
             try
             {
                 var pending = created.Clone();
@@ -277,6 +303,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                 _fallback.TryRemove(userId, out _);
                 _newerSchema.TryRemove(userId, out _);
                 _corruptInPlace.TryRemove(userId, out _);
+                _quarantineWarned.TryRemove(userId, out _);
                 _unsupported.Remove(userId);
                 _pendingMigrations.Remove(userId);
                 _migrationBackups.Remove(userId);
@@ -372,14 +399,15 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
 
     private bool HasQuarantine(Guid id) => QuarantineFingerprint(id) is { } latest && latest != QuarantineAcknowledgement(id);
 
-    private void AcknowledgeRepairedQuarantine(Guid id)
+    /// <summary>Records that the current recovery archives were dealt with (valid settings exist, or the account was recreated). Archives are kept.</summary>
+    private void AcknowledgeQuarantine(Guid id)
     {
         var latest = QuarantineFingerprint(id);
         if (latest is null || latest == QuarantineAcknowledgement(id)) return;
         try { AtomicJsonFile.Write(FilePath(id) + ".quarantine-ack", latest, BabelfinJson.Options); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "[Babelfin] The repaired settings of {UserId} are readable, but their quarantine acknowledgement could not be saved; recovery archives were retained", id);
+            _logger.LogWarning(ex, "[Babelfin] The settings of {UserId} are usable again, but their quarantine acknowledgement could not be saved; recovery archives were retained", id);
         }
     }
 
@@ -470,6 +498,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         LogDropped(userId, dropped);
 
         var path = FilePath(userId);
+        var hadDocument = _cache.ContainsKey(userId);
         if (_pendingMigrations.TryGetValue(userId, out var oldSchema)) PreserveMigration(userId, path, oldSchema);
         if (!_cache.ContainsKey(userId) && File.Exists(path))
         {
@@ -513,8 +542,11 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         _migrationBackups.Remove(userId);
         _corruptInPlace.TryRemove(userId, out _);
         _fallback.TryRemove(userId, out _);
+        _quarantineWarned.TryRemove(userId, out _);
         _cache[userId] = copy;
         _cachedStamps[userId] = Stamp(path);
+        // Valid settings now exist where none could be read (an import over a quarantined account): the damage report ends. Archives are kept.
+        if (!hadDocument) AcknowledgeQuarantine(userId);
     }
 
     /// <summary>Says once, for one document, that overrides with no usable item id were dropped.</summary>
@@ -611,9 +643,10 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         }
         LogDropped(userId, dropped);
         _fallback.TryRemove(userId, out _);
+        _quarantineWarned.TryRemove(userId, out _);
         _cache[userId] = settings;
         _cachedStamps[userId] = Stamp(path);
-        if (settings.SchemaVersion <= PersonSettings.CurrentSchemaVersion) AcknowledgeRepairedQuarantine(userId);
+        if (settings.SchemaVersion <= PersonSettings.CurrentSchemaVersion) AcknowledgeQuarantine(userId);
         return settings;
     }
 

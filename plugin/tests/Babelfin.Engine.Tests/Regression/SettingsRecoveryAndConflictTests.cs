@@ -508,15 +508,50 @@ public sealed class SettingsRecoveryAndConflictTests
         Assert.Equal("Administrator", Property(store.TryGet(person.Id)!, "LastChangedByName"));
         Assert.True((DateTime)typeof(PersonSettings).GetProperty("LastChangedAt")!.GetValue(store.TryGet(person.Id))! < DateTime.UtcNow.AddMinutes(1));
     }
+    // Each endpoint sets its problem's code where it raises it; the codes clients translate stay what they were.
     [Theory]
-    [InlineData("That person can't see this item.", "item-unavailable")]
-    [InlineData("That person doesn't exist.", "person-unavailable")]
-    [InlineData("The file contains no importable settings.", "empty-import")]
-    [InlineData("The library is temporarily unavailable. Saved-choice status could not be checked; retry later.", "library-unavailable")]
-    [InlineData("A simulation is already running.", "simulation-busy")]
-    public void NonValidationProblemsHaveDistinctStableCodes(string message, string code)
+    [InlineData("target-required", "Choose a person and a library, series or title.", "simulation-target-required")]
+    [InlineData("person", "That person doesn't exist.", "person-unavailable")]
+    [InlineData("item", "That person can't see this item.", "item-unavailable")]
+    public void NonValidationProblemsHaveDistinctStableCodes(string failure, string message, string code)
     {
-        Assert.Equal(code, Property(new ApiProblem(message, Array.Empty<ValidationError>()), "Code"));
+        var person = ApiSafetyHost.Person(); var itemId = Guid.NewGuid();
+        var library = CallProxy.Create<ILibraryManager>().Proxy;
+        var sources = CallProxy.Create<IMediaSourceManager>().Proxy;
+        var users = ApiSafetyHost.Users(person);
+        using var simulator = new Jellyfin.Plugin.Babelfin.Admin.Simulator(library, users, sources, new DecoratorStats(), NullLogger<Jellyfin.Plugin.Babelfin.Admin.Simulator>.Instance);
+        var controller = new SimulateController(simulator, users, library, new FakeLibraryFacts());
+        var request = failure switch
+        {
+            "target-required" => new SimulateRequest { UserId = person.Id },
+            "person" => new SimulateRequest { UserId = Guid.NewGuid(), ItemId = itemId },
+            _ => new SimulateRequest { UserId = person.Id, ItemId = itemId },
+        };
+
+        var result = Assert.IsAssignableFrom<ObjectResult>(controller.Start(request).Result);
+
+        var problem = Assert.IsType<ApiProblem>(result.Value);
+        Assert.Equal(message, problem.Message);
+        Assert.Equal(code, Property(problem, "Code"));
+    }
+
+    [Fact]
+    public void ImportFileProblemsCarryTheirCodes()
+    {
+        Assert.False(ImportFileFormat.TryRead<ExportDocument>(JsonDocument.Parse("{\"unrelated\":true}").RootElement, personal: false, out _, out var empty));
+        Assert.Equal("The file contains no importable settings.", empty!.Message);
+        Assert.Equal("empty-import", Property(empty, "Code"));
+        Assert.Equal("empty-import", Property(empty with { Applied = false }, "Code"));
+
+        Assert.False(ImportFileFormat.TryRead<ExportDocument>(JsonDocument.Parse("{\"users\":\"not a list\"}").RootElement, personal: false, out _, out var invalid));
+        Assert.Equal("invalid-import", Property(invalid!, "Code"));
+    }
+
+    [Fact]
+    public void AKnownMessageAloneNoLongerDecidesTheCode()
+    {
+        Assert.Equal("request-failed", Property(new ApiProblem("That person can't see this item.", Array.Empty<ValidationError>()), "Code"));
+        Assert.Equal("item-unavailable", Property(new ApiProblem("Reworded guidance.", Array.Empty<ValidationError>()) { Code = "item-unavailable" }, "Code"));
     }
 
     [Fact]

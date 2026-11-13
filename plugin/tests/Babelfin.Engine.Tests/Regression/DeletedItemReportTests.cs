@@ -53,7 +53,7 @@ public sealed class DeletedItemReportTests
             Assert.Null(query.User);
             return new BaseItem[] { new Movie { Id = hidden } };
         });
-        var report = OverridePruner.Prune(store, library, user.Id, null);
+        var report = MissingItemReporter.Report(store, library, user.Id, null);
         Assert.Equal(original, File.ReadAllBytes(store.FilePath(user.Id)));
         Assert.Equal(0, changes);
         Assert.Equal(0, report.RemovedOverrides); Assert.Equal(0, report.RemovedBurnedIn); Assert.Null(report.BackupFile);

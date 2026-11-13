@@ -14,7 +14,7 @@ using MediaBrowser.Model.Tasks;
 namespace Jellyfin.Plugin.Babelfin.Storage;
 
 // The compatibility-named prune routes are report-only: temporary library disappearance must never erase personal settings.
-internal static class OverridePruner
+internal static class MissingItemReporter
 {
     internal const int BatchSize = 500;
 
@@ -44,7 +44,7 @@ internal static class OverridePruner
         => (services ?? Plugin.Services)?.GetService(typeof(ITaskManager)) is ITaskManager tasks
             && tasks.ScheduledTasks?.Any(task => task.ScheduledTask.Key == "RefreshLibrary" && task.State is TaskState.Running or TaskState.Cancelling) == true;
 
-    internal static PruneOverridesReport Prune(IPersonStore store, ILibraryManager library, Guid userId, Guid? after, CancellationToken cancellationToken = default, Func<bool>? canPrune = null, IServiceProvider? services = null)
+    internal static PruneOverridesReport Report(IPersonStore store, ILibraryManager library, Guid userId, Guid? after, CancellationToken cancellationToken = default, Func<bool>? canReport = null, IServiceProvider? services = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (Readiness(library, services) is { } reason) return Skipped(reason);
@@ -85,7 +85,7 @@ internal static class OverridePruner
             return Skipped("The library existence check failed. Retry later; no settings were changed.");
         }
         cancellationToken.ThrowIfCancellationRequested();
-        if (canPrune?.Invoke() == false) return Skipped("A library scan started. No settings were changed.");
+        if (canReport?.Invoke() == false) return Skipped("A library scan started. No settings were changed.");
         if (Readiness(library, services) is { } changed) return Skipped(changed);
         bool Missing(string value) => Guid.TryParse(value, out var id) && confirmed.Contains(id);
         return new PruneOverridesReport(0, 0, null, next)

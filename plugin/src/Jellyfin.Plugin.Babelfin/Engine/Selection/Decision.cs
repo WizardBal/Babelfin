@@ -27,7 +27,7 @@ public sealed record Decision(
     private static readonly string[] SubtitleDeciders =
     {
         TraceCodes.SubsManualOff, TraceCodes.SubsBurnedIn, TraceCodes.SubsManual, TraceCodes.SubsVideoDefault, TraceCodes.SubsOff,
-        TraceCodes.SubsMatched, TraceCodes.SubsFallback, TraceCodes.SubsNothing, // order = priority
+        TraceCodes.SubsMatched, TraceCodes.SubsFallback, TraceCodes.SubsUnlabelledLeftToVideo, TraceCodes.SubsNothing, // order = priority
     };
 
     /// <summary>
@@ -91,6 +91,12 @@ public sealed record Decision(
                 return understood == "true" && audio.Length > 0 ? $"Subtitles: off ({audio} is in My languages)." : "Subtitles: off (your settings).";
             case TraceCodes.SubsFallback:
                 return $"{head}: nothing in {Arg(line, "tried")}, so a fallback.";
+            case TraceCodes.SubsUnlabelledLeftToVideo:
+                var where = Arg(line, "tried");
+                var why = where.Length == 0 ? "no labelled track matched" : $"nothing labelled in {where}";
+                return line.TrackIndex is null
+                    ? $"Subtitles: the video's default ({why}; some tracks have no language)."
+                    : $"{head}: the video's default ({why}; some tracks have no language).";
             case TraceCodes.SubsNothing:
                 var tried = Arg(line, "tried");
                 var none = tried.Length == 0 ? "Subtitles: none (no subtitle languages set)" : $"Subtitles: none found in {tried}";

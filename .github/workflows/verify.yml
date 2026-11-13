@@ -1,7 +1,10 @@
 name: Build and test
 
 on:
+  # Pull-request branches build once, through pull_request.
   push:
+    branches: [main]
+    tags: ['v[0-9]*']
   pull_request:
   workflow_dispatch:
 
@@ -19,7 +22,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -39,6 +45,30 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
+
+      # The project file is the single source of the version; release-config.json names the tag.
+      - name: Read release version and tag
+        id: release
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+          from tools import package
+          version = package.read_version()
+          source_url = json.loads(Path('release-config.json').read_text(encoding='utf-8'))['source_url']
+          match = re.fullmatch(r'https://github\.com/[^/]+/[^/]+/releases/download/(v[^/]+)/Babelfin-([0-9.]+)\.zip', source_url)
+          short = version.rsplit('.', 1)[0]
+          if (not match or match[2] != version or not version.endswith('.0')
+                  or not re.fullmatch(re.escape('v' + short) + r'(?:-beta\.[1-9][0-9]*)?', match[1])):
+              raise SystemExit('release-config.json source_url must name the project version and its vX.Y.Z[-beta.N] tag')
+          with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as stream:
+              stream.write('version=' + version + '\ntag=' + match[1] + '\n')
+          print('Release ' + version + ', tag ' + match[1])
+          PY
 
       - name: Locate Chrome for layout checks
         shell: bash
@@ -83,13 +113,14 @@ jobs:
           done
       - name: Package and source tests
         timeout-minutes: 5
-        run: python -m unittest -v tools.tests.test_package tools.tests.test_source_archive tools.tests.test_source_identity tools.tests.test_catalog_package tools.tests.test_language_input tools.tests.test_source_encoding
+        run: python -m unittest -v tools.tests.test_package tools.tests.test_source_archive tools.tests.test_source_identity tools.tests.test_catalog_package tools.tests.test_language_input tools.tests.test_source_encoding tools.tests.test_bump_version
 
       - name: Repository ignore and tracked-file hygiene
         timeout-minutes: 5
         run: python -I tools/test_gitignore.py
 
       - name: Build the plugin
+        timeout-minutes: 10
         run: dotnet build plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj --configuration Release --warnaserror
       - name: Validate built DLL version and source identity
         shell: bash
@@ -110,21 +141,27 @@ jobs:
           if-no-files-found: error
           path: plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0/Jellyfin.Plugin.Babelfin.dll
       - name: Engine and native-policy unit tests
+        timeout-minutes: 15
         run: dotnet test plugin/tests/Babelfin.Engine.Tests/Babelfin.Engine.Tests.csproj --configuration Release --logger "console;verbosity=minimal"
       - name: Jellyfin 12.2 binding and JIT
         shell: bash
+        timeout-minutes: 10
         run: dotnet run --project plugin/bindtest/app/App.csproj --configuration Release -- "${{ github.workspace }}/plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0" --source-commit "$(git rev-parse HEAD)"
       - name: Loopback HTTP and companion middleware checks
         timeout-minutes: 10
         run: dotnet run --project plugin/harness/Harness.csproj --configuration Release -- "${{ runner.temp }}/babelfin-http-${{ github.run_id }}-${{ github.run_attempt }}"
       # Running Jellyfin's own policy for comparison needs its official 12.2 runtime folder; compilation does not.
       - name: Build native-policy checker
+        timeout-minutes: 10
         run: dotnet build tools/native-policy-check/NativePolicyCheck.csproj --configuration Release --warnaserror
 
       - name: Build the release package (Linux)
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 25
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           commit_time="$(git show -s --format=%cI HEAD)"
           python tools/package.py \
@@ -134,39 +171,43 @@ jobs:
             --output "$RUNNER_TEMP/babelfin-real-package"
           python tools/source_archive.py \
             --commit "$(git rev-parse HEAD)" \
-            --tag v0.20.0-beta.1 \
+            --tag "$RELEASE_TAG" \
             --output "$RUNNER_TEMP/babelfin-real-package"
           cp NOTICE "$RUNNER_TEMP/babelfin-real-package/NOTICE"
           (
             cd "$RUNNER_TEMP/babelfin-real-package"
-            sha256sum -c Babelfin-0.20.0.0.zip.sha256 Babelfin-0.20.0.0-source.zip.sha256
+            sha256sum -c "Babelfin-$RELEASE_VERSION.zip.sha256" "Babelfin-$RELEASE_VERSION-source.zip.sha256"
             sha256sum --binary \
-              Babelfin-0.20.0.0.zip \
-              Babelfin-0.20.0.0.zip.md5 \
-              Babelfin-0.20.0.0.zip.sha256 \
+              "Babelfin-$RELEASE_VERSION.zip" \
+              "Babelfin-$RELEASE_VERSION.zip.md5" \
+              "Babelfin-$RELEASE_VERSION.zip.sha256" \
               manifest.json \
-              Babelfin-0.20.0.0-source.zip \
-              Babelfin-0.20.0.0-source.zip.sha256 \
-              NOTICE > "$RUNNER_TEMP/babelfin-tested-release.sha256"
+              "Babelfin-$RELEASE_VERSION-source.zip" \
+              "Babelfin-$RELEASE_VERSION-source.zip.sha256" \
+              NOTICE > tested-release.sha256
           )
       - name: Verify release bytes
         id: verify_release_bytes
         if: runner.os == 'Linux'
         shell: bash
         timeout-minutes: 2
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           python - "$RUNNER_TEMP/babelfin-real-package" \
-            "$RUNNER_TEMP/babelfin-tested-release.sha256" <<'PY'
+            "$RUNNER_TEMP/babelfin-real-package/tested-release.sha256" <<'PY'
           import hashlib
           import json
+          import os
           import sys
           from pathlib import Path
 
           package, snapshot = map(Path, sys.argv[1:])
-          zip_name = "Babelfin-0.20.0.0.zip"
+          zip_name = "Babelfin-" + os.environ["RELEASE_VERSION"] + ".zip"
+          source_name = "Babelfin-" + os.environ["RELEASE_VERSION"] + "-source.zip"
           files = [zip_name, zip_name + ".md5", zip_name + ".sha256",
                    "manifest.json",
-                   "Babelfin-0.20.0.0-source.zip", "Babelfin-0.20.0.0-source.zip.sha256", "NOTICE"]
+                   source_name, source_name + ".sha256", "NOTICE"]
           rows = [line.split(" *", 1) for line in snapshot.read_text(encoding="ascii").splitlines()]
           recorded = {name: digest for digest, name in rows}
           if len(rows) != len(files) or set(recorded) != set(files):
@@ -186,13 +227,14 @@ jobs:
           if-no-files-found: error
           include-hidden-files: false
           path: |
-            ${{ runner.temp }}/babelfin-real-package/Babelfin-0.20.0.0.zip
-            ${{ runner.temp }}/babelfin-real-package/Babelfin-0.20.0.0.zip.md5
-            ${{ runner.temp }}/babelfin-real-package/Babelfin-0.20.0.0.zip.sha256
+            ${{ runner.temp }}/babelfin-real-package/Babelfin-${{ steps.release.outputs.version }}.zip
+            ${{ runner.temp }}/babelfin-real-package/Babelfin-${{ steps.release.outputs.version }}.zip.md5
+            ${{ runner.temp }}/babelfin-real-package/Babelfin-${{ steps.release.outputs.version }}.zip.sha256
             ${{ runner.temp }}/babelfin-real-package/manifest.json
-            ${{ runner.temp }}/babelfin-real-package/Babelfin-0.20.0.0-source.zip
-            ${{ runner.temp }}/babelfin-real-package/Babelfin-0.20.0.0-source.zip.sha256
+            ${{ runner.temp }}/babelfin-real-package/Babelfin-${{ steps.release.outputs.version }}-source.zip
+            ${{ runner.temp }}/babelfin-real-package/Babelfin-${{ steps.release.outputs.version }}-source.zip.sha256
             ${{ runner.temp }}/babelfin-real-package/NOTICE
+            ${{ runner.temp }}/babelfin-real-package/tested-release.sha256
 
   reproducibility:
     needs: verify
@@ -200,7 +242,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Download Windows and Linux DLLs
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: babelfin-dll-*
           path: dlls
@@ -217,3 +259,84 @@ jobs:
               raise SystemExit('Windows and Linux plugin DLLs differ: ' + ', '.join(hashes))
           print('Windows/Linux DLL SHA-256: ' + hashes[0])
           PY
+
+  # Attach the exact files CI built and tested to a draft release for the configured tag.
+  # A maintainer reviews and publishes the draft and updates the catalog release by hand.
+  release:
+    needs: [verify, reproducibility]
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name == needs.verify.outputs.tag }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+      RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+    steps:
+      - name: Download the tested Linux release package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: babelfin-linux-release-package-${{ github.run_id }}-${{ github.run_attempt }}
+          path: release
+      - name: Check the recorded release hashes again
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          python3 - release <<'PY'
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          folder = Path(sys.argv[1])
+          version = os.environ["RELEASE_VERSION"]
+          zip_name = "Babelfin-" + version + ".zip"
+          source_name = "Babelfin-" + version + "-source.zip"
+          files = [zip_name, zip_name + ".md5", zip_name + ".sha256",
+                   "manifest.json",
+                   source_name, source_name + ".sha256", "NOTICE"]
+          if sorted(path.name for path in folder.iterdir()) != sorted(files + ["tested-release.sha256"]):
+              raise SystemExit("The downloaded package has missing or unexpected files.")
+          rows = [line.split(" *", 1) for line in (folder / "tested-release.sha256").read_text(encoding="ascii").splitlines()]
+          recorded = {name: digest for digest, name in rows}
+          if len(rows) != len(files) or set(recorded) != set(files):
+              raise SystemExit("The release snapshot is incomplete or has unexpected files.")
+          data = {name: (folder / name).read_bytes() for name in files}
+          current = {name: hashlib.sha256(content).hexdigest() for name, content in data.items()}
+          if current != recorded:
+              raise SystemExit("Downloaded release bytes differ from the tested snapshot; refusing to create a release.")
+          md5 = hashlib.md5(data[zip_name], usedforsecurity=False).hexdigest()
+          sidecars = {zip_name + ".md5": (md5, zip_name), zip_name + ".sha256": (current[zip_name], zip_name),
+                      source_name + ".sha256": (current[source_name], source_name)}
+          for sidecar, expected in sidecars.items():
+              if tuple(data[sidecar].decode("ascii").split()) != expected:
+                  raise SystemExit(sidecar + " does not match the file it describes.")
+          release = json.loads(data["manifest.json"])[0]["versions"][0]
+          if release["version"] != version or release["checksum"] != md5:
+              raise SystemExit("manifest.json does not describe the tested plugin ZIP.")
+          print(json.dumps({"md5": md5, "files_sha256": current}, indent=2))
+          PY
+      - name: Create a draft release with the tested files
+        shell: bash
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release
+          python3 -c 'import json; print(json.load(open("manifest.json", encoding="utf-8"))[0]["versions"][0]["changelog"])' > "$RUNNER_TEMP/release-notes.md"
+          prerelease=()
+          case "$RELEASE_TAG" in
+            *-beta.*) prerelease=(--prerelease) ;;
+          esac
+          gh release create "$RELEASE_TAG" --draft --verify-tag "${prerelease[@]}" \
+            --title "Babelfin $RELEASE_VERSION" \
+            --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "Babelfin-$RELEASE_VERSION.zip" \
+            "Babelfin-$RELEASE_VERSION.zip.md5" \
+            "Babelfin-$RELEASE_VERSION.zip.sha256" \
+            manifest.json \
+            "Babelfin-$RELEASE_VERSION-source.zip" \
+            "Babelfin-$RELEASE_VERSION-source.zip.sha256" \
+            NOTICE

@@ -30,10 +30,11 @@ public sealed class LanguageTable
         },
         StringComparer.Ordinal);
 
-    private readonly FrozenDictionary<string, string> _aliases;
+    private readonly FrozenDictionary<string, AliasTarget> _aliases;
     private readonly FrozenDictionary<string, LanguageTag> _codeIndex;
     private readonly FrozenDictionary<string, LanguageEntry> _byCode;
     private readonly IReadOnlyList<PreparedVarietyKeyword> _keywords;
+    private readonly Func<string, LanguageTag?> _aliasOf;
 
     /// <summary>Initializes a new instance of the <see cref="LanguageTable"/> class.</summary>
     /// <param name="entries">The language rows. The first row claiming a code wins.</param>
@@ -57,72 +58,41 @@ public sealed class LanguageTable
             }
         }
 
+        // First without shadowing: alias targets are resolved against it to tell which two-letter codes an alias takes over.
+        var (_, openIndex) = BuildRows(list, new HashSet<string>(StringComparer.Ordinal));
+
+        // Names of this table's own rows (a custom table gets its names resolvable too); explicit aliases keep priority.
+        foreach (var pair in AliasTable.DeriveNames(list, Array.Empty<KeyValuePair<string, string>>(), openIndex.ContainsKey))
+        {
+            aliasMap.TryAdd(pair.Key, pair.Value);
+        }
+
         // A two-letter code an alias redirects to another language is "shadowed": that language is then known by its three-letter code.
+        // An alias to a form of the same language (zh → cmn, no → nob) shadows nothing.
         var shadowed = new HashSet<string>(StringComparer.Ordinal);
+        var openTargets = new AliasResolver(openIndex, aliasMap);
         foreach (var pair in aliasMap)
         {
-            if (pair.Key.Length == 2 && IsAsciiLetters(pair.Key))
+            if (pair.Key.Length == 2 && IsAsciiLetters(pair.Key) && openIndex.TryGetValue(pair.Key, out var own))
             {
-                var target = NormalizeKey(pair.Value);
-                var dash = target.IndexOf('-', StringComparison.Ordinal);
-                var first = dash < 0 ? target : target.Substring(0, dash);
-                if (!string.Equals(first, pair.Key, StringComparison.Ordinal))
+                var target = openTargets.Alias(pair.Key);
+                if (target is null || !string.Equals(target.Base, own.Base, StringComparison.Ordinal))
                 {
                     shadowed.Add(pair.Key);
                 }
             }
         }
 
-        var rows = new List<(LanguageEntry Entry, LanguageTag Tag)>(list.Count);
-        foreach (var e in list)
+        var (rows, codeIndex) = BuildRows(list, shadowed);
+
+        // Each alias target is resolved once, here, as Resolve reads it (another alias, a name, a tag); chains end at a cycle.
+        var targets = new AliasResolver(codeIndex, aliasMap);
+        var resolvedAliases = new Dictionary<string, AliasTarget>(aliasMap.Count, StringComparer.Ordinal);
+        foreach (var pair in aliasMap)
         {
-            if (e is null || string.IsNullOrWhiteSpace(e.ThreeLetterT))
-            {
-                continue;
-            }
-
-            var two = e.TwoLetter?.ToLowerInvariant();
-            string baseCode;
-            if (two is not null && (e.Variety is not null || !shadowed.Contains(two)))
-            {
-                baseCode = two;
-            }
-            else
-            {
-                baseCode = e.ThreeLetterT.ToLowerInvariant();
-            }
-
-            rows.Add((e, new LanguageTag(baseCode, e.Variety, e.Script, e.Region)));
-        }
-
-        var codeIndex = new Dictionary<string, LanguageTag>(StringComparer.Ordinal);
-        foreach (var (e, tag) in rows)
-        {
-            if (!e.IsGeneric)
-            {
-                continue;
-            }
-
-            var two = e.TwoLetter?.ToLowerInvariant();
-            if (two is not null && !shadowed.Contains(two))
-            {
-                codeIndex.TryAdd(two, tag);
-            }
-
-            codeIndex.TryAdd(e.ThreeLetterT.ToLowerInvariant(), tag);
-            if (e.ThreeLetterB is not null)
-            {
-                codeIndex.TryAdd(e.ThreeLetterB.ToLowerInvariant(), tag);
-            }
-        }
-
-        foreach (var (e, tag) in rows)
-        {
-            if (!e.IsGeneric)
-            {
-                // Varieties ("yue") and rows whose own code no plain row claims (Jellyfin's "frc" = fr-CA).
-                codeIndex.TryAdd(e.ThreeLetterT.ToLowerInvariant(), tag);
-            }
+            resolvedAliases[pair.Key] = pair.Value.Length == 0
+                ? new AliasTarget(true, null)
+                : new AliasTarget(false, targets.Alias(pair.Key));
         }
 
         var byCode = new Dictionary<string, LanguageEntry>(StringComparer.OrdinalIgnoreCase);
@@ -133,12 +103,6 @@ public sealed class LanguageTable
             {
                 codes.Add(tag.Code);
             }
-        }
-
-        // Names of this table's own rows (a custom table gets its names resolvable too); explicit aliases keep priority.
-        foreach (var pair in AliasTable.DeriveNames(list, Array.Empty<KeyValuePair<string, string>>(), codeIndex.ContainsKey))
-        {
-            aliasMap.TryAdd(pair.Key, pair.Value);
         }
 
         var prepared = new List<PreparedVarietyKeyword>();
@@ -156,10 +120,11 @@ public sealed class LanguageTable
             }
         }
 
-        _aliases = aliasMap.ToFrozenDictionary(StringComparer.Ordinal);
+        _aliases = resolvedAliases.ToFrozenDictionary(StringComparer.Ordinal);
         _codeIndex = codeIndex.ToFrozenDictionary(StringComparer.Ordinal);
         _byCode = byCode.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
         _keywords = prepared.AsReadOnly();
+        _aliasOf = key => _aliases.TryGetValue(key, out var target) ? target.Tag : null;
         Codes = new ReadOnlyCollection<string>(codes);
     }
 
@@ -172,7 +137,8 @@ public sealed class LanguageTable
     /// <summary>
     /// Resolves a raw language string. Accepted: ISO 639-1 ("ja"), 639-2/T and /B ("jpn", "chi", "zho"), 639-3 varieties ("cmn", "yue"),
     /// tags such as "xx-YY", "xx-Scrp", "xx-Scrp-YY", "xxx-YY" and "zh-yue" (any case, '_' read as '-'; unknown variant subtags are ignored),
-    /// aliases ("chs", "pob", "iw") and English names ("Japanese", "Spanish; Castilian").
+    /// aliases ("chs", "pob", "iw") and English names ("Japanese", "Spanish; Castilian"). A tag whose first subtag is not a code
+    /// but an alias keeps its other subtags ("nb-NO" → nob-NO, "iw-IL" → he-IL).
     /// "und", "mul", "zxx", "mis", "unknown", empty and white space resolve to <c>null</c>, as does anything unknown.
     /// File-name noise such as ".forced" is not stripped here; see <see cref="ResolveWithHints"/>.
     /// </summary>
@@ -188,17 +154,17 @@ public sealed class LanguageTable
 
         if (_aliases.TryGetValue(key, out var aliased))
         {
-            return aliased.Length == 0 ? null : Parse(NormalizeKey(aliased));
+            return aliased.Tag;
         }
 
-        var tag = Parse(key);
+        var tag = Parse(key, _codeIndex, _aliasOf);
         if (tag is not null)
         {
             // A second look with the canonical spelling: "zho-TW" → "zh-tw" → zh-Hant, "spa-MX" → "es-mx" → es-419.
             var canonical = tag.Code.ToLowerInvariant();
             if (!string.Equals(canonical, key, StringComparison.Ordinal) && _aliases.TryGetValue(canonical, out aliased))
             {
-                return aliased.Length == 0 ? null : Parse(NormalizeKey(aliased)) ?? tag;
+                return aliased.NotALanguage ? null : aliased.Tag ?? tag;
             }
 
             return tag;
@@ -497,8 +463,69 @@ public sealed class LanguageTable
         return s.Length > 0;
     }
 
-    // Structural parse of a normalised key (no alias lookup).
-    private LanguageTag? Parse(string key)
+    // Rows with their tags, and the code index, for a set of shadowed two-letter codes.
+    private static (List<(LanguageEntry Entry, LanguageTag Tag)> Rows, Dictionary<string, LanguageTag> CodeIndex) BuildRows(
+        List<LanguageEntry> list,
+        HashSet<string> shadowed)
+    {
+        var rows = new List<(LanguageEntry Entry, LanguageTag Tag)>(list.Count);
+        foreach (var e in list)
+        {
+            if (e is null || string.IsNullOrWhiteSpace(e.ThreeLetterT))
+            {
+                continue;
+            }
+
+            var two = e.TwoLetter?.ToLowerInvariant();
+            string baseCode;
+            if (two is not null && (e.Variety is not null || !shadowed.Contains(two)))
+            {
+                baseCode = two;
+            }
+            else
+            {
+                baseCode = e.ThreeLetterT.ToLowerInvariant();
+            }
+
+            rows.Add((e, new LanguageTag(baseCode, e.Variety, e.Script, e.Region)));
+        }
+
+        var codeIndex = new Dictionary<string, LanguageTag>(StringComparer.Ordinal);
+        foreach (var (e, tag) in rows)
+        {
+            if (!e.IsGeneric)
+            {
+                continue;
+            }
+
+            var two = e.TwoLetter?.ToLowerInvariant();
+            if (two is not null && !shadowed.Contains(two))
+            {
+                codeIndex.TryAdd(two, tag);
+            }
+
+            codeIndex.TryAdd(e.ThreeLetterT.ToLowerInvariant(), tag);
+            if (e.ThreeLetterB is not null)
+            {
+                codeIndex.TryAdd(e.ThreeLetterB.ToLowerInvariant(), tag);
+            }
+        }
+
+        foreach (var (e, tag) in rows)
+        {
+            if (!e.IsGeneric)
+            {
+                // Varieties ("yue") and rows whose own code no plain row claims (Jellyfin's "frc" = fr-CA).
+                codeIndex.TryAdd(e.ThreeLetterT.ToLowerInvariant(), tag);
+            }
+        }
+
+        return (rows, codeIndex);
+    }
+
+    // Structural parse of a normalised key. The whole key is never looked up as an alias; a first subtag that is not a code
+    // may be one ("nb-NO", "iw-IL"), and the remaining subtags then refine the aliased language.
+    private static LanguageTag? Parse(string key, IReadOnlyDictionary<string, LanguageTag> codeIndex, Func<string, LanguageTag?> aliasOf)
     {
         if (key.Length == 0)
         {
@@ -507,9 +534,19 @@ public sealed class LanguageTable
 
         var parts = key.Split('-');
         var first = parts[0];
-        if (first.Length is < 2 or > 3 || !IsAsciiLetters(first) || !_codeIndex.TryGetValue(first, out var start))
+        if (first.Length is < 2 or > 3 || !IsAsciiLetters(first))
         {
             return null;
+        }
+
+        if (!codeIndex.TryGetValue(first, out var start))
+        {
+            if (parts.Length == 1 || aliasOf(first) is not { } aliased)
+            {
+                return null;
+            }
+
+            start = aliased;
         }
 
         var variety = start.Variety;
@@ -521,7 +558,7 @@ public sealed class LanguageTable
             if (p.Length == 3 && IsAsciiLetters(p))
             {
                 if (variety is null
-                    && _codeIndex.TryGetValue(p, out var v)
+                    && codeIndex.TryGetValue(p, out var v)
                     && v.Variety is not null
                     && string.Equals(v.Base, start.Base, StringComparison.Ordinal))
                 {
@@ -591,9 +628,9 @@ public sealed class LanguageTable
         }
 
         // Only names (four letters or more), never bare codes: a title "AD" or "Hi" must not become a language.
-        if (key.Length >= 4 && _aliases.TryGetValue(key, out var whole) && whole.Length > 0)
+        if (key.Length >= 4 && _aliases.TryGetValue(key, out var whole) && !whole.NotALanguage)
         {
-            return Parse(NormalizeKey(whole));
+            return whole.Tag;
         }
 
         var start = -1;
@@ -613,13 +650,9 @@ public sealed class LanguageTable
             if (start >= 0 && i - start >= 4)
             {
                 var word = key.Substring(start, i - start);
-                if (_aliases.TryGetValue(word, out var code) && code.Length > 0)
+                if (_aliases.TryGetValue(word, out var code) && code.Tag is { } tag)
                 {
-                    var tag = Parse(NormalizeKey(code));
-                    if (tag is not null)
-                    {
-                        return tag;
-                    }
+                    return tag;
                 }
             }
 
@@ -630,4 +663,84 @@ public sealed class LanguageTable
     }
 
     private sealed record PreparedVarietyKeyword(PreparedKeyword Keyword, VarietyKeyword Source);
+
+    // An alias resolved once: "not a language" (an empty target), or the target's tag (null when the target is unknown).
+    private readonly record struct AliasTarget(bool NotALanguage, LanguageTag? Tag);
+
+    // Resolves alias targets during construction, the way Resolve reads them, each alias at most once. A target that is a bare
+    // code of the table ("jpn", "zh") is not looked up as an alias itself, so an alias on "jpn" does not move the name "Japanese";
+    // like Resolve, it then takes a second look with the canonical spelling ("zho" → "zh"), so an alias on "zh" covers "Chinese" as it
+    // covers "chi". A chain that comes back to an alias still being resolved yields null.
+    private sealed class AliasResolver
+    {
+        private readonly IReadOnlyDictionary<string, LanguageTag> _codeIndex;
+        private readonly IReadOnlyDictionary<string, string> _aliases;
+        private readonly Dictionary<string, LanguageTag?> _done = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _visiting = new(StringComparer.Ordinal);
+        private readonly Func<string, LanguageTag?> _aliasOf;
+
+        public AliasResolver(IReadOnlyDictionary<string, LanguageTag> codeIndex, IReadOnlyDictionary<string, string> aliases)
+        {
+            _codeIndex = codeIndex;
+            _aliases = aliases;
+            _aliasOf = key => _aliases.ContainsKey(key) ? Alias(key) : null;
+        }
+
+        public LanguageTag? Alias(string key)
+        {
+            if (_done.TryGetValue(key, out var known))
+            {
+                return known;
+            }
+
+            if (!_aliases.TryGetValue(key, out var raw) || !_visiting.Add(key))
+            {
+                return null;
+            }
+
+            var tag = Target(NormalizeKey(raw));
+            _visiting.Remove(key);
+            _done[key] = tag;
+            return tag;
+        }
+
+        private LanguageTag? Target(string key)
+        {
+            if (key.Length == 0)
+            {
+                return null;
+            }
+
+            if (!_codeIndex.ContainsKey(key) && _aliases.ContainsKey(key))
+            {
+                return Alias(key);
+            }
+
+            var tag = Parse(key, _codeIndex, _aliasOf);
+            if (tag is not null)
+            {
+                var canonical = tag.Code.ToLowerInvariant();
+                if (!string.Equals(canonical, key, StringComparison.Ordinal) && _aliases.TryGetValue(canonical, out var next))
+                {
+                    return next.Length == 0 ? null : Alias(canonical) ?? tag;
+                }
+
+                return tag;
+            }
+
+            if (key.Contains(';', StringComparison.Ordinal))
+            {
+                foreach (var part in key.Split(';'))
+                {
+                    var partTag = Target(NormalizeKey(part));
+                    if (partTag is not null)
+                    {
+                        return partTag;
+                    }
+                }
+            }
+
+            return null;
+        }
+    }
 }

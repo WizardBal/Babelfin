@@ -23,6 +23,8 @@ class RepositoryIgnoreTests(unittest.TestCase):
     def test_generated_outputs_are_ignored(self):
         paths = [
             "dist/Babelfin-1.2.3.4.zip",
+            ".dist.babelfin-package.lock",
+            "plugin/package/.release.babelfin-package.lock",
             "package/stage/plugin.dll",
             "plugin/package/stage/plugin.dll",
             "plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/plugin.dll",

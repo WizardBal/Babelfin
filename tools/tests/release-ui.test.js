@@ -10,6 +10,8 @@ const assets = path.resolve(__dirname, '../../plugin/src/Jellyfin.Plugin.Babelfi
 const source = file => fs.readFileSync(path.join(assets, file), 'utf8');
 const locales = fs.readdirSync(path.join(assets, 'i18n')).filter(f => f.endsWith('.json')).sort();
 const en = JSON.parse(source('i18n/en.json'));
+// The project file is the single source of the release version.
+const projectVersion = /<Version>([0-9.]+)<\/Version>/.exec(fs.readFileSync(path.join(assets, '../Jellyfin.Plugin.Babelfin.csproj'), 'utf8'))[1];
 const seriesId = '11111111111111111111111111111111';
 const movieId = '22222222222222222222222222222222';
 const episodeId = '33333333333333333333333333333333';
@@ -282,7 +284,7 @@ test('A narrower episode flag does not check the whole-show checkbox', async () 
 test('Detail pages and cached returns render no chip and do not poll choices to display one', async () => {
     for (const c of cases) {
         const r = await browser(c);
-        assert.equal(r.window.Babelfin.version, '0.20.0.0');
+        assert.equal(r.window.Babelfin.version, projectVersion);
         assert.equal(r.document.querySelector('.bfChip'), null, c.type);
         const d = await r.open(); assert.ok(d.querySelector('.bfField'));
         r.window.fire('keydown', { key: 'Escape' }); await r.settle();

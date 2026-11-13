@@ -8,11 +8,18 @@ const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const readme = read('README.md');
 const contributing = read('CONTRIBUTING.md');
+const install = read('docs/INSTALL.md');
+const dataDoc = read('docs/DATA-AND-REMOVAL.md');
+const releasing = read('docs/RELEASING.md');
 const notice = read('NOTICE');
 const changelog = read('CHANGELOG.md');
 const release = JSON.parse(read('release-config.json'));
 const workflow = read('.github/workflows/verify.yml');
 const native = read('tools/native-policy-check/README.md');
+// The project file holds the version; release-config.json's source_url names the tag.
+const projectVersion = /<Version>(\d+\.\d+\.\d+\.0)<\/Version>/.exec(read('plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj'));
+const releaseTag = /\/releases\/download\/(v\d+\.\d+\.\d+(?:-beta\.[1-9]\d*)?)\/Babelfin-/.exec(release.source_url);
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function section(document, title) {
     const heading = '## ' + title + '\n';
@@ -46,10 +53,12 @@ test('public prose avoids observer and maintainer narrative', () => {
 });
 
 test('release notes describe the current release, keep the first beta as history and prescribe no upgrade from private releases', () => {
-    const current = section(changelog, 'v0.20.0-beta.1 — Track choices across autoplay and native players');
+    assert.ok(releaseTag, 'release-config.json names the release tag');
+    const tag = releaseTag[1];
+    const current = section(changelog, tag + ' — Track choices across autoplay and native players');
     assert.match(release.changelog, /^Track choices across autoplay and native players\./);
     assert.match(changelog, /^## v0\.19\.0-beta\.1 — First public beta$/m, 'Keep the first public beta as history');
-    assert.ok(changelog.indexOf('## v0.20.0-beta.1') < changelog.indexOf('## v0.19.0-beta.1'), 'List the newest release first');
+    assert.ok(changelog.indexOf('## ' + tag) < changelog.indexOf('## v0.19.0-beta.1'), 'List the newest release first');
     for (const notes of [changelog, release.changelog]) {
         assert.doesNotMatch(notes, /Existing installations|previous (?:beta|release)|upgrade from|phase[ -]?b|\bM4\b|0\.14\.0\.0/i);
     }
@@ -68,20 +77,42 @@ test('release notes describe the current release, keep the first beta as history
 });
 
 test('release version, tag and file names agree across the project, README, release config and workflow', () => {
-    const version = /<Version>(\d+\.\d+\.\d+\.0)<\/Version>/.exec(read('plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj'));
+    const version = projectVersion;
     assert.ok(version, 'The project needs a literal four-part version ending in .0');
-    const tag = 'v' + version[1].replace(/\.0$/, '') + '-beta.1';
-    assert.equal(version[1], '0.20.0.0');
+    assert.ok(releaseTag, 'release-config.json source_url needs a vX.Y.Z or vX.Y.Z-beta.N tag');
+    const tag = releaseTag[1];
+    assert.match(tag, new RegExp('^v' + escapeRegExp(version[1].replace(/\.0$/, '')) + '(?:-beta\\.[1-9]\\d*)?$'), 'The tag names the project version');
     assert.ok(read('plugin/src/Jellyfin.Plugin.Babelfin/Assets/client.js').includes("FALLBACK_VERSION = '" + version[1] + "';"), 'client.js fallback version');
-    assert.ok(readme.includes('**' + version[1] + ' — Beta (`' + tag + '`)**'), 'README version header');
+    assert.ok(readme.includes('**' + version[1] + ' — ' + (tag.includes('-beta.') ? 'Beta' : 'Release') + ' (`' + tag + '`)**'), 'README version header');
     assert.equal(release.source_url, 'https://github.com/WizardBal/Babelfin/releases/download/' + tag + '/Babelfin-' + version[1] + '.zip');
-    assert.ok(workflow.includes('--tag ' + tag + ' '), 'Workflow source archive tag');
-    assert.ok(readme.includes('/releases/tag/' + tag + ')') && readme.includes('--tag ' + tag + ' '), 'README release links');
+    assert.ok(readme.includes('/releases/tag/' + tag + ')') && releasing.includes('--tag ' + tag + ' '), 'README release links');
     assert.ok(changelog.startsWith('# Changelog\n\n## ' + tag + ' — '), 'The newest CHANGELOG section is the current tag');
-    for (const document of [readme, workflow]) {
-        assert.ok(document.includes('Babelfin-' + version[1] + '.zip'), 'Current ZIP name');
-        assert.doesNotMatch(document, /Babelfin[-_]0\.(?!20\.0\.0)\d+\.\d+\.\d+/, 'No other version in file names');
-    }
+    assert.ok(install.includes('Babelfin-' + version[1] + '.zip'), 'Current ZIP name');
+    for (const document of [readme, install, releasing]) assert.doesNotMatch(document, new RegExp('Babelfin[-_](?!' + escapeRegExp(version[1]) + '(?![\\d]))\\d+\\.\\d+\\.\\d+\\.\\d+'), 'No other version in file names');
+    // The workflow reads the version and tag at run time instead of repeating them.
+    assert.ok(!workflow.includes(version[1]) && !workflow.includes(tag), 'Workflow repeats the version or tag');
+    assert.doesNotMatch(workflow, /Babelfin[-_]\d+\.\d+/, 'Workflow file names use the computed version');
+    const reader = workflow.split(/^      - name: /m).find(step => step.startsWith('Read release version and tag\n'));
+    assert.ok(reader, 'Compute the version and tag once');
+    assert.match(reader, /^\s+id: release$/m);
+    assert.match(reader, /package\.read_version\(\)/);
+    assert.match(reader, /\['source_url'\]/);
+    assert.match(reader, /GITHUB_OUTPUT/);
+    assert.ok(workflow.indexOf('Read release version and tag') < workflow.indexOf('Auth and UI regressions'), 'Read the version early');
+});
+
+test('the source archive accepts numbered beta tags and plain stable tags', () => {
+    const archive = read('tools/source_archive.py');
+    assert.match(archive, /re\.escape\(stable_tag\) \+ r'\(\?:-beta\\\.\[1-9\]\[0-9\]\*\)\?'/);
+});
+
+test('version bumps use one documented tool', () => {
+    const tool = read('tools/bump_version.py');
+    assert.match(tool, /--check/);
+    assert.match(tool, /--tag/);
+    const releases = section(contributing, 'Releases');
+    assert.match(releases, /python tools\/bump_version\.py OLD NEW --tag NEWTAG/);
+    assert.match(releases, /--check/);
 });
 
 test('API documentation belongs to development, with screenshot content kept together', () => {
@@ -166,13 +197,48 @@ test('both CI platforms gate feature regressions with pinned actions and read-on
     for (const testFile of ['admin-regression', 'docs', 'auth-regression', 'browser-driver', 'preference-ui', 'release-ui', 'web-lifecycle', 'web-regression']) {
         assert.ok(commands[0].includes('tools/tests/' + testFile + '.test.js'), 'Keep gate: ' + testFile);
     }
-    const actions = [...workflow.matchAll(/^\s+- uses: (\S+)/gm)].map(match => match[1]);
+    const actions = [...workflow.matchAll(/^\s+(?:- )?uses: (\S+)/gm)].map(match => match[1]);
     assert.ok(actions.length >= 4);
     for (const action of actions) assert.match(action, /^actions\/[\w-]+@[a-f0-9]{40}$/);
     assert.match(workflow, /^permissions:\n  contents: read\n/m);
-    assert.doesNotMatch(workflow, /(?:^\s*permissions:\s*(?:write-all|\{[^\n]*:\s*write\b)|^\s*[\w-]+:\s*write\b)/m);
+    assert.doesNotMatch(workflow, /^\s*permissions:\s*(?:write-all|read-all|\{)/m);
+    // Only the tag-only draft-release job may write, and only repository contents.
+    const [beforeRelease, releaseJob] = workflow.split(/^  release:\n/m);
+    assert.ok(releaseJob, 'Expected the draft-release job last');
+    assert.doesNotMatch(beforeRelease, /^\s*[\w-]+:\s*write\b/m);
+    assert.deepEqual([...workflow.matchAll(/^\s*([\w-]+):\s*write\b/gm)].map(match => match[1]), ['contents']);
+    assert.match(releaseJob, /^    permissions:\n      contents: write\n/m);
     assert.doesNotMatch(workflow, /\bpull_request_target\b/);
     assert.match(workflow, /persist-credentials: false/);
+});
+
+test('CI builds main, version tags and pull requests once each, within bounded time', () => {
+    assert.match(workflow, /^on:\n(?:  #.*\n)?  push:\n    branches: \[main\]\n    tags: \['v\[0-9\]\*'\]\n  pull_request:\n  workflow_dispatch:\n/m);
+    for (const minutes of [...workflow.matchAll(/^    timeout-minutes: (\d+)$/gm)].map(match => Number(match[1]))) {
+        assert.ok(minutes <= 30, 'Job timeouts stay close to the measured run time');
+    }
+    const steps = workflow.split(/^      - name: /m).slice(1);
+    const dotnet = steps.filter(step => /^\s+run: dotnet /m.test(step));
+    assert.equal(dotnet.length, 5);
+    for (const step of dotnet) assert.match(step, /^\s+timeout-minutes: \d+$/m, step.split('\n')[0]);
+});
+
+test('a pushed release tag gets a draft release with the exact files CI built and tested', () => {
+    const releaseJob = workflow.split(/^  release:\n/m)[1];
+    assert.ok(releaseJob);
+    assert.match(releaseJob, /^    needs: \[verify, reproducibility\]$/m);
+    assert.match(releaseJob, /github\.event_name == 'push' && github\.ref_type == 'tag' && github\.ref_name == needs\.verify\.outputs\.tag/);
+    assert.match(workflow, /^      tag: \$\{\{ steps\.release\.outputs\.tag \}\}$/m);
+    assert.match(releaseJob, /name: babelfin-linux-release-package-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+    assert.match(releaseJob, /tested-release\.sha256/);
+    assert.match(releaseJob, /if current != recorded:/);
+    assert.match(releaseJob, /release\["checksum"\] != md5/);
+    assert.match(releaseJob, /gh release create "\$RELEASE_TAG" --draft --verify-tag/);
+    assert.match(releaseJob, /GH_TOKEN: \$\{\{ secrets\.GITHUB_TOKEN \}\}/);
+    assert.doesNotMatch(releaseJob, /actions\/checkout|--draft=false|gh release edit|catalog/);
+    const contributingReleases = section(contributing, 'Releases');
+    assert.match(contributingReleases, /draft/i);
+    assert.match(contributingReleases, /catalog/);
 });
 
 test('owned documentation comments contain no internal phase or private-version labels', () => {
@@ -184,7 +250,7 @@ test('owned documentation comments contain no internal phase or private-version 
 });
 
 test('activity is session memory and legacy activity files remain untouched', () => {
-    const history = section(readme, 'Activity history and retained data');
+    const history = section(dataDoc, 'Activity history and retained data');
     assert.match(history, /newest \*\*5,000\*\* activity entries in memory, newest first/);
     assert.match(history, /empties when Jellyfin restarts/);
     assert.match(history, /creates no activity files when recording or viewing/);
@@ -208,14 +274,14 @@ test('missing-item scheduled reports preserve settings and retained recovery exp
     assert.match(setup, /scheduled task and manual report endpoints leave saved settings and recovery files unchanged/);
     assert.match(setup, /skips active library scans and an empty or unavailable library/);
     assert.doesNotMatch(setup, /removes overrides.*after saving a per-person recovery export/);
-    const history = section(readme, 'Activity history and retained data');
+    const history = section(dataDoc, 'Activity history and retained data');
     const recovery = history.split(/\n\s*\n/).find(paragraph => paragraph.includes('`babelfin/pruned-overrides/`'));
     assert.ok(recovery, 'Document the private recovery exports in the activity and data section');
     assert.match(recovery, /can contain account names and IDs, preferences and references to deleted titles/);
     assert.match(recovery, /do not expire automatically/);
     assert.match(recovery, /Preview a recovery export/);
     assert.match(recovery, /report-only task does not create or remove these files/);
-    assert.match(section(readme, 'Updates, disabling and removal'), /The entire `babelfin` directory/);
+    assert.match(section(dataDoc, 'Updates, disabling and removal') + section(dataDoc, 'Remove all Babelfin data'), /The entire `babelfin` directory/);
 });
 
 test('partial export and reset reports identify accounts and reasons without promising a full backup', () => {
@@ -288,10 +354,11 @@ test('native policy source comments retain attribution and point to reproducible
 });
 
 test('package fallback and catalog share a plain feature summary of the current release', () => {
-    const declaration = /DEFAULT_CHANGELOG = \(([\s\S]*?)\n\)/.exec(read('tools/package.py'));
-    assert.ok(declaration, 'The package fallback must be a visible literal summary');
-    const fallback = [...declaration[1].matchAll(/"(?:\\.|[^"\\])*"/g)].map(match => JSON.parse(match[0])).join('');
-    assert.equal(fallback, release.changelog);
+    const packager = read('tools/package.py');
+    assert.doesNotMatch(packager, /DEFAULT_CHANGELOG/, 'release-config.json is the only copy of the release summary');
+    assert.match(packager, /def default_changelog\(/);
+    assert.ok(!packager.includes(release.changelog.slice(0, 60)), 'Do not repeat the release summary in the packager');
+    const fallback = release.changelog;
     assert.match(fallback, /^Track choices across autoplay and native players\./);
     assert.match(fallback, /Use Babelfin's choice when playing the next episode/);
     assert.match(fallback, /Set audio track based on previous item/);
@@ -314,25 +381,25 @@ test('problem reports use Jellyfin logs and title-check output', () => {
     assert.match(help, /Dashboard → Logs/);
     assert.match(help, /lines containing `\[Babelfin\]`/);
     assert.match(help, /Check a title/);
-    const history = section(readme, 'Activity history and retained data');
+    const history = section(dataDoc, 'Activity history and retained data');
     assert.match(history, /Per-title compatibility writes are Debug messages/);
     assert.match(history, /undo summary is logged at Information/);
 });
 
 test('manual installation verifies downloads and keeps versioned plugin folders', () => {
     assert.match(readme, /### Manual installation/);
-    assert.match(readme, /sha256sum -c Babelfin-/);
-    assert.match(readme, /shasum -a 256 -c Babelfin-/);
-    assert.match(readme, /Get-FileHash/);
-    assert.match(readme, /Dashboard → Paths → Data/);
-    assert.match(readme, /config\/plugins/);
-    assert.match(readme, /config\/data\/plugins/);
-    assert.match(readme, /568:568/);
-    assert.match(readme, /ZIP's five files/);
-    assert.doesNotMatch(readme, /install-babelfin|Manual container installation/);
+    assert.match(install, /sha256sum -c Babelfin-/);
+    assert.match(install, /shasum -a 256 -c Babelfin-/);
+    assert.match(install, /Get-FileHash/);
+    assert.match(install, /Dashboard → Paths → Data/);
+    assert.match(install, /config\/plugins/);
+    assert.match(install, /config\/data\/plugins/);
+    assert.match(install, /568:568/);
+    assert.match(install, /ZIP's five files/);
+    for (const document of [readme, install]) assert.doesNotMatch(document, /install-babelfin|Manual container installation/);
 });
 
-test('Linux release package and upload preserve seven verified files', () => {
+test('Linux release package and upload preserve seven verified files and their snapshot', () => {
     const steps = workflow.split(/^      - name: /m).slice(1);
     const build = steps.find(step => step.startsWith('Build the release package (Linux)\n'));
     const verify = steps.find(step => step.startsWith('Verify release bytes\n'));
@@ -340,14 +407,64 @@ test('Linux release package and upload preserve seven verified files', () => {
     assert.ok(build && verify && upload);
     assert.match(build, /python tools\/package\.py/);
     assert.match(build, /python tools\/source_archive\.py/);
-    assert.match(build, /--tag v0\.20\.0-beta\.1/);
+    assert.match(build, /RELEASE_TAG: \$\{\{ steps\.release\.outputs\.tag \}\}/);
+    assert.match(build, /--tag "\$RELEASE_TAG"/);
     assert.match(build, /cp NOTICE/);
-    assert.match(build, /sha256sum -c Babelfin-0\.20\.0\.0\.zip\.sha256 Babelfin-0\.20\.0\.0-source\.zip\.sha256/);
+    assert.match(build, /sha256sum -c "Babelfin-\$RELEASE_VERSION\.zip\.sha256" "Babelfin-\$RELEASE_VERSION-source\.zip\.sha256"/);
     assert.match(build, /sha256sum --binary/);
+    assert.match(build, /NOTICE > tested-release\.sha256/);
     assert.match(verify, /if current != recorded:/);
     assert.match(verify, /len\(rows\) != len\(files\)/);
     const paths = upload.split('          path: |\n')[1].split(/\n(?=\S| {0,10}\S)/)[0].trim().split('\n').map(line => line.trim());
-    assert.deepEqual(paths, ['Babelfin-0.20.0.0.zip', 'Babelfin-0.20.0.0.zip.md5', 'Babelfin-0.20.0.0.zip.sha256', 'manifest.json', 'Babelfin-0.20.0.0-source.zip', 'Babelfin-0.20.0.0-source.zip.sha256', 'NOTICE'].map(name => '${{ runner.temp }}/babelfin-real-package/' + name));
+    const version = '${{ steps.release.outputs.version }}';
+    assert.deepEqual(paths, ['Babelfin-' + version + '.zip', 'Babelfin-' + version + '.zip.md5', 'Babelfin-' + version + '.zip.sha256', 'manifest.json', 'Babelfin-' + version + '-source.zip', 'Babelfin-' + version + '-source.zip.sha256', 'NOTICE', 'tested-release.sha256'].map(name => '${{ runner.temp }}/babelfin-real-package/' + name));
     assert.match(upload, /steps\.verify_release_bytes\.outcome == 'success'/);
     assert.doesNotMatch(workflow, /install-babelfin|integration_installer_docker|test_plugins_inventory/);
+});
+
+test('README support, troubleshooting, subtitle and reproducibility notes stay accurate', () => {
+    const support = section(readme, 'App support');
+    assert.match(support, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
+    assert.match(release.changelog, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
+    assert.doesNotMatch(support, /Jellyfin Desktop, MPV Shim/);
+    assert.match(section(readme, 'Troubleshooting'), /\[App support\]\(#app-support\) section/);
+    assert.doesNotMatch(readme, /app-support table/);
+    assert.match(section(readme, 'Set your preferences'), /\*\*Always show subtitles\*\*\. When an option asks for full subtitles and no track labelled with a wanted language exists, but the file has subtitle tracks with no language tag, Babelfin leaves the subtitle choice to Jellyfin instead of turning subtitles off\./);
+    assert.match(releasing, /store ZIP members uncompressed/);
+    assert.match(releasing, /does not depend on the operating system or on the zlib build/);
+    assert.match(releasing, /\[releases\]\(\.\.\/CONTRIBUTING\.md#releases\)/);
+    assert.match(section(readme, 'Development and testing'), /\[Building and releasing Babelfin\]\(docs\/RELEASING\.md\)/);
+    for (const file of ['tools/package.py', 'tools/source_archive.py']) {
+        assert.match(read(file), /ZIP_STORED/, file);
+        assert.doesNotMatch(read(file), /ZIP_DEFLATED|compresslevel/, file);
+    }
+});
+
+test('README leads with screenshots and a quick start, and the moved detail lives in linked documents', () => {
+    const headings = readme.split(/\n/).filter(line => /^## /.test(line)).slice(0, 3);
+    assert.deepEqual(headings, ['## Screenshots', '## Quick start', '## Install']);
+    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md']) {
+        assert.ok(fs.existsSync(path.join(root, file)), file + ' exists');
+        assert.ok(readme.includes('(' + file + ')') || readme.includes('(' + file + '#'), 'README links ' + file);
+    }
+    assert.ok(readme.split(/\s+/).filter(Boolean).length < 2300, 'README stays under 2,300 words');
+    assert.match(readme, /^### Manual installation$/m);
+});
+
+test('relative links in the moved documents resolve', () => {
+    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md']) {
+        const text = read(file);
+        for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+            const target = match[1];
+            if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) continue;
+            const [relative, anchor] = target.split('#');
+            const resolved = path.resolve(root, path.dirname(file), relative);
+            assert.ok(fs.existsSync(resolved), file + ' links to missing ' + target);
+            if (anchor && resolved.endsWith('.md')) {
+                const slugs = fs.readFileSync(resolved, 'utf8').split(/\r?\n/).filter(line => /^#{1,6} /.test(line))
+                    .map(line => line.replace(/^#+ /, '').toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-'));
+                assert.ok(slugs.includes(anchor), file + ' links to missing anchor ' + target);
+            }
+        }
+    }
 });

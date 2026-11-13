@@ -46,7 +46,7 @@ internal static class ImportFileFormat
             : new[] { "admin", "users" };
         if (json.ValueKind != JsonValueKind.Object || !json.EnumerateObject().Any(p => fields.Contains(p.Name, StringComparer.OrdinalIgnoreCase)))
         {
-            error = new ApiProblem("The file contains no importable settings.", Array.Empty<ValidationError>());
+            error = new ApiProblem("The file contains no importable settings.", Array.Empty<ValidationError>()) { Code = "empty-import" };
             return false;
         }
         try
@@ -56,10 +56,10 @@ internal static class ImportFileFormat
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
-            error = new ApiProblem("The import file does not match the supported settings format.", new[] { new ValidationError("file", "Check the JSON field types and settings values, then retry.") });
+            error = new ApiProblem("The import file does not match the supported settings format.", new[] { new ValidationError("file", "Check the JSON field types and settings values, then retry.") }) { Code = "invalid-import" };
             return false;
         }
-        error = new ApiProblem("The import file is empty.", Array.Empty<ValidationError>());
+        error = new ApiProblem("The import file is empty.", Array.Empty<ValidationError>()) { Code = "empty-import" };
         return false;
     }
 }

@@ -184,12 +184,13 @@ public class BabelfinController : ControllerBase
     /// language codes, English names and kind, and the one-paragraph explanation. Names are translated client-side from the codes.
     /// </summary>
     /// <param name="itemId">The item id.</param>
+    /// <param name="mediaSourceId">Optional media source id: only that source's entry, as for Explain.</param>
     /// <returns>One entry per media source, or 404 when the person can't see the item.</returns>
     [HttpGet("Me/Choice")]
     [ProducesResponseType(503)]
     [Authorize]
     [Produces("application/json")]
-    public ActionResult Choice([FromQuery] Guid itemId)
+    public ActionResult Choice([FromQuery] Guid itemId, [FromQuery] string? mediaSourceId = null)
     {
         var userId = ClaimsHelper.GetUserId(User);
         var user = userId is null ? null : _userManager.GetUserById(userId.Value);
@@ -198,16 +199,16 @@ public class BabelfinController : ControllerBase
             return Unauthorized();
         }
 
-        try { return ChoiceForItem(itemId, user); }
+        try { return ChoiceForItem(itemId, user, mediaSourceId); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             (HttpContext?.RequestServices?.GetService(typeof(ILogger<BabelfinController>)) as ILogger<BabelfinController>)
                 ?.LogWarning(ex, "[Babelfin] Choice diagnostic temporarily unavailable; no settings were changed");
-            return StatusCode(503, new ApiProblem("The library is temporarily unavailable. Retry checking this title later; no settings were changed.", Array.Empty<ValidationError>()));
+            return StatusCode(503, new ApiProblem("The library is temporarily unavailable. Retry checking this title later; no settings were changed.", Array.Empty<ValidationError>()) { Code = "library-unavailable" });
         }
     }
 
-    private ActionResult ChoiceForItem(Guid itemId, Jellyfin.Database.Implementations.Entities.User user)
+    private ActionResult ChoiceForItem(Guid itemId, Jellyfin.Database.Implementations.Entities.User user, string? mediaSourceId)
     {
         var item = itemId == Guid.Empty ? null : _libraryManager.GetItemById<BaseItem>(itemId, user);
         if (item is null)
@@ -255,7 +256,7 @@ public class BabelfinController : ControllerBase
         }
 
         item = forItem;
-        var result = sources.Select(s =>
+        var result = sources.Where(s => string.IsNullOrEmpty(mediaSourceId) || string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase)).Select(s =>
         {
             var record = _stats.GetDecision(user.Id, item.Id, s.Id);
             var engine = record?.Decision?.Engine;

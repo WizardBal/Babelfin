@@ -208,6 +208,7 @@ public class SelectionSafetyTests
             new[] { Audio(1, "jpn"), Sub(2, "eng", "Signs & Songs", isForced: true) },
             new[] { Audio(1, "eng"), Sub(2, "eng") },
             new[] { Audio(1, "jpn"), Sub(2, "ita") },
+            new[] { Audio(1, "jpn"), Sub(2, null), Sub(3, "ita") },
             new[] { Audio(1, "jpn"), Sub(2, null), Sub(3, "eng", format: SubtitleFormat.Image), Sub(4, "eng", hi: true), Sub(5, "eng"), Sub(6, "eng", "Signs & Songs", isForced: true) },
             Slv(),
         };

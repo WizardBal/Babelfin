@@ -122,8 +122,11 @@ def load_manifest(path, package):
     require(same_guid(field(entry, "guid")) and field(entry, "name") == "Babelfin",
             "Final manifest GUID/name mismatch")
     versions = field(entry, "versions")
-    require(isinstance(versions, list) and len(versions) == 1,
-            "Final generated manifest must contain exactly the final release")
+    # tools/package.py --previous-manifest carries older releases after the final one.
+    require(isinstance(versions, list) and versions and all(isinstance(r, dict) for r in versions),
+            "Final generated manifest must list the final release first")
+    numbers = [field(r, "version") for r in versions]
+    require(len(set(map(str, numbers))) == len(numbers), "Final manifest lists a version more than once")
     release = versions[0]
     require(field(release, "version") == package["version"], "Final manifest version mismatch")
     checksum = field(release, "checksum")

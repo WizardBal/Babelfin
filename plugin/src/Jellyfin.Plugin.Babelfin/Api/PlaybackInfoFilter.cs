@@ -107,6 +107,80 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         public DateTime At { get; set; }
     }
 
+    // A PlaybackInfo request as read (ReadRequest), before any slow lookup. ObservedAudio and ObservedSubtitle are the indices
+    // the app asked for, exactly as asked; Entry is the snapshot of the play the request belongs to, when it is this person's.
+    private sealed record PlaybackInfoRequest(
+        PluginConfiguration Config,
+        IDictionary<string, object?> Args,
+        object? Dto,
+        string? Client,
+        string? DeviceId,
+        SessionInfo? Session,
+        DateTime Now,
+        ManualChangeOrder Order,
+        PlayRecord? SessionSnapshot,
+        PlayRecord? PendingSnapshot,
+        PlayRecord? Entry,
+        User User,
+        BaseItem Item,
+        AppModeKind Mode,
+        int? ObservedAudio,
+        int? ObservedSubtitle,
+        string? MediaSourceId);
+
+    // The media source, Babelfin's choice and what it served (LookUpChoice). AskedAudio and AskedSubtitle are the request's
+    // indices without the streams left to the video; MediaSourceId is the request's, or the only source's when SetSourceId.
+    private sealed record PlaybackInfoChoice(
+        MediaSourceInfo Source,
+        string? MediaSourceId,
+        bool SetSourceId,
+        bool AudioLeft,
+        bool SubtitleLeft,
+        int? AskedAudio,
+        int? AskedSubtitle,
+        int? ChoiceAudio,
+        int? ChoiceSubtitle,
+        DecisionRecord? Served,
+        int? ServedAudio,
+        int? ServedSubtitle);
+
+    // The decision (Assess): the indices compared (a repeat's command echoes and subtitle resets left out) and the outcome.
+    private sealed record PlaybackInfoAssessment(
+        int? AskedAudio,
+        int? AskedSubtitle,
+        bool Repeat,
+        bool Switching,
+        bool HasExplicit,
+        bool DiffersFromChoice,
+        PlaybackInfoOutcome Outcome);
+
+    // What one request registers on its play (Register): its identity and snapshots, the outcome, and each stream's tracks.
+    private sealed record PlaybackInfoRegistration(
+        SessionInfo? Session,
+        string? DeviceId,
+        string? Client,
+        User User,
+        BaseItem Item,
+        MediaSourceInfo Source,
+        PlayRecord? SessionSnapshot,
+        PlayRecord? PendingSnapshot,
+        bool Repeat,
+        bool Switching,
+        PlaybackInfoOutcome Outcome,
+        bool Trusted,
+        bool ManualAudio,
+        bool ManualSubtitle,
+        int? ExpectedAudio,
+        int? ExpectedSubtitle,
+        int? PreviousAudio,
+        int? PreviousSubtitle,
+        int? ChoiceAudio,
+        int? ChoiceSubtitle,
+        int? ObservedAudio,
+        int? ObservedSubtitle,
+        DateTime Now,
+        ManualChangeOrder Order);
+
     private readonly IUserManager _userManager;
     private readonly ILibraryManager _libraryManager;
     private readonly IMediaSourceManager _mediaSourceManager;
@@ -197,7 +271,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     /// <param name="refSubtitle">The reference subtitle index.</param>
     /// <returns>True when they differ.</returns>
     public static bool Differs(int? audio, int? subtitle, int? refAudio, int? refSubtitle)
-        => (audio.HasValue && audio != refAudio) || (subtitle.HasValue && Sub(subtitle) != Sub(refSubtitle));
+        => TrackIndices.Differs(audio, subtitle, refAudio, refSubtitle);
 
     /// <inheritdoc />
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
@@ -219,8 +293,6 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         await next().ConfigureAwait(false);
     }
 
-    private static int Sub(int? subtitle) => subtitle is { } s && s >= 0 ? s : -1;
-
     private static T? Get<T>(IDictionary<string, object?> args, string name)
         => args.TryGetValue(name, out var value) && value is T typed ? typed : default;
 
@@ -240,25 +312,46 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         }
     }
 
+    // Read the request, look up Babelfin's choice and what it served, decide, then apply the outcome. Each step that can find
+    // nothing to do returns null, and the request is left unchanged.
     private void Handle(ActionExecutingContext context)
+    {
+        var request = ReadRequest(context);
+        if (request is null)
+        {
+            return;
+        }
+
+        var choice = LookUpChoice(request);
+        if (choice is null)
+        {
+            return;
+        }
+
+        var assessment = Assess(request, choice);
+        ApplyOutcome(request, choice, assessment);
+    }
+
+    // Who asks for which item, with the indices it names and the play it belongs to as it stood before any slow lookup.
+    private PlaybackInfoRequest? ReadRequest(ActionExecutingContext context)
     {
         var config = Plugin.Instance?.Configuration;
         if (config is null || !config.Enabled)
         {
-            return;
+            return null;
         }
 
         var args = context.ActionArguments;
         if (!args.TryGetValue("itemId", out var itemIdValue) || itemIdValue is not Guid itemId || itemId == Guid.Empty)
         {
-            return;
+            return null;
         }
 
         var principal = context.HttpContext.User;
         var userId = ClaimsHelper.GetUserId(principal);
         if (userId is null)
         {
-            return;
+            return null;
         }
 
         args.TryGetValue("playbackInfoDto", out var dto);
@@ -267,7 +360,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         var requestedUser = Get<Guid?>(args, "userId") ?? GetDtoValue<Guid?>(dto, "UserId");
         if (requestedUser.HasValue && requestedUser.Value != Guid.Empty && requestedUser.Value != userId.Value)
         {
-            return;
+            return null;
         }
 
         // Snapshot before source/resolver I/O: a request delayed there must not become a
@@ -285,32 +378,60 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         var user = _userManager.GetUserById(userId.Value);
         if (user is null)
         {
-            return;
+            return null;
         }
 
         var item = _libraryManager.GetItemById<BaseItem>(itemId, user);
         if (item is null || !BabelfinMediaSourceManager.CanChooseTracks(item))
         {
-            return;
+            return null;
         }
 
         var mode = AppModeFor(config, client);
 
         var askedAudio = Get<int?>(args, "audioStreamIndex") ?? GetDtoValue<int?>(dto, "AudioStreamIndex");
         var askedSubtitle = Get<int?>(args, "subtitleStreamIndex") ?? GetDtoValue<int?>(dto, "SubtitleStreamIndex");
-        var observedAudio = askedAudio;
-        var observedSubtitle = askedSubtitle;
         var mediaSourceId = Get<string>(args, "mediaSourceId");
         if (string.IsNullOrEmpty(mediaSourceId))
         {
             mediaSourceId = GetDtoValue<string>(dto, "MediaSourceId");
         }
 
+        return new PlaybackInfoRequest(
+            Config: config,
+            Args: args,
+            Dto: dto,
+            Client: client,
+            DeviceId: deviceId,
+            Session: session,
+            Now: now,
+            Order: order,
+            SessionSnapshot: sessionSnapshot,
+            PendingSnapshot: pendingSnapshot,
+            Entry: entry,
+            User: user,
+            Item: item,
+            Mode: mode,
+            ObservedAudio: askedAudio,
+            ObservedSubtitle: askedSubtitle,
+            MediaSourceId: mediaSourceId);
+    }
+
+    // The media source the request plays, Babelfin's choice for it, and the indices Babelfin served this person for it.
+    private PlaybackInfoChoice? LookUpChoice(PlaybackInfoRequest request)
+    {
+        var config = request.Config;
+        var user = request.User;
+        var item = request.Item;
+        var askedAudio = request.ObservedAudio;
+        var askedSubtitle = request.ObservedSubtitle;
+        var mediaSourceId = request.MediaSourceId;
+
         // This internal lookup changes diagnostic decisions, never the map of actual responses.
         var sources = _mediaSourceManager.GetStaticMediaSources(item, true, user);
         if (sources is null || sources.Count == 0)
         {
-            return;
+            return null;
         }
 
         var setSourceId = false;
@@ -326,14 +447,14 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         if (source is null)
         {
             _logger.LogDebug("[Babelfin] PlaybackInfo for {Item}: no single media source to choose for; request left unchanged", item.Name);
-            return;
+            return null;
         }
 
         var decision = _stats.GetDecision(user.Id, item.Id, source.Id)?.Decision;
         if (decision is null)
         {
             // Babelfin had nothing to say for this person or item: Jellyfin's behaviour stands.
-            return;
+            return null;
         }
 
         // A track left to the video (Babelfin set nothing for it) belongs to the app and Jellyfin: it is never compared, replaced,
@@ -354,8 +475,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         int? choiceAudio = audioLeft ? null : config.DryRun ? decision.AudioIndex ?? source.DefaultAudioStreamIndex : source.DefaultAudioStreamIndex;
         int? choiceSubtitle = subtitleLeft ? null : config.DryRun ? decision.SubtitleIndex ?? source.DefaultSubtitleStreamIndex : source.DefaultSubtitleStreamIndex;
 
-        var served = _stats.GetServed(user.Id, item.Id, source.Id, deviceId, client);
-        if (served is not null && served.At < now.AddMinutes(-Math.Max(0, config.ServedWindowMinutes)))
+        var served = _stats.GetServed(user.Id, item.Id, source.Id, request.DeviceId, request.Client);
+        if (served is not null && served.At < request.Now.AddMinutes(-Math.Max(0, config.ServedWindowMinutes)))
         {
             served = null;
         }
@@ -368,15 +489,42 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             servedSubtitle = applied ? served.Decision!.SubtitleIndex ?? served.JellyfinSubtitleIndex : served.JellyfinSubtitleIndex;
         }
 
-        var repeat = IsRepeat(entry, item.Id, mode, now);
-        var sameSource = entry?.MediaSourceId is null || string.Equals(entry.MediaSourceId, source.Id, StringComparison.OrdinalIgnoreCase);
+        return new PlaybackInfoChoice(
+            Source: source,
+            MediaSourceId: mediaSourceId,
+            SetSourceId: setSourceId,
+            AudioLeft: audioLeft,
+            SubtitleLeft: subtitleLeft,
+            AskedAudio: askedAudio,
+            AskedSubtitle: askedSubtitle,
+            ChoiceAudio: choiceAudio,
+            ChoiceSubtitle: choiceSubtitle,
+            Served: served,
+            ServedAudio: servedAudio,
+            ServedSubtitle: servedSubtitle);
+    }
+
+    // The facts of the decision table and its outcome. A repeat's command echoes and audio-driven subtitle resets are left out
+    // of the compared indices (checked on a private copy of the snapshot, so neither the snapshot nor the registry's entry changes).
+    private static PlaybackInfoAssessment Assess(PlaybackInfoRequest request, PlaybackInfoChoice choice)
+    {
+        var config = request.Config;
+        var entry = request.Entry;
+        var item = request.Item;
+        var now = request.Now;
+        var askedAudio = choice.AskedAudio;
+        var askedSubtitle = choice.AskedSubtitle;
+
+        var repeat = IsRepeat(entry, item.Id, request.Mode, now);
+        var sameSource = entry?.MediaSourceId is null || string.Equals(entry.MediaSourceId, choice.Source.Id, StringComparison.OrdinalIgnoreCase);
         if (repeat && sameSource)
         {
             // Exclude command echoes and audio-driven subtitle resets from memory comparisons,
             // while leaving the app's actual request untouched. A different stream can still be manual.
-            entry!.ObserveAudio(observedAudio, now);
-            if (entry.IsAudioCommandEcho(askedAudio, now)) askedAudio = null;
-            if (entry.IsSubtitleCommandEcho(askedSubtitle, now) || entry.IsSubtitleReset(askedSubtitle, now)) askedSubtitle = null;
+            var probe = entry!.Clone();
+            probe.ObserveAudio(request.ObservedAudio, now);
+            if (probe.IsAudioCommandEcho(askedAudio, now)) askedAudio = null;
+            if (probe.IsSubtitleCommandEcho(askedSubtitle, now) || probe.IsSubtitleReset(askedSubtitle, now)) askedSubtitle = null;
         }
         // Moving to the next item: the previous one stopped within the window, or the session is still playing another item
         // (jellyfin-web asks for the next item's playback info before its "stopped" report for the previous one arrives).
@@ -385,18 +533,46 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             || (entry?.LastStoppedItemId is { } stoppedItem && stoppedItem != item.Id
                 && entry.LastStoppedAt is { } stoppedAt && stoppedAt >= now.AddSeconds(-Math.Max(0, config.AutoplayWindowSeconds)));
         var hasExplicit = askedAudio.HasValue || askedSubtitle.HasValue;
-        var differsFromChoice = Differs(askedAudio, askedSubtitle, choiceAudio, choiceSubtitle);
+        var differsFromChoice = Differs(askedAudio, askedSubtitle, choice.ChoiceAudio, choice.ChoiceSubtitle);
         var facts = new PlaybackInfoFacts(
             hasExplicit,
             repeat,
             repeat && entry!.HasExpected && Differs(askedAudio, askedSubtitle, entry.ExpectedAudio, entry.ExpectedSubtitle),
-            served is not null && Differs(askedAudio, askedSubtitle, servedAudio, servedSubtitle),
+            choice.Served is not null && Differs(askedAudio, askedSubtitle, choice.ServedAudio, choice.ServedSubtitle),
             differsFromChoice,
-            mode,
+            request.Mode,
             autoplay,
-            config.RemembersPrePlayChoices(client),
-            IsFreshPrePlayChoice(served, entry, autoplay, now, switching));
+            config.RemembersPrePlayChoices(request.Client),
+            IsFreshPrePlayChoice(choice.Served, entry, autoplay, now, switching));
         var outcome = Decide(facts);
+
+        return new PlaybackInfoAssessment(
+            AskedAudio: askedAudio,
+            AskedSubtitle: askedSubtitle,
+            Repeat: repeat,
+            Switching: switching,
+            HasExplicit: hasExplicit,
+            DiffersFromChoice: differsFromChoice,
+            Outcome: outcome);
+    }
+
+    // Logs the outcome, works out the play's expected tracks and any manual change, registers the play (replacing the request's
+    // indices when the play accepts it), then remembers a pre-play manual choice and writes compatibility mode's selection.
+    private void ApplyOutcome(PlaybackInfoRequest request, PlaybackInfoChoice choice, PlaybackInfoAssessment assessment)
+    {
+        var config = request.Config;
+        var user = request.User;
+        var item = request.Item;
+        var client = request.Client;
+        var mode = request.Mode;
+        var entry = request.Entry;
+        var mediaSourceId = choice.MediaSourceId;
+        var choiceAudio = choice.ChoiceAudio;
+        var choiceSubtitle = choice.ChoiceSubtitle;
+        var askedAudio = assessment.AskedAudio;
+        var askedSubtitle = assessment.AskedSubtitle;
+        var repeat = assessment.Repeat;
+        var outcome = assessment.Outcome;
 
         if (config.DryRun)
         {
@@ -405,8 +581,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                 item.Name,
                 client,
                 mode,
-                askedAudio,
-                askedSubtitle,
+                request.ObservedAudio,
+                request.ObservedSubtitle,
                 choiceAudio,
                 choiceSubtitle,
                 outcome,
@@ -432,19 +608,19 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         }
         else
         {
-            expectedAudio = audioLeft ? null : askedAudio ?? (repeat ? entry!.ExpectedAudio : choiceAudio);
-            expectedSubtitle = subtitleLeft ? null : askedSubtitle ?? (repeat ? entry!.ExpectedSubtitle : choiceSubtitle);
+            expectedAudio = choice.AudioLeft ? null : askedAudio ?? (repeat ? entry!.ExpectedAudio : choiceAudio);
+            expectedSubtitle = choice.SubtitleLeft ? null : askedSubtitle ?? (repeat ? entry!.ExpectedSubtitle : choiceSubtitle);
         }
 
-        var trusted = outcome != PlaybackInfoOutcome.Replace && hasExplicit && differsFromChoice;
+        var trusted = outcome != PlaybackInfoOutcome.Replace && assessment.HasExplicit && assessment.DiffersFromChoice;
         var manualAudio = false;
         var manualSubtitle = false;
         int? previousAudio = null, previousSubtitle = null;
         if (outcome == PlaybackInfoOutcome.Manual)
         {
             // A stream the request didn't name didn't change.
-            previousAudio = askedAudio is null ? expectedAudio : repeat ? entry!.ExpectedAudio : served is not null ? servedAudio : choiceAudio;
-            previousSubtitle = askedSubtitle is null ? expectedSubtitle : repeat ? entry!.ExpectedSubtitle : served is not null ? servedSubtitle : choiceSubtitle;
+            previousAudio = askedAudio is null ? expectedAudio : repeat ? entry!.ExpectedAudio : choice.Served is not null ? choice.ServedAudio : choiceAudio;
+            previousSubtitle = askedSubtitle is null ? expectedSubtitle : repeat ? entry!.ExpectedSubtitle : choice.Served is not null ? choice.ServedSubtitle : choiceSubtitle;
             if (repeat)
             {
                 _logger.LogInformation(
@@ -471,7 +647,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
 
             manualAudio = askedAudio.HasValue && expectedAudio.HasValue && expectedAudio != previousAudio;
             manualSubtitle = askedSubtitle.HasValue && expectedSubtitle.HasValue
-                && (!previousSubtitle.HasValue || Sub(expectedSubtitle) != Sub(previousSubtitle));
+                && (!previousSubtitle.HasValue || TrackIndices.Sub(expectedSubtitle) != TrackIndices.Sub(previousSubtitle));
         }
         else if (outcome == PlaybackInfoOutcome.Trust && trusted && !repeat)
         {
@@ -479,20 +655,45 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             AddTrustedEntry(user, item, client, askedAudio, askedSubtitle, choiceAudio, choiceSubtitle);
         }
 
-        var accepted = Register(session, deviceId, client, user, item, source, sessionSnapshot, pendingSnapshot, repeat, switching, outcome, trusted, manualAudio, manualSubtitle, expectedAudio, expectedSubtitle, previousAudio, previousSubtitle, choiceAudio, choiceSubtitle, observedAudio, observedSubtitle, now, order,
+        var registration = new PlaybackInfoRegistration(
+            Session: request.Session,
+            DeviceId: request.DeviceId,
+            Client: client,
+            User: user,
+            Item: item,
+            Source: choice.Source,
+            SessionSnapshot: request.SessionSnapshot,
+            PendingSnapshot: request.PendingSnapshot,
+            Repeat: repeat,
+            Switching: assessment.Switching,
+            Outcome: outcome,
+            Trusted: trusted,
+            ManualAudio: manualAudio,
+            ManualSubtitle: manualSubtitle,
+            ExpectedAudio: expectedAudio,
+            ExpectedSubtitle: expectedSubtitle,
+            PreviousAudio: previousAudio,
+            PreviousSubtitle: previousSubtitle,
+            ChoiceAudio: choiceAudio,
+            ChoiceSubtitle: choiceSubtitle,
+            ObservedAudio: request.ObservedAudio,
+            ObservedSubtitle: request.ObservedSubtitle,
+            Now: request.Now,
+            Order: request.Order);
+        var accepted = Register(registration,
             (audio, subtitle) =>
             {
                 if (outcome == PlaybackInfoOutcome.Replace)
-                    Replace(args, dto, source, audio && subtitle && setSourceId ? mediaSourceId : null, !audioLeft && audio, !subtitleLeft && subtitle);
+                    Replace(request.Args, request.Dto, choice.Source, audio && subtitle && choice.SetSourceId ? mediaSourceId : null, !choice.AudioLeft && audio, !choice.SubtitleLeft && subtitle);
             });
 
         // A change during play is held on the play until it settles (Register); a pre-play choice is remembered now.
         if (outcome == PlaybackInfoOutcome.Manual && !repeat && ((manualAudio && accepted.Audio) || (manualSubtitle && accepted.Subtitle)))
         {
-            _recorder.Record(user, item, source,
+            _recorder.Record(user, item, choice.Source,
                 manualAudio && accepted.Audio ? expectedAudio : previousAudio,
                 manualSubtitle && accepted.Subtitle ? expectedSubtitle : previousSubtitle,
-                previousAudio, previousSubtitle, client, order);
+                previousAudio, previousSubtitle, client, request.Order);
         }
 
         if (config.CompatibilityMode && accepted.Audio && accepted.Subtitle)
@@ -504,35 +705,10 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     private static bool IsNewer(ManualChangeOrder order, ManualChangeOrder? previous) =>
         previous is { } value && order.Epoch == value.Epoch && order.Sequence > value.Sequence;
 
-    private (bool Audio, bool Subtitle) Register(
-        SessionInfo? session,
-        string? deviceId,
-        string? client,
-        User user,
-        BaseItem item,
-        MediaSourceInfo source,
-        PlayRecord? sessionSnapshot,
-        PlayRecord? pendingSnapshot,
-        bool repeat,
-        bool switching,
-        PlaybackInfoOutcome outcome,
-        bool trusted,
-        bool manualAudio,
-        bool manualSubtitle,
-        int? expectedAudio,
-        int? expectedSubtitle,
-        int? previousAudio,
-        int? previousSubtitle,
-        int? choiceAudio,
-        int? choiceSubtitle,
-        int? observedAudio,
-        int? observedSubtitle,
-        DateTime now,
-        ManualChangeOrder order,
-        Action<bool, bool> applyRequest)
+    private (bool Audio, bool Subtitle) Register(PlaybackInfoRegistration info, Action<bool, bool> applyRequest)
     {
-        var pending = session is null || switching;
-        var snapshot = pending ? pendingSnapshot : sessionSnapshot;
+        var pending = info.Session is null || info.Switching;
+        var snapshot = pending ? info.PendingSnapshot : info.SessionSnapshot;
         var acceptAudio = true;
         var acceptSubtitle = true;
         void Apply(PlayRecord r)
@@ -547,95 +723,95 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                     acceptSubtitle = false;
                     return;
                 }
-                acceptAudio = outcome == PlaybackInfoOutcome.Manual && manualAudio && r.ManualAudioOrder is not null
-                    ? IsNewer(order, r.ManualAudioOrder)
+                acceptAudio = info.Outcome == PlaybackInfoOutcome.Manual && info.ManualAudio && r.ManualAudioOrder is not null
+                    ? IsNewer(info.Order, r.ManualAudioOrder)
                     : r.ManualAudioRevision == snapshot.ManualAudioRevision;
-                acceptSubtitle = outcome == PlaybackInfoOutcome.Manual && manualSubtitle && r.ManualSubtitleOrder is not null
-                    ? IsNewer(order, r.ManualSubtitleOrder)
+                acceptSubtitle = info.Outcome == PlaybackInfoOutcome.Manual && info.ManualSubtitle && r.ManualSubtitleOrder is not null
+                    ? IsNewer(info.Order, r.ManualSubtitleOrder)
                     : r.ManualSubtitleRevision == snapshot.ManualSubtitleRevision;
             }
-            var sourceChanged = r.MediaSourceId is not null && !string.Equals(r.MediaSourceId, source.Id, StringComparison.OrdinalIgnoreCase);
-            if ((!repeat && !r.Playing && !((snapshot is null || supersededSnapshot) && r.PreparationOrder is not null)) || sourceChanged)
+            var sourceChanged = r.MediaSourceId is not null && !string.Equals(r.MediaSourceId, info.Source.Id, StringComparison.OrdinalIgnoreCase);
+            if ((!info.Repeat && !r.Playing && !((snapshot is null || supersededSnapshot) && r.PreparationOrder is not null)) || sourceChanged)
             {
                 r.ResetPlay();
             }
 
-            r.ExpireCommands(now);
-            if (repeat && !sourceChanged)
+            r.ExpireCommands(info.Now);
+            if (info.Repeat && !sourceChanged)
             {
-                if (acceptAudio) r.ObserveAudio(observedAudio, now);
+                if (acceptAudio) r.ObserveAudio(info.ObservedAudio, info.Now);
                 // A PlaybackInfo echo acknowledges that stream once. Advance the report baseline
                 // too, so its following progress report cannot turn the same echo into memory.
-                if (acceptAudio && r.IsAudioCommandEcho(observedAudio, now))
+                if (acceptAudio && r.IsAudioCommandEcho(info.ObservedAudio, info.Now))
                 {
                     r.ClearAudioCommand();
-                    r.LastReportedAudio = observedAudio;
+                    r.LastReportedAudio = info.ObservedAudio;
                 }
-                if (acceptSubtitle && r.IsSubtitleCommandEcho(observedSubtitle, now))
+                if (acceptSubtitle && r.IsSubtitleCommandEcho(info.ObservedSubtitle, info.Now))
                 {
                     r.ClearSubtitleCommand();
-                    r.LastReportedSubtitle = observedSubtitle;
+                    r.LastReportedSubtitle = info.ObservedSubtitle;
                 }
             }
 
-            r.ItemId = item.Id;
-            r.ItemName = item.Name;
-            r.UserId = user.Id;
-            r.Client = client ?? r.Client;
-            r.DeviceId = deviceId ?? r.DeviceId;
-            r.DeviceName = session?.DeviceName ?? r.DeviceName;
-            r.MediaSourceId = source.Id;
+            r.ItemId = info.Item.Id;
+            r.ItemName = info.Item.Name;
+            r.UserId = info.User.Id;
+            r.Client = info.Client ?? r.Client;
+            r.DeviceId = info.DeviceId ?? r.DeviceId;
+            r.DeviceName = info.Session?.DeviceName ?? r.DeviceName;
+            r.MediaSourceId = info.Source.Id;
             r.HasExpected = true;
             if (acceptAudio)
             {
-                r.ExpectedAudio = expectedAudio;
-                r.ChoiceAudio = choiceAudio;
+                r.ExpectedAudio = info.ExpectedAudio;
+                r.ChoiceAudio = info.ChoiceAudio;
             }
             if (acceptSubtitle)
             {
-                r.ExpectedSubtitle = expectedSubtitle;
-                r.ChoiceSubtitle = choiceSubtitle;
+                r.ExpectedSubtitle = info.ExpectedSubtitle;
+                r.ChoiceSubtitle = info.ChoiceSubtitle;
             }
-            r.Trusted |= trusted;
-            if (outcome == PlaybackInfoOutcome.Manual && ((manualAudio && acceptAudio) || (manualSubtitle && acceptSubtitle)))
+            r.Trusted |= info.Trusted;
+            if (info.Outcome == PlaybackInfoOutcome.Manual && ((info.ManualAudio && acceptAudio) || (info.ManualSubtitle && acceptSubtitle)))
             {
                 r.ManualChanged = true;
                 // Explicit PlaybackInfo picks and progress-report picks retire the same
                 // per-stream startup acknowledgement. Leave the other stream untouched.
                 // A change during play is held until it settles; a pre-play choice, remembered at once, replaces a held one.
-                if (manualAudio && acceptAudio)
+                if (info.ManualAudio && acceptAudio)
                 {
-                    r.ReportChoiceAudio = choiceAudio;
+                    r.ReportChoiceAudio = info.ChoiceAudio;
                     r.ManualAudioChanged = true;
                     r.ManualAudioRevision++;
-                    r.ManualAudioOrder = order;
-                    if (repeat) r.HoldAudioChange(expectedAudio, previousAudio, now, order);
+                    r.ManualAudioOrder = info.Order;
+                    if (info.Repeat) r.HoldAudioChange(info.ExpectedAudio, info.PreviousAudio, info.Now, info.Order);
                     else r.PendingAudio = null;
                 }
-                if (manualSubtitle && acceptSubtitle)
+                if (info.ManualSubtitle && acceptSubtitle)
                 {
-                    r.ReportChoiceSubtitle = choiceSubtitle.HasValue ? Sub(choiceSubtitle) : null;
+                    r.ReportChoiceSubtitle = TrackIndices.SubOrNull(info.ChoiceSubtitle);
                     r.ManualSubtitleChanged = true;
                     r.ManualSubtitleRevision++;
-                    r.ManualSubtitleOrder = order;
-                    r.LastSubtitleChangedAt = now;
-                    if (repeat) r.HoldSubtitleChange(expectedSubtitle, previousSubtitle, now, order);
+                    r.ManualSubtitleOrder = info.Order;
+                    r.LastSubtitleChangedAt = info.Now;
+                    if (info.Repeat) r.HoldSubtitleChange(info.ExpectedSubtitle, info.PreviousSubtitle, info.Now, info.Order);
                     else r.PendingSubtitle = null;
                 }
-                if (repeat)
+                if (info.Repeat)
                 {
                     // The progress reports that follow show the new tracks: not a second manual change.
-                    if (manualAudio && acceptAudio) r.LastReportedAudio = expectedAudio;
-                    if (manualSubtitle && acceptSubtitle) r.LastReportedSubtitle = expectedSubtitle;
-                    r.LastProgressAt = now;
+                    if (info.ManualAudio && acceptAudio) r.LastReportedAudio = info.ExpectedAudio;
+                    if (info.ManualSubtitle && acceptSubtitle) r.LastReportedSubtitle = info.ExpectedSubtitle;
+                    r.LastProgressAt = info.Now;
                 }
             }
             applyRequest(acceptAudio, acceptSubtitle);
         }
 
-        if (session is not null || !string.IsNullOrEmpty(deviceId))
+        if (info.Session is not null || !string.IsNullOrEmpty(info.DeviceId))
         {
-            if (!_registry.TryUpdatePlaybackInfo(session?.Id, deviceId, client, item.Id, user.Id, sessionSnapshot, pendingSnapshot, pending, source.Id, order, Apply))
+            if (!_registry.TryUpdatePlaybackInfo(info.Session?.Id, info.DeviceId, info.Client, info.Item.Id, info.User.Id, info.SessionSnapshot, info.PendingSnapshot, pending, info.Source.Id, info.Order, Apply))
                 return (false, false);
         }
         else
@@ -781,7 +957,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             }
 
             var app = string.IsNullOrWhiteSpace(client) ? "the app" : client;
-            _activity.Add(new ActivityEntry(DateTime.UtcNow, ActivityKinds.ManualTrusted, user.Id, item.Id, "Kept the tracks " + app + " asked for on " + item.Name, details));
+            _activity.Add(new ActivityEntry(_registry.Now, ActivityKinds.ManualTrusted, user.Id, item.Id, "Kept the tracks " + app + " asked for on " + item.Name, details));
         }
         catch (Exception ex)
         {

@@ -43,6 +43,8 @@ namespace Jellyfin.Plugin.Babelfin.Api;
 /// <item><c>Me/Overrides</c> with scope library is a 400 (library settings live in <c>Me/Settings</c>'s libraries list); a collection override for an
 /// episode or season also accepts a collection that holds its series. <c>PUT</c> counts only entries with explicit settings against the cap of
 /// <see cref="SettingsValidator.MaxOverrides"/> (remembered track changes are not capped), so a person whose remembered changes fill it can still save one.
+/// An entry left with neither explicit settings nor a remembered track change has no effect and is never stored, whether it comes from <c>PUT Me/Overrides</c>
+/// (the existing entry goes), <c>PUT Me/Settings</c> or <c>POST Me/Import</c>.
 /// <c>DELETE</c> removes an entry stored under exactly the id and scope named, by that id alone and with no item lookup: the overrides list shows entries of
 /// items that are gone or hidden, of collections (their rows carry no <c>collectionId</c>) and of a type the scope no longer fits. Only when nothing is stored
 /// under that id and scope is the item looked up and the scope resolved from it, as for <c>PUT</c> (an item that can't be found, with nothing stored, is a 404; one that is found with nothing stored is a 204).
@@ -73,7 +75,7 @@ namespace Jellyfin.Plugin.Babelfin.Api;
 /// changes (entries holding only a remembered change are left out). <c>POST Me/Import</c> runs the same preparation, validation and access checks as
 /// <c>PUT Me/Settings</c>; the locks, seed, record of Jellyfin changes and remembered changes are never taken from the body (an export from another server
 /// whose ids don't exist here is a 400 listing them, as for a PUT).</item>
-/// <item><c>GET Me/Activity</c> returns the person's own entries, newest first: 50 by default, at most 200.</item>
+/// <item><c>GET Me/Activity</c> returns the person's own entries, newest first: 50 by default, at most 200; <c>kind</c> keeps only entries of that kind.</item>
 /// </list>
 /// </remarks>
 [ApiController]
@@ -84,6 +86,13 @@ namespace Jellyfin.Plugin.Babelfin.Api;
 [ProducesResponseType(StatusCodes.Status409Conflict)]
 public class MeController : ControllerBase
 {
+    /// <summary>
+    /// The largest request body the person's write routes accept (<c>PUT Me/Settings</c>, <c>POST Me/Import</c>, <c>PUT Me/Overrides/{itemId}</c>), in bytes.
+    /// The settings pages send the whole document, remembered track changes included (they are not capped), so this leaves room for many thousands of
+    /// remembered entries and the expected values, while a hand-made body can no longer occupy the store's lock with an unbounded override list.
+    /// </summary>
+    internal const long MaxPersonBodyBytes = 8 * 1024 * 1024;
+
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
     private readonly ICollectionManager _collectionManager;
@@ -157,6 +166,7 @@ public class MeController : ControllerBase
     /// <returns>The settings view after saving.</returns>
     /// <param name="fields">Optional comma-separated editable leaf paths; omitted keeps the legacy full-save contract.</param>
     [HttpPut("Settings")]
+    [RequestSizeLimit(MaxPersonBodyBytes)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -176,6 +186,7 @@ public class MeController : ControllerBase
     /// <param name="settings">The file's content.</param>
     /// <returns>The settings view after saving.</returns>
     [HttpPost("Import")]
+    [RequestSizeLimit(MaxPersonBodyBytes)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -211,11 +222,12 @@ public class MeController : ControllerBase
 
     /// <summary>Gets the person's own activity entries, newest first.</summary>
     /// <param name="limit">At most this many (default 50, at most 200).</param>
+    /// <param name="kind">Only this kind ("override-created", "correction-sent", "settings-changed"…), as for <c>GET Admin/Activity</c>.</param>
     /// <returns>The entries.</returns>
     [HttpGet("Activity")]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public ActionResult<IReadOnlyList<ActivityEntry>> GetActivity([FromQuery] int? limit)
+    public ActionResult<IReadOnlyList<ActivityEntry>> GetActivity([FromQuery] int? limit, [FromQuery] string? kind = null)
     {
         var user = CurrentUser();
         if (user is null)
@@ -224,7 +236,8 @@ public class MeController : ControllerBase
         }
 
         var count = Math.Clamp(limit ?? 50, 1, 200);
-        IReadOnlyList<ActivityEntry> entries = _activity?.Query(count, null, user.Id) ?? Array.Empty<ActivityEntry>();
+        var filterKind = string.IsNullOrWhiteSpace(kind) ? null : kind.Trim();
+        IReadOnlyList<ActivityEntry> entries = _activity?.Query(count, filterKind, user.Id) ?? Array.Empty<ActivityEntry>();
         return Ok(entries);
     }
 
@@ -236,7 +249,7 @@ public class MeController : ControllerBase
     {
         var user = CurrentUser();
         if (user is null) return Unauthorized();
-        var report = OverridePruner.Prune(_store, _libraryManager, user.Id, after,
+        var report = MissingItemReporter.Report(_store, _libraryManager, user.Id, after,
             HttpContext?.RequestAborted ?? default, services: HttpContext?.RequestServices);
         return Ok(report);
     }
@@ -277,6 +290,7 @@ public class MeController : ControllerBase
     /// <param name="collectionId">The collection, for scope collection.</param>
     /// <returns>The stored override.</returns>
     [HttpPut("Overrides/{itemId}")]
+    [RequestSizeLimit(MaxPersonBodyBytes)]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
@@ -292,7 +306,7 @@ public class MeController : ControllerBase
         var effectiveScope = scope ?? OverrideScope.Title;
         if (effectiveScope == OverrideScope.Library)
         {
-            return BadRequest(new ApiProblem("Library settings are saved with Me/Settings (libraries), not as an override.", Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem("Library settings are saved with Me/Settings (libraries), not as an override.", Array.Empty<ValidationError>()) { Code = "invalid-override-scope" });
         }
 
         var target = ResolveTarget(user, itemId, effectiveScope, collectionId);
@@ -321,7 +335,7 @@ public class MeController : ControllerBase
         });
         if (!saved)
         {
-            return BadRequest(new ApiProblem($"At most {SettingsValidator.MaxOverrides} overrides are allowed.", Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem($"At most {SettingsValidator.MaxOverrides} overrides are allowed.", Array.Empty<ValidationError>()) { Code = "override-limit" });
         }
 
         Record(user, $"You changed your settings for {target.Name}", target.Id, Scope(effectiveScope));
@@ -352,7 +366,7 @@ public class MeController : ControllerBase
         var effectiveScope = scope ?? OverrideScope.Title;
         if (effectiveScope == OverrideScope.Library)
         {
-            return BadRequest(new ApiProblem("Library settings are saved with Me/Settings (libraries), not as an override.", Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem("Library settings are saved with Me/Settings (libraries), not as an override.", Array.Empty<ValidationError>()) { Code = "invalid-override-scope" });
         }
 
         Target target;
@@ -484,7 +498,7 @@ public class MeController : ControllerBase
         if (OverrideTargets.For(kind, item.Id, seriesId) is not { } key)
         {
             var message = OverrideTargets.IsSupported(kind) ? "This item has no series." : "Overrides are for shows and movies only.";
-            return BadRequest(new ApiProblem(message, Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem(message, Array.Empty<ValidationError>()) { Code = "invalid-override-target" });
         }
 
         var target = key.Id == item.Id ? item : LibraryQueries.Read(() => _libraryManager.GetItemById<BaseItem>(key.Id, user));
@@ -537,7 +551,7 @@ public class MeController : ControllerBase
 
         if (request is null)
         {
-            return BadRequest(new ApiProblem("The languages are missing.", Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem("The languages are missing.", Array.Empty<ValidationError>()) { Code = "missing-settings" });
         }
 
         if (request.Scope == OverrideScope.Library)
@@ -588,7 +602,7 @@ public class MeController : ControllerBase
             return doc;
         }))
         {
-            return BadRequest(new ApiProblem($"At most {SettingsValidator.MaxBurnedIn} burned-in flags are allowed.", Array.Empty<ValidationError>()));
+            return BadRequest(new ApiProblem($"At most {SettingsValidator.MaxBurnedIn} burned-in flags are allowed.", Array.Empty<ValidationError>()) { Code = "burned-in-limit" });
         }
         Record(user, $"You flagged burned-in subtitles on {target.Name}", target.Id, Scope(request.Scope));
         return Ok(flag);
@@ -728,84 +742,29 @@ public class MeController : ControllerBase
             return Unauthorized();
         }
 
-        PersonStorageAccess.Require(_store, user.Id, writing: true);
-
-        if (settings is null)
-        {
-            return BadRequest(new ApiProblem(import ? "The file is empty." : "The settings are missing.", Array.Empty<ValidationError>()));
-        }
-
-        if (fields is null && ControllerContext.HttpContext?.Request.Query.ContainsKey("fields") == true) fields = string.Empty;
-        if (!SettingsIntent.TryParse(fields, admin: false, server: false, out var intent, out var intentError))
-            return BadRequest(intentError);
-        intent?.ReadExpected(ControllerContext.HttpContext?.Request, expectedValues);
-        var intentSnapshot = intent is null ? null : GetOrSeed(user);
-        if (intent is not null)
-        {
-            settings = intent.Apply(intentSnapshot!, settings);
-            keepOverrides = true; // Neither reference list is part of field intent; keep it exactly as stored.
-        }
-
-        if (!keepOverrides && settings.BurnedIn?.Any(b => b is not null && b.Scope == OverrideScope.Library) == true)
-        {
-            return LibraryScopeForbidden();
-        }
-
-        if (import)
-        {
-            var structureErrors = ImportStructure.Validate(settings);
-            if (structureErrors.Count > 0)
-                return BadRequest(new ApiProblem("The import file is not valid.", structureErrors));
-        }
-
-        SettingsValidator.PreparePerson(settings);
-        if (import)
-        {
-            PersonDocuments.StripForImport(settings);
-            if (settings.SchemaVersion < PersonSettings.CurrentSchemaVersion)
-            {
-                // The local archives stay server-owned; legacy fields from a personal import must never become active again.
-                PersonStore.Migrate(settings);
-            }
-        }
-
-        if (keepOverrides)
-        {
-            // This page saves neither overrides nor burned-in flags. Ignore both before validation and access checks.
-            settings.Overrides = new List<ItemOverride>();
-            settings.BurnedIn = new List<BurnedInFlag>();
-        }
-
-        var errors = intent is null ? SettingsValidator.ValidatePerson(settings, EngineServices.Current.Languages, includeLocks: false)
-            : intent.Validate(settings, EngineServices.Current.Languages, includeLocks: false, intentSnapshot);
-        if (errors.Count > 0)
-        {
-            return BadRequest(new ApiProblem("The settings are not valid.", errors));
-        }
-
-        // The ids already stored are not checked again, so the access check can use the copy read here; it is slow (library lookups) and stays outside the store's lock.
-        var stored = intentSnapshot ?? GetOrSeed(user);
-        var hidden = PersonDocuments.InaccessibleIds(_libraryManager, intent?.ReferencesToCheck(settings) ?? settings, user, stored);
-        if (hidden.Count > 0)
-        {
-            return BadRequest(new ApiProblem("Some items can't be found.", Array.Empty<ValidationError>(), hidden));
-        }
-
-        // Merged into the document the store holds when its lock is taken, not into the copy read above: an override removed, a "remove all" or a recorded track
-        // change landing in between is neither undone nor lost.
-        MergeResult saved;
-        try
-        {
-            saved = PersonDocuments.SaveMerged(_store, stored, settings, takeLocks: false, user, keepOverrides, intent, preserveAbsentLists: !import, requestBody: requestBody);
-        }
-        catch (SettingsConflictException conflict) when (IsAdminActor(conflict.Problem.LastChangedBy))
-        {
-            throw new SettingsConflictException(conflict.Problem with { LastChangedBy = "admin", LastChangedByName = null });
-        }
-        _resolver.Invalidate(user.Id);
-        Record(user, import ? "Your Babelfin settings were imported" : "You changed your Babelfin settings");
-        await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, saved.Before, saved.Merged).ConfigureAwait(false);
-        return Ok(BuildView(user));
+        var rules = new PersonSaveRules(
+            Admin: false,
+            Import: import,
+            LibraryScopeRefusal: LibraryScopeForbidden,
+            HiddenItemsMessage: "Some items can't be found.",
+            HideAdminActor: true,
+            ActivityText: import ? "Your Babelfin settings were imported" : "You changed your Babelfin settings");
+        return await PersonSettingsSave.SaveAsync(
+            _store,
+            _libraryManager,
+            _resolver,
+            _rememberFlags,
+            user,
+            ControllerContext.HttpContext?.Request,
+            () => GetOrSeed(user),
+            text => Record(user, text),
+            _ => BuildView(user),
+            rules,
+            settings,
+            keepOverrides,
+            fields,
+            expectedValues,
+            requestBody).ConfigureAwait(false);
     }
 
     private MeSettingsResponse BuildView(JellyfinUser user)
@@ -835,7 +794,7 @@ public class MeController : ControllerBase
         return copy;
     }
 
-    private static bool IsAdminActor(string? actor) => actor?.StartsWith("admin:", StringComparison.OrdinalIgnoreCase) == true;
+    internal static bool IsAdminActor(string? actor) => actor?.StartsWith("admin:", StringComparison.OrdinalIgnoreCase) == true;
 
     private ObjectResult LibraryScopeForbidden()
         => StatusCode(StatusCodes.Status403Forbidden, new ApiProblem("Only an admin can flag a whole library.", Array.Empty<ValidationError>()) { Code = "forbidden" });
@@ -862,7 +821,7 @@ public class MeController : ControllerBase
                 };
                 if (targetId == Guid.Empty)
                 {
-                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("This item has no season.", Array.Empty<ValidationError>())));
+                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("This item has no season.", Array.Empty<ValidationError>()) { Code = "invalid-override-target" }));
                 }
 
                 break;
@@ -876,19 +835,19 @@ public class MeController : ControllerBase
                 };
                 if (targetId == Guid.Empty)
                 {
-                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("This item has no series.", Array.Empty<ValidationError>())));
+                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("This item has no series.", Array.Empty<ValidationError>()) { Code = "invalid-override-target" }));
                 }
 
                 break;
             case OverrideScope.Collection:
                 if (collectionId is not { } wanted || wanted == Guid.Empty)
                 {
-                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("Name the collection with collectionId.", Array.Empty<ValidationError>())));
+                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("Name the collection with collectionId.", Array.Empty<ValidationError>()) { Code = "invalid-collection-target" }));
                 }
 
                 if (!(item is BoxSet && item.Id == wanted) && !CollectionsHolding(user, item).Contains(wanted))
                 {
-                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("This item is not in that collection.", Array.Empty<ValidationError>())));
+                    return new Target(Guid.Empty, null, BadRequest(new ApiProblem("This item is not in that collection.", Array.Empty<ValidationError>()) { Code = "invalid-collection-target" }));
                 }
 
                 targetId = wanted;
@@ -919,518 +878,4 @@ public class MeController : ControllerBase
     }
 
     private sealed record Target(Guid Id, string? Name, ActionResult? Error);
-}
-
-/// <summary>What <see cref="PersonDocuments.SaveMerged"/> did.</summary>
-/// <param name="Before">The document the store held when the update ran (what the save replaced).</param>
-/// <param name="Merged">The document that was stored.</param>
-internal sealed record MergeResult(PersonSettings Before, PersonSettings Merged);
-
-/// <summary>Helpers shared by the person and admin endpoints: seeding, merging a body into the stored document, access checks, library views.</summary>
-internal static class PersonDocuments
-{
-    /// <summary>Seeds a document from the person's Jellyfin preferences (the same seed the resolver uses).</summary>
-    /// <param name="user">The person.</param>
-    /// <param name="serverConfiguration">The server configuration, when available.</param>
-    /// <returns>The seeded document.</returns>
-    internal static PersonSettings Seed(JellyfinUser user, IServerConfigurationManager? serverConfiguration)
-        => PersonSeeder.Seed(SeedInputs.FromUser(user, serverConfiguration?.Configuration.PreferredMetadataLanguage), EngineServices.Current.Languages);
-
-    /// <summary>
-    /// Builds the document to store from the stored one and a prepared, validated body: the editable parts come from the body;
-    /// the id, name, schema, seed facts and remembered manual changes from storage (and the locks too unless <paramref name="takeLocks"/>).
-    /// With <paramref name="keepOverrides"/> the overrides and burned-in flags are the stored ones too, exactly as stored: the body's are not taken.
-    /// </summary>
-    /// <param name="stored">The stored document.</param>
-    /// <param name="incoming">The body.</param>
-    /// <param name="takeLocks">True when the admin edits the person (locks come from the body).</param>
-    /// <param name="user">The person.</param>
-    /// <param name="keepOverrides">True when a page saves its settings without touching overrides (<c>?keepOverrides=true</c>): the stored overrides, with their remembered track changes, are kept as they are.</param>
-    /// <returns>The document to save.</returns>
-    /// <param name="preserveAbsentLists">True for legacy PUT: omitted reference lists remain exactly as stored.</param>
-    internal static PersonSettings Merge(PersonSettings stored, PersonSettings incoming, bool takeLocks, JellyfinUser user, bool keepOverrides = false, bool preserveAbsentLists = false, JsonElement? requestBody = null)
-    {
-        bool Has(string name) => requestBody is null || requestBody.Value.EnumerateObject().Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-        var now = DateTime.UtcNow;
-        // Server-owned fields, including retired snapshots and migration notes, stay on the stored clone.
-        var result = stored.Clone();
-        result.SchemaVersion = PersonSettings.CurrentSchemaVersion;
-        result.UserId = user.Id;
-        result.UserName = user.Username;
-        if (Has("Enabled")) result.Enabled = incoming.Enabled;
-        if (Has("UseEverydayEverywhere")) result.UseEverydayEverywhere = incoming.UseEverydayEverywhere;
-        if (Has("PerLibrary")) result.PerLibrary = incoming.PerLibrary;
-        if (Has("HandleNextEpisode")) result.HandleNextEpisode = incoming.HandleNextEpisode;
-        if (Has("Everyday")) result.Everyday = incoming.Everyday.Clone();
-        if (Has("Libraries")) result.Libraries = incoming.Libraries.Select(l => l.Clone()).ToList();
-        if (Has("SmartRules")) result.SmartRules = incoming.SmartRules.Select(r => r.Clone()).ToList();
-        if (Has("CollectionOrder")) result.CollectionOrder = incoming.CollectionOrder.ToList();
-        if (takeLocks && Has("Locks"))
-        {
-            result.Locks = incoming.Locks.Clone();
-        }
-
-        if (!keepOverrides && (!preserveAbsentLists || incoming.OverridesPresent))
-        {
-            var overrides = new List<ItemOverride>();
-            foreach (var o in incoming.Overrides)
-            {
-                var copy = o.Clone();
-                var id = Guid.Parse(o.ItemId);
-                copy.ItemId = id.ToString("N");
-                var old = stored.FindOverride(id);
-                copy.Manual = OverrideEdits.AfterSettingsChange(old?.Settings, copy.Settings, old?.Manual);
-                copy.UpdatedAt = old is not null && SameJson(old.Settings, o.Settings) && old.Scope == o.Scope ? old.UpdatedAt : now;
-                overrides.Add(copy);
-            }
-
-            foreach (var old in stored.Overrides.Where(o => o.Manual is not null))
-            {
-                if (Guid.TryParse(old.ItemId, out var id) && !overrides.Any(o => PersonSettings.SameId(o.ItemId, id)))
-                {
-                    var kept = old.Clone();
-                    kept.Settings = new SettingsLayer();
-                    kept.Manual = OverrideEdits.AfterSettingsChange(old.Settings, kept.Settings, old.Manual);
-                    if (kept.Manual is not null)
-                    {
-                        overrides.Add(kept);
-                    }
-                }
-            }
-
-            result.Overrides = overrides;
-        }
-
-        result.BurnedIn = keepOverrides || (preserveAbsentLists && !incoming.BurnedInPresent) ? stored.BurnedIn.Select(b => b.Clone()).ToList() : incoming.BurnedIn.Select(b =>
-        {
-            var copy = b.Clone();
-            var id = Guid.Parse(b.ItemId);
-            copy.ItemId = id.ToString("N");
-            var old = stored.BurnedIn.FirstOrDefault(x => PersonSettings.SameId(x.ItemId, id) && x.Scope == b.Scope);
-            copy.SetAt = old?.SetAt ?? now;
-            copy.SetBy = user.Id.ToString("N");
-            return copy;
-        }).ToList();
-
-        result.Seed ??= new SeedRecord { SeededAt = now };
-        if (incoming.Seed is { } seed)
-        {
-            result.Seed.Confirmed = seed.Confirmed;
-        }
-
-        return result;
-    }
-
-    /// <summary>
-    /// Saves a prepared, validated body as one step under the store's lock (<see cref="IPersonStore.Update"/>): <see cref="Merge"/> runs on the document the store
-    /// holds when the update runs, not on a copy read before the body was checked, so an override removed, a "remove all" or a track change recorded in between
-    /// is neither undone nor lost by this save. The merge is pure (it reads the body and the stored document and calls nothing else); the activity entry, the
-    /// remember flags and the resolver's cache are the caller's to deal with afterwards, outside the lock.
-    /// </summary>
-    /// <param name="store">The store.</param>
-    /// <param name="readEarlier">The document read before the body was checked; used only when the person's document is gone when the update runs.</param>
-    /// <param name="incoming">The body.</param>
-    /// <param name="takeLocks">True when the admin edits the person (locks come from the body).</param>
-    /// <param name="user">The person.</param>
-    /// <param name="keepOverrides">True to keep the stored overrides exactly (see <see cref="Merge"/>).</param>
-    /// <returns>The document the update replaced and the one it stored.</returns>
-    /// <param name="intent">Optional explicit field intent applied to the latest document under the update lock.</param>
-    /// <param name="preserveAbsentLists">True for legacy PUT: omitted reference lists remain exactly as stored.</param>
-    internal static MergeResult SaveMerged(IPersonStore store, PersonSettings readEarlier, PersonSettings incoming, bool takeLocks, JellyfinUser user, bool keepOverrides, SettingsIntent? intent = null, bool preserveAbsentLists = false, JsonElement? requestBody = null)
-    {
-        var before = readEarlier;
-        PersonSettings? merged = null;
-        PersonStorageAccess.Update(store, user.Id, current =>
-        {
-            PersonStorageAccess.RequireSnapshot(readEarlier, current);
-            before = current ?? readEarlier;
-            intent?.CheckExpected(before);
-            var body = intent?.Apply(before, incoming) ?? incoming;
-            merged = Merge(before, body, takeLocks, user, keepOverrides || intent is not null, preserveAbsentLists, intent is null ? requestBody : null);
-            if (intent is not null)
-            {
-                var errors = intent.Validate(merged, EngineServices.Current.Languages, takeLocks, before);
-                if (errors.Count > 0) throw new SettingsValidationException(new ApiProblem("The settings are not valid.", errors));
-            }
-            // Preserve flags added, removed or changed after validation began. Dedicated flag endpoints are independent writers.
-            foreach (var flag in readEarlier.BurnedIn.Concat(before.BurnedIn))
-            {
-                bool SameKey(BurnedInFlag b) => b.Scope == flag.Scope && (Guid.TryParse(flag.ItemId, out var id) ? PersonSettings.SameId(b.ItemId, id) : b.ItemId == flag.ItemId);
-                var earlier = readEarlier.BurnedIn.FirstOrDefault(SameKey);
-                var latest = before.BurnedIn.FirstOrDefault(SameKey);
-                if (JsonSerializer.Serialize(earlier, BabelfinJson.Options) == JsonSerializer.Serialize(latest, BabelfinJson.Options)) continue;
-                merged.BurnedIn.RemoveAll(b => SameKey(b));
-                if (latest is not null) merged.BurnedIn.Add(latest.Clone());
-            }
-            if (merged.BurnedIn.Count > SettingsValidator.MaxBurnedIn && merged.BurnedIn.Count > before.BurnedIn.Count)
-                throw new PersonStorageConflictException("Burned-in flags changed while these settings were being saved. Reload the settings and retry.", "burned-in-conflict");
-            return merged;
-        }, explicitly: true);
-        return new MergeResult(before, merged ?? throw new InvalidOperationException("The store did not run the change"));
-    }
-
-    /// <summary>Applies the next-episode preference only while the server and person are enabled; disabling restores Jellyfin's flags.</summary>
-    /// <returns>False when the flags service throws or a requested restoration leaves its undo record, so multi-person operations can report partial failure.</returns>
-    internal static async Task<bool> SyncRememberFlagsAsync(IRememberFlags? flags, JellyfinUser user, PersonSettings? before, PersonSettings after, IPersonStore? store = null)
-    {
-        var wasOn = before is { Enabled: true, HandleNextEpisode: true };
-        var recorded = before?.JellyfinChanges is not null;
-        var isOn = Plugin.Instance?.Configuration.Enabled != false && after.Enabled && after.HandleNextEpisode;
-        if (flags is null)
-        {
-            return true;
-        }
-
-        try
-        {
-            if (isOn && (!wasOn || !recorded))
-            {
-                await flags.ApplyAsync(user, CancellationToken.None).ConfigureAwait(false);
-            }
-            else if (!isOn && (wasOn || recorded))
-            {
-                await flags.RestoreAsync(user, CancellationToken.None).ConfigureAwait(false);
-                // The production service logs failures and keeps the undo record instead of throwing.
-                if (store?.TryGet(user.Id)?.JellyfinChanges is not null)
-                {
-                    return false;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // The service logs its own failures; a save never fails over Jellyfin's flags.
-            return false;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// The body of a copy from one person to another: the source's everyday layer, "everyday everywhere", libraries, smart rules, overrides' explicit
-    /// settings and collection order; the target's own switches, burned-in flags and seed. Remembered changes and locks never travel.
-    /// </summary>
-    /// <param name="source">The source document.</param>
-    /// <param name="target">The target's stored document.</param>
-    /// <returns>A body for <see cref="Merge"/>.</returns>
-    internal static PersonSettings ForCopy(PersonSettings source, PersonSettings target)
-    {
-        var body = source.Clone();
-        body.UserId = target.UserId;
-        body.UserName = target.UserName;
-        body.Enabled = target.Enabled;
-        body.HandleNextEpisode = target.HandleNextEpisode;
-        body.JellyfinChanges = null;
-        body.Seed = null;
-        body.Locks = new SettingsLayer();
-        body.BurnedIn = target.BurnedIn.Select(b => b.Clone()).ToList();
-        body.Overrides = body.Overrides.Where(o => o.Settings is not null && !o.Settings.IsEmpty).ToList();
-        foreach (var o in body.Overrides)
-        {
-            o.Manual = null;
-        }
-
-        return body;
-    }
-
-    /// <summary>Removes the overrides, collection-order entries and library layers a person can't see (or whose ids aren't ids) from a body.</summary>
-    /// <param name="libraryManager">The library manager.</param>
-    /// <param name="body">The prepared body (changed in place).</param>
-    /// <param name="user">The person the check runs as.</param>
-    /// <returns>The ids removed.</returns>
-    internal static IReadOnlyList<string> DropInaccessible(ILibraryManager libraryManager, PersonSettings body, JellyfinUser user)
-    {
-        var cache = new Dictionary<Guid, bool>();
-        var dropped = new List<string>();
-        bool Visible(string? value)
-        {
-            if (!Guid.TryParse(value, out var id) || id == Guid.Empty)
-            {
-                return false;
-            }
-
-            if (!cache.TryGetValue(id, out var visible))
-            {
-                visible = LibraryQueries.Read(() => libraryManager.GetItemById<BaseItem>(id, user) is not null);
-                cache[id] = visible;
-            }
-
-            return visible;
-        }
-
-        void Note(string? value)
-        {
-            if (value is not null && !dropped.Contains(value, StringComparer.OrdinalIgnoreCase))
-            {
-                dropped.Add(value);
-            }
-        }
-
-        foreach (var o in body.Overrides.Where(o => !Visible(o.ItemId)).ToList())
-        {
-            Note(o.ItemId);
-            body.Overrides.Remove(o);
-        }
-
-        foreach (var c in body.CollectionOrder.Where(c => !Visible(c)).ToList())
-        {
-            Note(c);
-            body.CollectionOrder.Remove(c);
-        }
-
-        foreach (var l in body.Libraries.Where(l => !Visible(l.LibraryId)).ToList())
-        {
-            Note(l.LibraryId);
-            body.Libraries.Remove(l);
-        }
-
-        return dropped;
-    }
-
-    /// <summary>A person's document as their own export shows it: no locks, no seed facts, no record of Jellyfin changes, no remembered track changes.</summary>
-    /// <param name="stored">The stored document.</param>
-    /// <returns>A copy for export.</returns>
-    internal static PersonSettings ForExport(PersonSettings stored)
-    {
-        var copy = stored.Clone();
-        copy.Locks = new SettingsLayer();
-        copy.Seed = null;
-        copy.JellyfinChanges = null;
-        copy.Overrides = copy.Overrides.Where(o => o.Settings is not null && !o.Settings.IsEmpty).ToList();
-        foreach (var o in copy.Overrides)
-        {
-            o.Manual = null;
-        }
-
-        return copy;
-    }
-
-    /// <summary>Clears what an imported body may never set: the admin's locks, the seed, the record of Jellyfin changes and remembered track changes.</summary>
-    /// <param name="settings">The prepared body (changed in place).</param>
-    internal static void StripForImport(PersonSettings settings)
-    {
-        settings.Locks = new SettingsLayer();
-        settings.Seed = null;
-        settings.JellyfinChanges = null;
-        foreach (var o in settings.Overrides)
-        {
-            o.Manual = null;
-        }
-    }
-
-    /// <summary>Removes the remembered track change from an override, and the override itself when no explicit setting is left.</summary>
-    /// <param name="doc">The document (changed in place).</param>
-    /// <param name="itemId">The override's id.</param>
-    /// <param name="now">The time (UTC).</param>
-    /// <returns>True when something was removed.</returns>
-    internal static bool RemoveManual(PersonSettings doc, Guid itemId, DateTime now)
-    {
-        var entry = doc.FindOverride(itemId);
-        if (entry?.Manual is null)
-        {
-            return false;
-        }
-
-        entry.Manual = null;
-        if (entry.Settings is null || entry.Settings.IsEmpty)
-        {
-            doc.Overrides.Remove(entry);
-        }
-        else
-        {
-            entry.UpdatedAt = now;
-        }
-
-        return true;
-    }
-
-    /// <summary>
-    /// A copy of the stored document with an explicit override set for one item: the entry stored under that id gets the settings, scope and name (a remembered
-    /// track change on unchanged audio/subtitle fields stays), or one is added. Only entries with explicit settings count against <see cref="SettingsValidator.MaxOverrides"/>; remembered
-    /// track changes are not capped, so they never use it up.
-    /// </summary>
-    /// <param name="stored">The stored document (not changed).</param>
-    /// <param name="itemId">The id the override is stored under.</param>
-    /// <param name="scope">The override's scope.</param>
-    /// <param name="name">The item's name as the person sees it.</param>
-    /// <param name="layer">The explicit settings (copied).</param>
-    /// <param name="now">The time (UTC).</param>
-    /// <param name="saved">The entry as it is in the copy, or null when the cap refused it.</param>
-    /// <returns>The copy to save, or null when the person already has the most explicit overrides and this one would add another.</returns>
-    internal static PersonSettings? WithOverride(PersonSettings stored, Guid itemId, OverrideScope scope, string? name, SettingsLayer layer, DateTime now, out ItemOverride? saved)
-    {
-        var doc = stored.Clone();
-        var existing = doc.FindOverride(itemId);
-        var addsExplicit = existing is null || (existing.Settings is not { IsEmpty: false } && !layer.IsEmpty);
-        if (addsExplicit && doc.Overrides.Count(o => o.Settings is { IsEmpty: false }) >= SettingsValidator.MaxOverrides)
-        {
-            saved = null;
-            return null;
-        }
-
-        if (existing is null)
-        {
-            existing = new ItemOverride { ItemId = itemId.ToString("N") };
-            doc.Overrides.Add(existing);
-        }
-
-        existing.Scope = scope;
-        existing.Name = name;
-        existing.Manual = OverrideEdits.AfterSettingsChange(existing.Settings, layer, existing.Manual);
-        existing.Settings = layer.Clone();
-        existing.UpdatedAt = now;
-        saved = existing;
-        return doc;
-    }
-
-    /// <summary>A copy of the stored document without any override: no explicit settings and no remembered track changes.</summary>
-    /// <param name="stored">The stored document, or null when the person has none.</param>
-    /// <returns>The copy to save, or null when there was no override to remove.</returns>
-    internal static PersonSettings? WithoutOverrides(PersonSettings? stored)
-    {
-        if (stored is null || stored.Overrides.Count == 0)
-        {
-            return null;
-        }
-
-        var copy = stored.Clone();
-        copy.Overrides.Clear();
-        return copy;
-    }
-
-    /// <summary>A copy of the stored document without one override (its explicit settings and its remembered track change both go).</summary>
-    /// <param name="stored">The stored document, or null when the person has none.</param>
-    /// <param name="itemId">The id the override is stored under.</param>
-    /// <param name="removed">The override that was removed (the stored one), or null.</param>
-    /// <returns>The copy to save, or null when the person has no override under that id.</returns>
-    internal static PersonSettings? WithoutOverride(PersonSettings? stored, Guid itemId, out ItemOverride? removed)
-    {
-        removed = stored?.FindOverride(itemId);
-        if (stored is null || removed is null)
-        {
-            return null;
-        }
-
-        var copy = stored.Clone();
-        copy.Overrides.RemoveAll(o => PersonSettings.SameId(o.ItemId, itemId));
-        return copy;
-    }
-
-    /// <summary>
-    /// The ids a body names that the person can't see (or that aren't ids): overrides, burned-in flags, collection order, library layers.
-    /// Ids the stored document already holds are not checked again, so an item deleted or hidden later never stops the person saving.
-    /// </summary>
-    /// <param name="libraryManager">The library manager.</param>
-    /// <param name="settings">The prepared body.</param>
-    /// <param name="user">The person the check runs as.</param>
-    /// <param name="stored">The stored document, or null to check every id.</param>
-    /// <returns>The failing ids, as sent.</returns>
-    internal static IReadOnlyList<string> InaccessibleIds(ILibraryManager libraryManager, PersonSettings settings, JellyfinUser user, PersonSettings? stored = null)
-    {
-        var raw = settings.Overrides.Select(o => o.ItemId)
-            .Concat(settings.BurnedIn.Select(b => b.ItemId))
-            .Concat(settings.CollectionOrder)
-            .Concat(settings.Libraries.Select(l => l.LibraryId));
-        var failed = new List<string>();
-        var checkedIds = new Dictionary<Guid, bool>();
-        if (stored is not null)
-        {
-            foreach (var known in stored.Overrides.Select(o => o.ItemId)
-                .Concat(stored.BurnedIn.Select(b => b.ItemId))
-                .Concat(stored.CollectionOrder)
-                .Concat(stored.Libraries.Select(l => l.LibraryId)))
-            {
-                if (Guid.TryParse(known, out var knownId) && knownId != Guid.Empty)
-                {
-                    checkedIds[knownId] = true;
-                }
-            }
-        }
-
-        foreach (var value in raw)
-        {
-            if (!Guid.TryParse(value, out var id) || id == Guid.Empty)
-            {
-                failed.Add(value);
-                continue;
-            }
-
-            if (!checkedIds.TryGetValue(id, out var visible))
-            {
-                visible = LibraryQueries.Read(() => libraryManager.GetItemById<BaseItem>(id, user) is not null);
-                checkedIds[id] = visible;
-            }
-
-            if (!visible && !failed.Contains(value, StringComparer.OrdinalIgnoreCase))
-            {
-                failed.Add(value);
-            }
-        }
-
-        return failed;
-    }
-
-    /// <summary>The libraries a person can see (or every library when <paramref name="user"/> is null), with Babelfin's view of each.</summary>
-    /// <param name="libraryManager">The library manager.</param>
-    /// <param name="facts">Library facts.</param>
-    /// <param name="user">The person, or null for all.</param>
-    /// <returns>The libraries.</returns>
-    internal static List<LibraryInfoDto> VisibleLibraries(ILibraryManager libraryManager, ILibraryFacts facts, JellyfinUser? user)
-        => LibraryQueries.Read(() => ReadVisibleLibraries(libraryManager, facts, user));
-
-    private static List<LibraryInfoDto> ReadVisibleLibraries(ILibraryManager libraryManager, ILibraryFacts facts, JellyfinUser? user)
-    {
-        var config = Plugin.Instance?.Configuration;
-        var list = new List<LibraryInfoDto>();
-        foreach (var folder in libraryManager.GetVirtualFolders())
-        {
-            if (!Guid.TryParse(folder.ItemId, out var id) || id == Guid.Empty)
-            {
-                continue;
-            }
-
-            if (user is not null && !CanSee(libraryManager, user, id))
-            {
-                continue;
-            }
-
-            var fact = facts.Get(id);
-            var choice = config?.FindLibrary(id)?.OriginalAudio ?? OriginalAudioChoice.Auto;
-            list.Add(new LibraryInfoDto(
-                id.ToString("N"),
-                folder.Name ?? string.Empty,
-                folder.CollectionType?.ToString(),
-                LibraryView.IsOriginalAudio(choice, fact, folder.Name, config?.Starter),
-                fact?.UsualOriginalLanguage));
-        }
-
-        return list;
-    }
-
-    /// <summary>The ids of the libraries a person can see.</summary>
-    /// <param name="libraryManager">The library manager.</param>
-    /// <param name="user">The person.</param>
-    /// <returns>The ids, in the form <see cref="VisibleLibraries"/> lists them and a library layer or an item's libraries use.</returns>
-    internal static HashSet<Guid> VisibleLibraryIds(ILibraryManager libraryManager, JellyfinUser user)
-        => LibraryQueries.Read(() => ReadVisibleLibraryIds(libraryManager, user));
-
-    private static HashSet<Guid> ReadVisibleLibraryIds(ILibraryManager libraryManager, JellyfinUser user)
-    {
-        var ids = new HashSet<Guid>();
-        foreach (var folder in libraryManager.GetVirtualFolders())
-        {
-            if (Guid.TryParse(folder.ItemId, out var id) && id != Guid.Empty && CanSee(libraryManager, user, id))
-            {
-                ids.Add(id);
-            }
-        }
-
-        return ids;
-    }
-
-    private static bool CanSee(ILibraryManager libraryManager, JellyfinUser user, Guid libraryId)
-        => libraryManager.GetItemById<CollectionFolder>(libraryId) is { } library && library.IsVisibleStandalone(user);
-
-    private static bool SameJson(SettingsLayer a, SettingsLayer b)
-        => string.Equals(JsonSerializer.Serialize(a, BabelfinJson.Options), JsonSerializer.Serialize(b, BabelfinJson.Options), StringComparison.Ordinal);
 }

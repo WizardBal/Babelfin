@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -100,6 +101,37 @@ class SourceArchiveTests(unittest.TestCase):
         later = source.create_source_archive(self.root, self.commit, Path(self.temp.name) / 'later', tag='v1.2.3-beta.2')
         self.assertEqual('v1.2.3-beta.1', default['tag'])
         self.assertEqual('v1.2.3-beta.2', later['tag'])
+
+    def test_plain_stable_tag_is_accepted(self):
+        stable = source.create_source_archive(self.root, self.commit, Path(self.temp.name) / 'stable', tag='v1.2.3')
+        self.assertEqual('v1.2.3', stable['tag'])
+        for tag in ('v1.2.4', 'v1.2', '1.2.3', 'v1.2.3-rc.1', 'v1.2.3-'):
+            with self.subTest(tag=tag), self.assertRaises(source.SourceArchiveError):
+                source.create_source_archive(self.root, self.commit, self.output, tag=tag)
+
+    def test_members_are_stored_so_bytes_do_not_depend_on_zlib(self):
+        # Deflate output differs between zlib and zlib-ng; stored members never call the compressor.
+        with mock.patch('zlib.compressobj', side_effect=AssertionError('deflate used')):
+            result = self.make('stored')
+        with zipfile.ZipFile(result['archive']) as z:
+            infos = z.infolist()
+            self.assertTrue(infos)
+            self.assertTrue(all(info.compress_type == zipfile.ZIP_STORED for info in infos))
+            self.assertEqual(sorted(info.filename for info in infos), [info.filename for info in infos])
+            self.assertEqual(b'provenance fixture\n', z.read('Babelfin-1.2.3.0-source/NOTICE'))
+
+    def test_non_utf8_committed_path_is_reported_by_name(self):
+        real = source.git
+
+        def listing(root, *args):
+            output = real(root, *args)
+            if args[:1] == ('ls-tree',):
+                output += b'100644 blob ' + b'1' * 40 + b'\tbad\xff.txt\0'
+            return output
+        with mock.patch.object(source, 'git', side_effect=listing):
+            with self.assertRaisesRegex(source.SourceArchiveError, r"bad\\xff\.txt.*UTF-8"):
+                self.make('non-utf8')
+        self.assertFalse((Path(self.temp.name) / 'non-utf8').exists())
 
     def test_rejects_nonzero_revision_that_cannot_map_to_semver(self):
         self.put(str(source.PROJECT), '<Project><PropertyGroup><Version>1.2.3.4</Version></PropertyGroup></Project>\n')

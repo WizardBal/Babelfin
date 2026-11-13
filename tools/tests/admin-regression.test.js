@@ -1282,3 +1282,70 @@ test('activity list explains its session lifetime and Jellyfin logs', async () =
         assert.ok(target.querySelector('.bf-hint'));
     } finally { r.ctx.BabelfinDashboard.hide(); }
 });
+
+test('activity shows only the answer to the latest request when answers arrive out of order', async () => {
+    const r = await env();
+    try {
+        const target = host(r), get = r.a.api.get, held = [];
+        r.a.api.get = (route, query, ...args) => {
+            if (route !== 'Babelfin/Admin/Activity') return get(route, query, ...args);
+            const answer = defer(); held.push({ userId: query.userId, answer }); return answer.promise;
+        };
+        r.a.activity(target); await settle(30);
+        assert.equal(held.length, 1); held[0].answer.resolve([]); await settle(5);
+        const person = target.querySelector('select'), someone = person.options[1].value;
+        person.value = someone; person.dispatchEvent(new Event('change'));
+        person.value = ''; person.dispatchEvent(new Event('change'));
+        assert.deepEqual(held.slice(1).map(h => h.userId), [someone, null], 'the filter changed twice before an answer came');
+        held[2].answer.resolve([]); await settle(5);
+        assert.match(target.textContent, /Nothing yet\./);
+        held[1].answer.resolve([{ At: '2026-11-01T10:00:00Z', Kind: 'Choice', UserId: someone, Text: 'stale entry' }]); await settle(5);
+        assert.doesNotMatch(target.textContent, /stale entry/, 'the earlier person\'s answer is not shown under Everyone');
+        assert.match(target.textContent, /Nothing yet\./);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('the person editor shows only the latest overrides reload when two overlap', async () => {
+    const r = await env();
+    try {
+        const target = host(r), id = r.a.state().userList[0].UserId, get = r.a.api.get, held = [];
+        r.a.state().person = { id, dirty: false };
+        r.a.person(target, { UserId: id, Name: 'Example' }, { UserId: id, Enabled: true, Everyday: {}, Libraries: [], Locks: {} }, null, [], { error: { status: 503 } });
+        await settle(3);
+        r.a.api.get = (route, ...args) => {
+            if (!/\/Overrides$/.test(route)) return get(route, ...args);
+            const answer = defer(); held.push(answer); return answer.promise;
+        };
+        const group = target.querySelector('#bf-group-overrides');
+        const toggle = group.querySelector('.bfui-disclosure-button');
+        if (toggle.getAttribute('aria-expanded') !== 'true') { toggle.click(); await settle(30); }
+        const refresh = group.querySelectorAll('button').find(b => b.textContent === 'Refresh'); assert.ok(refresh, 'the failed list offers Refresh');
+        refresh.click(); refresh.click(); assert.equal(held.length, 2);
+        const row = { ItemId: 'b'.repeat(32), Scope: 'Title', Name: 'Ghost', Type: 'Movie', ProductionYear: 2001, SeriesName: null, LibraryId: null, LibraryName: null, Settings: {}, Manual: null, UpdatedAt: '2026-10-21T12:00:00Z' };
+        held[1].resolve([]); await settle(10);
+        const title = () => group.querySelector('.bfui-disclosure-title').textContent;
+        assert.match(title(), /\(0\)$/);
+        held[0].resolve([row]); await settle(10);
+        assert.match(title(), /\(0\)$/, 'the earlier answer arriving last is ignored');
+        assert.doesNotMatch(group.textContent, /Ghost/);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('a Navigation API navigation to the same URL (a host dialog entry) is not a leave', async () => {
+    const r = await env();
+    try {
+        dirty(r);
+        const here = 'http://srv/jf/index.html#/configurationpage?name=Babelfin';
+        r.ctx.location = { href: here };
+        for (const navigationType of ['push', 'replace', 'traverse']) {
+            const event = new Event('navigate', { cancelable: true, navigationType, destination: { key: 'dialog', url: here } });
+            r.ctx.navigation.listeners.slice().forEach(fn => fn(event));
+            assert.equal(event.defaultPrevented, false, navigationType + ' to the same URL goes ahead');
+        }
+        await settle(3); assert.equal(r.document.querySelectorAll('.bfui-dialog').length, 0, 'no discard prompt');
+        const away = new Event('navigate', { cancelable: true, navigationType: 'push', destination: { url: 'http://srv/jf/index.html#/home' } });
+        r.ctx.navigation.listeners.slice().forEach(fn => fn(away)); assert.equal(away.defaultPrevented, true, 'leaving is still asked about');
+        await answer(r, false); assert.deepEqual(r.ctx.routeCalls, []);
+        assert.equal(typeof r.a.state().pending.Enabled, 'function', 'the draft is kept');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});

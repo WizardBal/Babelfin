@@ -1,5 +1,5 @@
 /* Babelfin script injected into jellyfin-web.
-   - window.Babelfin: version, baseUrl, userId, hasToken.
+   - window.Babelfin: version, baseUrl.
    - "Babelfin Settings" in the user menu (modern layout: the avatar menu; legacy layouts: a row on #myPreferencesMenuPage after the
      Subtitles row), linking to #/babelfin.
    - #/babelfin: Babelfin Settings ({baseUrl}/Babelfin/app in a frame) under Jellyfin's own header.
@@ -59,8 +59,7 @@
     var SRC = ownScriptSrc();
     var BASE = baseUrlFrom(SRC);
     var VERSION = versionFrom(SRC);
-    var server = readCredentials();
-    window.Babelfin = { version: VERSION, baseUrl: BASE, userId: server ? (server.UserId || null) : null, hasToken: !!server };
+    window.Babelfin = { version: VERSION, baseUrl: BASE };
 
     if (!window.Promise || !window.fetch || !window.MutationObserver || !document.querySelectorAll || !document.addEventListener) {
         return;
@@ -94,7 +93,7 @@
         'ui.table.audioOriginal.info': "Uses the original language in the title's TMDb or OMDb metadata. If it is missing, or no audio track matches, the video's default plays."
     };
 
-    var state = { t: null, lang: null, i18nPromise: null, i18nLang: null, languages: null, uiPromise: null, dialog: null, queued: false, menuWait: false, trigger: null, items: {} };
+    var state = { t: null, lang: null, i18nPromise: null, i18nLang: null, i18nUser: null, i18nFailed: false, languages: null, uiPromise: null, dialog: null, queued: false, menuWait: false, trigger: null, items: {} };
     var displayNames = null;
 
     // ── Small helpers ────────────────────────────────────────────────────
@@ -159,14 +158,19 @@
         return BASE + '/Babelfin/assets/' + path + '?v=' + encodeURIComponent(VERSION);
     }
 
+    // Resolves null when the script can't be loaded. Its element is then removed, so that a later attempt (the callers do not keep a
+    // null result) really asks the server again.
     function loadScript(url, globalName) {
         return new Promise(function (resolve) {
             if (window[globalName]) { resolve(window[globalName]); return; }
             var s = document.createElement('script');
             s.src = url;
             s.async = true;
-            s.onload = function () { resolve(window[globalName] || null); };
-            s.onerror = function () { resolve(null); };
+            s.onload = function () {
+                if (!window[globalName]) { remove(s); }
+                resolve(window[globalName] || null);
+            };
+            s.onerror = function () { remove(s); resolve(null); };
             (document.head || document.documentElement).appendChild(s);
         });
     }
@@ -218,9 +222,14 @@
         }, function () { return ''; });
     }
 
+    // The language is detected again on each call, for the person signed in now (state.i18nUser notes who that was). A failed load is
+    // not kept (state.i18nFailed says one failed), so the next call tries again; until then the English DEFAULTS apply.
     function ensureI18n() {
-        var uid = currentUserId() || window.Babelfin.userId;
+        var signedIn = currentUserId();
+        var server = signedIn ? null : readCredentials();
+        var uid = signedIn || (server && server.UserId) || null;
         var lang = 'en';
+        state.i18nUser = signedIn;
         try {
             lang = window.BabelfinI18n ? window.BabelfinI18n.detectLanguage(uid) : ((uid && localStorage.getItem(uid + '-language')) || navigator.language || 'en');
         } catch (e) {
@@ -228,7 +237,7 @@
         }
         if (state.i18nPromise && state.i18nLang === lang) { return state.i18nPromise; }
         state.i18nLang = lang;
-        state.i18nPromise = loadScript(asset('i18n.js'), 'BabelfinI18n').then(function (i18n) {
+        var promise = loadScript(asset('i18n.js'), 'BabelfinI18n').then(function (i18n) {
             return i18n ? i18n.load(BASE, lang, 'i18n', VERSION) : null;
         }).then(null, function (e) {
             warn('translations unavailable', e);
@@ -236,10 +245,20 @@
         }).then(function (t) {
             state.t = t || null;
             state.lang = (t && t.language) || lang;
+            state.i18nFailed = !t;
+            if (!t && state.i18nPromise === promise) { state.i18nPromise = null; }
             displayNames = null;
             return state.t;
         });
-        return state.i18nPromise;
+        state.i18nPromise = promise;
+        return promise;
+    }
+
+    // A failed translation load is tried again on the next navigation (not on every pass, which runs on every change of the page).
+    function retryI18n() {
+        if (state.i18nFailed && !state.i18nPromise && currentUserId()) {
+            ensureI18n().then(function () { schedule(); }, function (e) { warn('translations', e); });
+        }
     }
 
     // ── Language names and matching ──────────────────────────────────────
@@ -344,6 +363,15 @@
         syncTvMenuFocus(menu);
     }
 
+    // The entry's words, in the language loaded now (written only when they differ, so the pass that runs on every change stays quiet).
+    function setUserMenuLabel(item) {
+        var label = T('client.languages');
+        var textHost = item.querySelector('.MuiListItemText-root');
+        var text = textHost && (textHost.querySelector('.MuiTypography-root') || textHost.querySelector('span, p, div'));
+        var target = text || item;
+        if (target.textContent !== label) { target.textContent = label; }
+    }
+
     // Modern layout: "Babelfin Settings" right after "Settings" in the avatar menu. The menu is rebuilt each time it opens.
     function applyUserMenu() {
         var menu = document.getElementById('app-user-menu');
@@ -351,16 +379,19 @@
         var settings = find(menu.querySelectorAll('a[href]'), function (n) { return /mypreferencesmenu/i.test(n.getAttribute('href') || ''); });
         if (!settings || !settings.parentNode) { return; }
         var existing = menu.querySelector('.bfMenuItem');
-        if (existing) {
-            if (settings.nextSibling !== existing) { settings.parentNode.insertBefore(existing, settings.nextSibling); }
-            observeTvMenuFocus(menu);
-            return;
-        }
-        if (!state.t) {
+        // Translations are awaited once per signed-in person: a different person (signed in without a reload) may use another
+        // language. A load that failed does not hold the entry back (it is labelled from DEFAULTS, and relabelled once a later load works).
+        if (currentUserId() !== state.i18nUser || (!state.t && !state.i18nFailed)) {
             if (!state.menuWait) {
                 state.menuWait = true;
                 ensureI18n().then(function () { state.menuWait = false; schedule(); }, function () { state.menuWait = false; });
             }
+            if (!existing) { return; }
+        }
+        if (existing) {
+            if (settings.nextSibling !== existing) { settings.parentNode.insertBefore(existing, settings.nextSibling); }
+            setUserMenuLabel(existing);
+            observeTvMenuFocus(menu);
             return;
         }
         var item = settings.cloneNode(true);
@@ -372,14 +403,7 @@
         item.setAttribute('tabindex', '-1');
         item.setAttribute('href', ROUTE);
         item.addEventListener('click', guard('menu item', function () { if (String(location.hash).toLowerCase().indexOf(ROUTE) !== 0) { panel.returnFocus = item; panel.returnRoute = location.hash; } closeUserMenu(menu); }));
-        var label = T('client.languages');
-        var textHost = item.querySelector('.MuiListItemText-root');
-        var text = textHost && (textHost.querySelector('.MuiTypography-root') || textHost.querySelector('span, p, div'));
-        if (text) {
-            text.textContent = label;
-        } else {
-            item.textContent = label;
-        }
+        setUserMenuLabel(item);
         var svg = item.querySelector('svg');
         if (svg) {
             while (svg.firstChild) { svg.removeChild(svg.firstChild); }
@@ -482,13 +506,15 @@
     // ── Override dialog ──────────────────────────────────────────────────
 
     // ui.js holds the table's dropdowns. It is fetched when an item menu is opened; a browser that can't run it gets no menu entry.
-    // Each change of state schedules a pass, which lets a waiting menu catch up.
+    // A failed load is not kept: the next item menu tries again. Each change of state schedules a pass, which lets a waiting menu catch up.
     function startUi() {
         if (!state.uiPromise) {
-            state.uiPromise = loadScript(asset('ui.js'), 'BabelfinUI').then(function (ui) {
+            var promise = loadScript(asset('ui.js'), 'BabelfinUI').then(function (ui) {
+                if (!ui && state.uiPromise === promise) { state.uiPromise = null; }
                 schedule();
                 return ui;
             });
+            state.uiPromise = promise;
         }
         return state.uiPromise;
     }
@@ -1429,7 +1455,10 @@
 
     function start() {
         try {
-            document.addEventListener('viewshow', guard('viewshow', schedule));
+            document.addEventListener('viewshow', guard('viewshow', function () {
+                retryI18n();
+                schedule();
+            }));
             // The item "⋮" menu: what opens an action sheet is noted before the sheet exists (capture phase, ahead of jellyfin-web's own handlers).
             document.addEventListener('click', guard('menu click', onMenuClick), true);
             document.addEventListener('contextmenu', guard('menu contextmenu', onMenuContext), true);
@@ -1437,6 +1466,7 @@
             window.addEventListener('hashchange', guard('hashchange', function () {
                 closeDialog();
                 applySettingsRoute();
+                retryI18n();
                 schedule();
             }));
             new MutationObserver(guard('observer', schedule)).observe(document.body, { childList: true, subtree: true });

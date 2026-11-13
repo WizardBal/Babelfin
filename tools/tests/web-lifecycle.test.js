@@ -712,3 +712,69 @@ test('person conflict identifies an administrator without a name', async () => {
     r.app.state.doc.Enabled = false; await r.app.save(); await settle();
     const panel = r.document.querySelector('.bf-conflict'); assert.ok(panel); assert.match(panel.textContent, /An administrator/);
 });
+
+test('Save outside the TV layout keeps the Save button while saving, then focuses the page heading, not the body', async () => {
+    const r = await appBrowser(); r.allowSave();
+    r.app.state.doc.Enabled = false; r.app.renderPage();
+    const button = r.document.querySelector('.bf-savebar .bfui-btn-primary'); button.focus();
+    const saving = r.app.save();
+    assert.ok(button.isConnected && r.document.activeElement === button, 'the save bar is updated in place while the request is out');
+    assert.equal(button.disabled, true);
+    assert.equal(r.document.querySelector('.bf-savebar-status').textContent, words['app.saving']);
+    await saving;
+    const heading = r.document.querySelector('.bf-header h1');
+    assert.ok(r.document.activeElement === heading, 'focus lands on the heading');
+    assert.equal(heading.getAttribute('tabindex'), '-1');
+    assert.equal(r.document.querySelector('.bf-savebar').hidden, true);
+});
+
+test('Ctrl+S outside the TV layout puts focus back on the same control of the redrawn page', async () => {
+    const r = await appBrowser(); r.allowSave();
+    r.app.state.doc.Enabled = false; r.app.renderPage();
+    const select = r.document.querySelector('.bfui-table select'); select.focus();
+    await r.app.save();
+    const again = r.document.querySelector('.bfui-table select');
+    assert.ok(again !== select && r.document.activeElement === again, 'the same control, drawn again, has focus');
+});
+
+test('a confirmed Discard outside the TV layout focuses the page heading', async () => {
+    const r = await appBrowser();
+    r.app.state.doc.Enabled = false; r.app.renderPage();
+    const discardButton = r.document.querySelectorAll('.bf-savebar .bfui-btn').find(b => b.textContent === words['app.discard']);
+    discardButton.focus();
+    const discarding = r.app.discard(); await settle();
+    r.document.querySelector('.bfui-dialog').querySelectorAll('button')[1].click(); await discarding;
+    assert.equal(r.app.state.doc.Enabled, true);
+    assert.ok(r.document.activeElement === r.document.querySelector('.bf-header h1'));
+});
+
+test('a Save stopped by a check repaints the save bar without taking focus from Save', async () => {
+    const r = await appBrowser();
+    r.app.state.doc.Enabled = false; r.app.renderPage();
+    const button = r.document.querySelector('.bf-savebar .bfui-btn-primary'); button.focus();
+    r.app.state.checks.push(() => r.document.querySelector('.bfui-table select'));
+    await r.app.save();
+    assert.ok(button.isConnected && r.document.activeElement === button);
+    assert.equal(r.calls.filter(c => c.method === 'PUT').length, 0);
+});
+
+test('a stale overrides reload from Save cannot bring back an override removed after it', async () => {
+    const r = await appBrowser(); r.allowSave();
+    const fetch = r.window.fetch, held = [];
+    r.window.fetch = (url, init = {}) => {
+        if ((init.method || 'GET') === 'GET' && new URL(url, r.window.location.origin).pathname.endsWith('/Babelfin/Me/Overrides')) {
+            return new Promise(resolve => held.push(rows => resolve({ status: 200, ok: true, text: async () => JSON.stringify(rows), json: async () => copy(rows) })));
+        }
+        return fetch(url, init);
+    };
+    const row = { ItemId: 'b'.repeat(32), Scope: 'Title', Name: 'Ghost', Type: 'Movie', ProductionYear: 2001, SeriesName: null, LibraryId: null, LibraryName: null, Settings: {}, Manual: null, UpdatedAt: '2026-10-21T12:00:00Z' };
+    r.app.state.doc.Enabled = false; await r.app.save(); await settle();
+    assert.equal(held.length, 1, 'Save reloads the overrides without waiting');
+    r.app.state.overrides = [row];
+    const removing = r.app.removeOverride(row); await settle();
+    assert.equal(held.length, 2, 'the removal reloads them too');
+    held[1]([]); await settle(); await removing;
+    assert.deepEqual(copy(r.app.state.overrides), []);
+    held[0]([row]); await settle();
+    assert.deepEqual(copy(r.app.state.overrides), [], 'the earlier answer arriving last is ignored');
+});

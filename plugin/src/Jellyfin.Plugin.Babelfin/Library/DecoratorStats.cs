@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using MediaBrowser.Model.Dto;
 using System.Linq;
@@ -42,6 +44,15 @@ public sealed class DecoratorStats
 {
     /// <summary>The most decisions kept for Explain.</summary>
     public const int DecisionCacheCap = 2000;
+
+    // QueryResult -> Items -> BaseItemDto -> MediaSources -> MediaSourceInfo is depth 4; this only stops a self-referencing envelope.
+    private const int MaxResponseDepth = 16;
+
+    private static readonly ConcurrentDictionary<Type, ResponseShape> Shapes = new();
+
+    private readonly object _decisionTrimGate = new();
+    private int _decisionCount;
+    private int _servedCount;
 
     private readonly ConcurrentDictionary<(Guid UserId, Guid ItemId, string SourceId), DecisionRecord> _decisions = new();
 
@@ -141,19 +152,62 @@ public sealed class DecoratorStats
                 break;
         }
 
-        if (_decisions.Count >= DecisionCacheCap)
+        // ConcurrentDictionary.Count takes every bucket lock; this runs per media source of every response, so keep our own count.
+        if (Volatile.Read(ref _decisionCount) >= DecisionCacheCap)
         {
-            // Bounded: drop an arbitrary batch of the oldest entries.
-            foreach (var key in _decisions.OrderBy(p => p.Value.At).Take(DecisionCacheCap / 10).Select(p => p.Key).ToList())
+            TrimDecisions();
+        }
+
+        var decisionKey = (userId, itemId, Normalize(sourceId));
+        while (true)
+        {
+            if (_decisions.TryGetValue(decisionKey, out var current))
             {
-                _decisions.TryRemove(key, out _);
+                if (_decisions.TryUpdate(decisionKey, record, current))
+                {
+                    break;
+                }
+            }
+            else if (_decisions.TryAdd(decisionKey, record))
+            {
+                Interlocked.Increment(ref _decisionCount);
+                break;
             }
         }
 
-        _decisions[(userId, itemId, Normalize(sourceId))] = record;
         if (source is not null)
         {
             _sources.AddOrUpdate(source, new SourceDecision(userId, itemId));
+        }
+    }
+
+    // Bounded: drop a batch of the oldest entries. One thread trims at a time; the others carry on, so the cache can exceed the
+    // cap by at most the number of threads recording at that moment.
+    private void TrimDecisions()
+    {
+        if (!Monitor.TryEnter(_decisionTrimGate))
+        {
+            return;
+        }
+
+        try
+        {
+            if (Volatile.Read(ref _decisionCount) < DecisionCacheCap)
+            {
+                return;
+            }
+
+            foreach (var key in _decisions.OrderBy(p => p.Value.At).Take(DecisionCacheCap / 10).Select(p => p.Key).ToList())
+            {
+                if (_decisions.TryRemove(key, out _))
+                {
+                    Interlocked.Decrement(ref _decisionCount);
+                }
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_decisionTrimGate);
         }
     }
 
@@ -167,7 +221,9 @@ public sealed class DecoratorStats
     public DecisionRecord? GetDecision(Guid userId, Guid itemId, string? sourceId)
         => _decisions.TryGetValue((userId, itemId, Normalize(sourceId)), out var record) ? record : null;
 
-    /// <summary>Records only sources included in an actual successful response. Internal/simulator lookups alone never call this.</summary>
+    /// <summary>Records only sources included in an actual successful response. Internal/simulator lookups alone never call this.
+    /// Runs after every MVC action, so it never enumerates a lazily evaluated sequence (that would run the controller's projection a
+    /// second time) and never throws.</summary>
     public void RecordResponse(Guid userId, object? value, string? deviceId = null, string? client = null)
     {
         if (value is null || userId == Guid.Empty || string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(client))
@@ -175,62 +231,108 @@ public sealed class DecoratorStats
             return;
         }
 
+        try
+        {
+            Walk(userId, value, deviceId, client, 0);
+        }
+        catch (Exception)
+        {
+            // Noting what was served is best effort; the response itself is already on its way.
+        }
+    }
+
+    private void Walk(Guid userId, object? value, string deviceId, string client, int depth)
+    {
+        if (value is null || depth > MaxResponseDepth)
+        {
+            return;
+        }
+
         if (value is MediaSourceInfo source)
         {
-            if (_sources.TryGetValue(source, out var provenance) && provenance.UserId == userId)
+            NoteServed(userId, source, deviceId, client);
+            return;
+        }
+
+        var shape = ShapeOf(value.GetType());
+        if (shape.Kind == ResponseShapeKind.Collection)
+        {
+            if (value is IList list)
             {
-                var now = _clock();
-                lock (_servedGate)
+                // Arrays and List<T>: index without allocating an enumerator.
+                for (var i = 0; i < list.Count; i++)
                 {
-                    if (now - _lastServedSweep >= TimeSpan.FromMinutes(1))
-                    {
-                        foreach (var expired in _served.Where(p => p.Value.At <= now.AddMinutes(-30)).Select(p => p.Key).ToList())
-                        {
-                            _served.TryRemove(expired, out _);
-                        }
-
-                        _lastServedSweep = now;
-                    }
-
-                    var key = (userId, provenance.ItemId, Normalize(source.Id), deviceId.Trim(), NormalizeClient(client));
-                    if (!_served.ContainsKey(key) && _served.Count >= DecisionCacheCap)
-                    {
-                        foreach (var oldest in _served.OrderBy(p => p.Value.At).Take(DecisionCacheCap / 10).Select(p => p.Key).ToList())
-                        {
-                            _served.TryRemove(oldest, out _);
-                        }
-                    }
-
-                    DateTime? previous = _served.TryGetValue(key, out var earlier) && earlier.At > now.AddMinutes(-30) ? earlier.At : null;
-
-                    // These are the defaults actually returned, after the controller's changes as well as ours.
-                    _served[key] = new DecisionRecord(now, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex, null, DecisionOutcome.PassedThrough, previous);
+                    Walk(userId, list[i], deviceId, client, depth + 1);
+                }
+            }
+            else
+            {
+                foreach (var entry in (IEnumerable)value)
+                {
+                    Walk(userId, entry, deviceId, client, depth + 1);
                 }
             }
 
             return;
         }
 
-        if (value is IEnumerable sequence && value is not string)
+        // Jellyfin's item/list and PlaybackInfo response envelopes. Do not walk arbitrary object graphs or simulator reports.
+        foreach (var getter in shape.Children)
         {
-            foreach (var entry in sequence)
-            {
-                RecordResponse(userId, entry, deviceId, client);
-            }
+            Walk(userId, getter.Invoke(value), deviceId, client, depth + 1);
+        }
+    }
 
+    private void NoteServed(Guid userId, MediaSourceInfo source, string deviceId, string client)
+    {
+        if (!_sources.TryGetValue(source, out var provenance) || provenance.UserId != userId)
+        {
             return;
         }
 
-        // Jellyfin's item/list and PlaybackInfo response envelopes. Do not walk arbitrary object graphs or simulator reports.
-        foreach (var name in new[] { "MediaSources", "Items" })
+        var now = _clock();
+        lock (_servedGate)
         {
-            var property = value.GetType().GetProperty(name);
-            if (property?.GetIndexParameters().Length == 0 && property.GetValue(value) is IEnumerable children)
+            if (now - _lastServedSweep >= TimeSpan.FromMinutes(1))
             {
-                RecordResponse(userId, children, deviceId, client);
+                foreach (var expired in _served.Where(p => p.Value.At <= now.AddMinutes(-30)).Select(p => p.Key).ToList())
+                {
+                    if (_served.TryRemove(expired, out _))
+                    {
+                        _servedCount--;
+                    }
+                }
+
+                _lastServedSweep = now;
             }
+
+            var key = (userId, provenance.ItemId, Normalize(source.Id), deviceId.Trim(), NormalizeClient(client));
+            var known = _served.TryGetValue(key, out var earlier);
+            if (!known && _servedCount >= DecisionCacheCap)
+            {
+                foreach (var oldest in _served.OrderBy(p => p.Value.At).Take(DecisionCacheCap / 10).Select(p => p.Key).ToList())
+                {
+                    if (_served.TryRemove(oldest, out _))
+                    {
+                        _servedCount--;
+                    }
+                }
+            }
+
+            DateTime? previous = known && earlier!.At > now.AddMinutes(-30) ? earlier.At : null;
+
+            // These are the defaults actually returned, after the controller's changes as well as ours.
+            // Every change to _served happens under _servedGate, so the plain counter stays exact.
+            if (!known)
+            {
+                _servedCount++;
+            }
+
+            _served[key] = new DecisionRecord(now, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex, null, DecisionOutcome.PassedThrough, previous);
         }
     }
+
+    private static ResponseShape ShapeOf(Type type) => Shapes.GetOrAdd(type, static t => ResponseShape.For(t));
 
     /// <summary>Gets what was actually served to this person on this device and app, with a hard 30-minute expiry.
     /// Missing identity never falls back to another device's picker.</summary>
@@ -245,7 +347,11 @@ public sealed class DecoratorStats
                 return record;
             }
 
-            _served.TryRemove(key, out _);
+            if (_served.TryRemove(key, out _))
+            {
+                _servedCount--;
+            }
+
             return null;
         }
     }
@@ -255,4 +361,123 @@ public sealed class DecoratorStats
 
     private static string Normalize(string? sourceId) => (sourceId ?? string.Empty).ToUpperInvariant();
 
+    private enum ResponseShapeKind
+    {
+        Skip,
+        Collection,
+        Envelope,
+    }
+
+    /// <summary>How a response value of one runtime type is walked, worked out once per type.</summary>
+    private sealed class ResponseShape
+    {
+        private static readonly string[] ChildProperties = { "MediaSources", "Items" };
+
+        private static readonly ResponseShape SkipShape = new(ResponseShapeKind.Skip, Array.Empty<MethodInvoker>());
+
+        private static readonly ResponseShape CollectionShape = new(ResponseShapeKind.Collection, Array.Empty<MethodInvoker>());
+
+        private ResponseShape(ResponseShapeKind kind, MethodInvoker[] children)
+        {
+            Kind = kind;
+            Children = children;
+        }
+
+        internal ResponseShapeKind Kind { get; }
+
+        /// <summary>Getters of the envelope's "MediaSources" and "Items" properties.</summary>
+        internal MethodInvoker[] Children { get; }
+
+        internal static ResponseShape For(Type type)
+        {
+            if (type.IsValueType || type == typeof(string) || type.IsPointer)
+            {
+                return SkipShape;
+            }
+
+            if (typeof(IEnumerable).IsAssignableFrom(type))
+            {
+                // A deferred sequence (a controller's .Select(...)) would run its projection again: walk only materialised collections.
+                // Elements that are values or strings can never be or hold a media source: don't box and visit each one.
+                return IsMaterialised(type) && !HoldsOnlyScalars(type) ? CollectionShape : SkipShape;
+            }
+
+            var children = new List<MethodInvoker>(ChildProperties.Length);
+            foreach (var name in ChildProperties)
+            {
+                PropertyInfo? property;
+                try
+                {
+                    property = type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance);
+                }
+                catch (AmbiguousMatchException)
+                {
+                    continue;
+                }
+
+                if (property?.GetMethod is { IsPublic: true } getter
+                    && property.GetIndexParameters().Length == 0
+                    && !property.PropertyType.IsValueType
+                    && property.PropertyType != typeof(string))
+                {
+                    children.Add(MethodInvoker.Create(getter));
+                }
+            }
+
+            return children.Count == 0 ? SkipShape : new ResponseShape(ResponseShapeKind.Envelope, children.ToArray());
+        }
+
+        // True when the element type is known (an array's, or the T of the only IEnumerable<T> the type implements) and is a value
+        // type (enums included) or string. Non-generic or ambiguous collections are walked as before.
+        private static bool HoldsOnlyScalars(Type type)
+        {
+            var element = type.IsArray ? type.GetElementType() : null;
+            if (element is null)
+            {
+                foreach (var contract in type.GetInterfaces())
+                {
+                    if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IEnumerable<>))
+                    {
+                        if (element is not null)
+                        {
+                            return false;
+                        }
+
+                        element = contract.GetGenericArguments()[0];
+                    }
+                }
+            }
+
+            return element is not null && (element.IsValueType || element == typeof(string));
+        }
+
+        private static bool IsMaterialised(Type type)
+        {
+            if (type.IsArray)
+            {
+                return true;
+            }
+
+            // LINQ's iterators are deferred even where they implement a collection interface.
+            if (type.Assembly == typeof(Enumerable).Assembly)
+            {
+                return false;
+            }
+
+            if (typeof(ICollection).IsAssignableFrom(type))
+            {
+                return true;
+            }
+
+            foreach (var contract in type.GetInterfaces())
+            {
+                if (contract.IsGenericType && contract.GetGenericTypeDefinition() == typeof(IReadOnlyCollection<>))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
 }

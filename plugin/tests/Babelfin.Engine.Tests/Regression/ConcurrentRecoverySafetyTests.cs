@@ -31,6 +31,7 @@ internal sealed class ConcurrentUpdateHookStore(PersonStore inner) : IPersonStor
     public IReadOnlyList<Guid> UserIds() => inner.UserIds();
     public bool Delete(Guid id) => inner.Delete(id);
     public string? Conflict(Guid id, bool writing) => inner.Conflict(id, writing);
+    public PersonStoreConflict? DescribeConflict(Guid id, bool writing) => inner.DescribeConflict(id, writing);
     public bool Update(Guid id, Func<PersonSettings?, PersonSettings?> change)
     {
         var pending = BeforeUpdate; BeforeUpdate = null; pending?.Invoke();
@@ -96,7 +97,7 @@ public sealed class ConcurrentRecoverySafetyTests
         store.GetOrCreate(user.Id, () => new PersonSettings { Overrides = new() { new() { ItemId = Guid.NewGuid().ToString("N") } } });
         var original = File.ReadAllBytes(store.FilePath(user.Id));
         var blocked = Path.Combine(host.Folder, "pruned-overrides"); File.WriteAllText(blocked, "Blocks backup directory creation");
-        var report = OverridePruner.Prune(store, DeletedItemReportTests.ReadyLibrary(Guid.NewGuid()), user.Id, null);
+        var report = MissingItemReporter.Report(store, DeletedItemReportTests.ReadyLibrary(Guid.NewGuid()), user.Id, null);
         Assert.True(report.Ready); Assert.True(report.ReportOnly);
         Assert.Equal(1, report.MissingOverrides); Assert.Equal(0, report.RemovedOverrides); Assert.Null(report.BackupFile);
         Assert.Equal(original, File.ReadAllBytes(store.FilePath(user.Id)));
@@ -121,7 +122,7 @@ public sealed class ConcurrentRecoverySafetyTests
             }
             return method.Name == "GetItemById" && (Guid)args[0]! == restored ? new Movie { Id = restored } : null;
         }).Proxy;
-        var report = OverridePruner.Prune(inner, library, user.Id, null);
+        var report = MissingItemReporter.Report(inner, library, user.Id, null);
         Assert.Equal(0, report.RemovedOverrides); Assert.Null(report.BackupFile);
         Assert.Equal(1, report.MissingOverrides); Assert.Equal(changed, Assert.Single(report.MissingItemIds));
         Assert.Equal(2, inner.TryGet(user.Id)!.Overrides.Count);
@@ -137,9 +138,9 @@ public sealed class ConcurrentRecoverySafetyTests
         store.GetOrCreate(user.Id, () => new PersonSettings { Overrides = ids.Select(id => new ItemOverride { ItemId = id.ToString("N") }).ToList(), BurnedIn = ids.Select(id => new BurnedInFlag { ItemId = id.ToString("N") }).ToList() });
         var original = File.ReadAllBytes(store.FilePath(user.Id)); var batches = new List<Guid[]>();
         var library = DeletedItemReportTests.ReadyLibrary(Guid.NewGuid(), query => { batches.Add(query.ItemIds); return Array.Empty<BaseItem>(); });
-        var first = OverridePruner.Prune(store, library, user.Id, null);
+        var first = MissingItemReporter.Report(store, library, user.Id, null);
         Assert.Equal(500, first.MissingOverrides); Assert.Equal(500, first.MissingBurnedIn); Assert.NotNull(first.NextAfter);
-        var last = OverridePruner.Prune(store, library, user.Id, first.NextAfter);
+        var last = MissingItemReporter.Report(store, library, user.Id, first.NextAfter);
         Assert.Equal(2, last.MissingOverrides); Assert.Equal(2, last.MissingBurnedIn); Assert.Null(last.NextAfter);
         Assert.Equal(0, first.RemovedOverrides + first.RemovedBurnedIn + last.RemovedOverrides + last.RemovedBurnedIn);
         Assert.Equal(new[] { 500, 2 }, batches.Select(b => b.Length));

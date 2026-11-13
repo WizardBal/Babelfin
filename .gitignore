@@ -1,5 +1,7 @@
 # Build output
 /dist/
+# Output claims that tools/package.py and tools/source_archive.py hold while writing
+.*.babelfin-package.lock
 /plugin/package/stage/
 /package/stage/
 **/bin/

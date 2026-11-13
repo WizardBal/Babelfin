@@ -24,7 +24,9 @@ namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 /// <item>Avoided audio (commentary; audio description unless the person uses it) is excluded from every step, including the file default and first track.
 /// The fallback after all steps uses the tie-breaks over the remaining tracks, then over avoided ones.</item>
 /// <item>Subtitles are ranked within a language by: exact before generic language match, device support, kind (per the SDH preference),
-/// text/image preference, embedded/external preference, default flag, lowest index. The default flag therefore never lifts a partial track over a full one.</item>
+/// text/image preference, embedded/external preference, default flag, lowest index. The default flag therefore never lifts a partial track over a full one.
+/// With the SDH preference at "No preference" the kind step only puts partial after full and SDH; plain full before SDH then comes after the
+/// text/image and embedded/external preferences (a text SDH track beats an image full track when text is preferred), before the default flag.</item>
 /// <item>Burned-in languages are compared against every wanted subtitle language; any match means no subtitle track is picked.</item>
 /// <item>A remembered manual subtitle choice is honoured even when the profile would have subtitles off; a remembered off choice stays off.</item>
 /// <item>"If nothing matches" fallbacks apply only when full subtitles were wanted; a partial-only want that finds nothing shows nothing.</item>
@@ -296,7 +298,7 @@ public sealed class TrackSelector
             var meta = ResolveItem(_item.OriginalLanguage, "the title's original language", metadata: true);
             var flagged = MetadataOriginalChoice ? null : _audio.FirstOrDefault(a => a.Track.IsOriginal && a.Language is not null);
             var flag = flagged?.Language;
-            var flagFrom = flagged is null ? string.Empty : $"the track flagged original, #{Num(flagged.Track.Index)}";
+            var flagFrom = flagged is null || !_captureTrace ? string.Empty : $"the track flagged original, #{Num(flagged.Track.Index)}";
             string from;
             if (MetadataOriginalChoice || _p.OriginalSource == OriginalLanguageSource.MetadataThenFlag)
             {
@@ -428,7 +430,7 @@ public sealed class TrackSelector
             }
 
             string? source = null;
-            if (_p.FieldSources is not null && _p.FieldSources.TryGetValue("AudioChain", out var s) && !string.IsNullOrWhiteSpace(s))
+            if (_captureTrace && _p.FieldSources is not null && _p.FieldSources.TryGetValue("AudioChain", out var s) && !string.IsNullOrWhiteSpace(s))
             {
                 source = s;
             }
@@ -437,7 +439,7 @@ public sealed class TrackSelector
             for (var n = 0; n < _p.AudioChain.Count; n++)
             {
                 var step = _p.AudioChain[n];
-                var stepNo = Num(n + 1);
+                var stepNo = _captureTrace ? Num(n + 1) : string.Empty;
                 if (step.Kind == AudioStepKind.VideoDefault)
                 {
                     // Babelfin sets nothing; what Jellyfin plays still decides whether the audio is understood (for the subtitles).
@@ -450,9 +452,14 @@ public sealed class TrackSelector
                     }
 
                     var ki = kept.Track.Index;
+                    if (!_captureTrace)
+                    {
+                        return kept;
+                    }
+
                     var missingMetadata = MetadataOriginalChoice && _original is null;
                     var shownName = AudioName(kept) + (missingMetadata ? " (original language missing from metadata)" : string.Empty);
-                    if (_captureTrace) Add(
+                    Add(
                         TraceCodes.AudioVideoDefault,
                         _audioLeft ? $"The audio is left to the video: audio #{Num(ki)} ({AudioName(kept)})."
                             : $"The video default was skipped by your audio preferences; audio #{Num(ki)} ({AudioName(kept)}) in the same language plays instead.",
@@ -466,7 +473,7 @@ public sealed class TrackSelector
                 }
 
                 var candidates = StepCandidates(step, out var why, out var detail);
-                var description = Describe(step) + (detail.Length > 0 ? ", " + detail : string.Empty);
+                var description = _captureTrace ? Describe(step) + (detail.Length > 0 ? ", " + detail : string.Empty) : string.Empty;
                 if (candidates.Count > 0)
                 {
                     var chosen = candidates[0];
@@ -555,7 +562,7 @@ public sealed class TrackSelector
                     if (wanted is null)
                     {
                         if (_captureTrace) Add(TraceCodes.ProfileLanguageUnknown, $"\"{step.Language}\" in your audio steps isn't a language Babelfin recognises, so it was ignored.", null, ("value", step.Language), ("field", "your audio steps"));
-                        why = $"\"{step.Language}\" isn't a recognised language";
+                        why = _captureTrace ? $"\"{step.Language}\" isn't a recognised language" : string.Empty;
                         return new List<ClassifiedTrack>();
                     }
 
@@ -568,7 +575,7 @@ public sealed class TrackSelector
                         return new List<ClassifiedTrack>();
                     }
 
-                    detail = Name(_original);
+                    detail = _captureTrace ? Name(_original) : string.Empty;
                     return ByLanguage(_original, step.TitleContains, out why);
 
                 case AudioStepKind.LibraryUsualOriginalLanguage:
@@ -578,7 +585,7 @@ public sealed class TrackSelector
                         return new List<ClassifiedTrack>();
                     }
 
-                    detail = Name(_libraryUsual);
+                    detail = _captureTrace ? Name(_libraryUsual) : string.Empty;
                     return ByLanguage(_libraryUsual, step.TitleContains, out why);
 
                 case AudioStepKind.MyLanguages:
@@ -594,7 +601,7 @@ public sealed class TrackSelector
                         var found = ByLanguage(u, null, out var reason);
                         if (found.Count > 0)
                         {
-                            detail = Name(u);
+                            detail = _captureTrace ? Name(u) : string.Empty;
                             why = string.Empty;
                             return found;
                         }
@@ -602,7 +609,7 @@ public sealed class TrackSelector
                         reasons.Add(reason);
                     }
 
-                    why = string.Join("; ", reasons.Take(3));
+                    why = _captureTrace ? string.Join("; ", reasons.Take(3)) : string.Empty;
                     return new List<ClassifiedTrack>();
 
                 case AudioStepKind.FileDefault:
@@ -629,7 +636,7 @@ public sealed class TrackSelector
             var inLanguage = _audio.Where(a => Lang(a) is { } tag && _l.Match(wanted, tag) != MatchQuality.None).ToList();
             if (inLanguage.Count == 0)
             {
-                why = $"no {Name(wanted)} audio track";
+                why = _captureTrace ? $"no {Name(wanted)} audio track" : string.Empty;
                 return inLanguage;
             }
 
@@ -638,7 +645,7 @@ public sealed class TrackSelector
                 inLanguage = inLanguage.Where(a => a.Track.Title?.Contains(titleContains, StringComparison.OrdinalIgnoreCase) == true).ToList();
                 if (inLanguage.Count == 0)
                 {
-                    why = $"no {Name(wanted)} audio track with \"{titleContains}\" in its title";
+                    why = _captureTrace ? $"no {Name(wanted)} audio track with \"{titleContains}\" in its title" : string.Empty;
                     return inLanguage;
                 }
             }
@@ -646,7 +653,7 @@ public sealed class TrackSelector
             var usable = inLanguage.Where(a => !Avoided(a)).ToList();
             if (usable.Count == 0)
             {
-                why = $"the only {Name(wanted)} audio is commentary or audio description";
+                why = _captureTrace ? $"the only {Name(wanted)} audio is commentary or audio description" : string.Empty;
                 return usable;
             }
 
@@ -667,7 +674,7 @@ public sealed class TrackSelector
             }
 
             var i = audio.Track.Index;
-            audioName = AudioName(audio);
+            audioName = _captureTrace ? AudioName(audio) : string.Empty;
             var tag = Lang(audio);
             if (tag is null)
             {
@@ -695,7 +702,7 @@ public sealed class TrackSelector
             var want = understood ? _p.WhenAudioUnderstood : _p.WhenAudioNotUnderstood;
             var field = understood ? "WhenAudioUnderstood" : "WhenAudioNotUnderstood";
             var why = understood ? "your setting when the audio is in My languages" : "your setting when the audio is outside My languages";
-            if (_p.FieldSources is not null && _p.FieldSources.TryGetValue(field, out var src) && !string.IsNullOrWhiteSpace(src))
+            if (_captureTrace && _p.FieldSources is not null && _p.FieldSources.TryGetValue(field, out var src) && !string.IsNullOrWhiteSpace(src))
             {
                 why += ", from " + src;
             }
@@ -737,7 +744,7 @@ public sealed class TrackSelector
                 if (best.Track is not null)
                 {
                     var i = best.Track.Track.Index;
-                    var name = Name(best.Track.Language);
+                    var name = _captureTrace ? Name(best.Track.Language) : string.Empty;
                     if (_captureTrace) Add(TraceCodes.SubsManual, $"Subtitle #{Num(i)} ({name} {KindWord(best.Track)}) matches your earlier track change (score {Num(best.Score)}).", i, ("index", Num(i)), ("name", name), ("kind", KindWord(best.Track)), ("score", Num(best.Score)));
                     return best.Track;
                 }
@@ -772,7 +779,7 @@ public sealed class TrackSelector
                 else
                 {
                     var si = shown.Track.Index;
-                    var sname = Name(shown.Language);
+                    var sname = _captureTrace ? Name(shown.Language) : string.Empty;
                     if (_captureTrace) Add(
                         TraceCodes.SubsVideoDefault,
                         $"The subtitles are left to the video: subtitle #{Num(si)} ({sname} {KindWord(shown)}).",
@@ -823,7 +830,7 @@ public sealed class TrackSelector
                 return AddSubtitleMatch(deferred.Track, wantedLanguages, deferred.Position);
             }
 
-            var tried = Names(wantedLanguages);
+            var tried = _captureTrace ? Names(wantedLanguages) : string.Empty;
             if (want == SubtitleWant.PartialOnly)
             {
                 var unlabelledForced = _subs.Where(s => s.Language is null && s.Track.IsForced && s.SubtitleKind == SubtitleKind.Partial
@@ -837,15 +844,63 @@ public sealed class TrackSelector
             }
 
             if (_captureTrace) Add(TraceCodes.SubsNothing, wantedLanguages.Count == 0 ? "No subtitle languages are set." : $"No {WantWord(want)} subtitles in {tried}.", null, ("tried", wantedLanguages.Count == 0 ? string.Empty : tried));
-            return want == SubtitleWant.Full ? Fallback(wantedLanguages, tried) : null;
+            if (want != SubtitleWant.Full)
+            {
+                return null;
+            }
+
+            var fallback = Fallback(wantedLanguages, tried);
+            if (fallback is not null)
+            {
+                return fallback;
+            }
+
+            // Full subtitles were wanted and no labelled track fits, but a track of unknown language may be exactly what was wanted:
+            // leave the subtitles to Jellyfin (its own default stands) rather than turning them off.
+            var unlabelled = _subs.Count(s => s.Language is null);
+            if (unlabelled > 0)
+            {
+                _subtitlesLeft = true;
+                if (_captureTrace)
+                {
+                    var count = Num(unlabelled);
+                    var text = $"No labelled subtitle track matched, but {count} subtitle track{(unlabelled == 1 ? " has" : "s have")} no language, so Jellyfin decides the subtitles";
+                    var shown = _item.JellyfinSubtitleIndex is int js && js >= 0 ? _subs.FirstOrDefault(t => t.Track.Index == js) : null;
+                    if (shown is null)
+                    {
+                        Add(TraceCodes.SubsUnlabelledLeftToVideo, text + ".", null, ("count", count), ("tried", tried));
+                    }
+                    else
+                    {
+                        var si = shown.Track.Index;
+                        var sname = Name(shown.Language);
+                        Add(
+                            TraceCodes.SubsUnlabelledLeftToVideo,
+                            $"{text}: subtitle #{Num(si)} ({sname} {KindWord(shown)}).",
+                            si,
+                            ("count", count),
+                            ("tried", tried),
+                            ("index", Num(si)),
+                            ("name", sname),
+                            ("kind", KindWord(shown)));
+                    }
+                }
+            }
+
+            return null;
         }
 
         private ClassifiedTrack AddSubtitleMatch(ClassifiedTrack found, IReadOnlyList<LanguageTag> wantedLanguages, int position)
         {
+            if (!_captureTrace)
+            {
+                return found;
+            }
+
             var i = found.Track.Index;
             var name = Name(found.Language);
             var language = wantedLanguages[position];
-            if (_captureTrace) Add(
+            Add(
                 TraceCodes.SubsMatched,
                 $"Subtitle #{Num(i)} ({name} {KindWord(found)}) is the best match in {Name(language)}.",
                 i,
@@ -905,9 +960,14 @@ public sealed class TrackSelector
 
         private ClassifiedTrack AddFallback(ClassifiedTrack found, string triedNames, string what)
         {
+            if (!_captureTrace)
+            {
+                return found;
+            }
+
             var i = found.Track.Index;
             var name = Name(found.Language);
-            if (_captureTrace) Add(
+            Add(
                 TraceCodes.SubsFallback,
                 $"Nothing in {triedNames}, so subtitle #{Num(i)} ({name} {KindWord(found)}) is shown: {what}.",
                 i,
@@ -971,12 +1031,15 @@ public sealed class TrackSelector
                 eligible.RemoveAll(s => s.SubtitleKind == SubtitleKind.Sdh);
             }
 
-            return eligible
+            var ordered = eligible
                 .OrderBy(s => _l.Match(language, s.Language!) == MatchQuality.Exact ? 0 : 1)
-                .ThenBy(DevicePenalty)
-                .ThenBy(KindRank)
-                .ThenBy(FormatRank)
-                .ThenBy(EmbeddedRank)
+                .ThenBy(DevicePenalty);
+
+            // "No preference" for SDH: the format and embedded preferences decide between plain full and SDH; plain first only breaks a tie.
+            ordered = _sdh == Preference.Neutral
+                ? ordered.ThenBy(s => s.SubtitleKind == SubtitleKind.Partial ? 1 : 0).ThenBy(FormatRank).ThenBy(EmbeddedRank).ThenBy(KindRank)
+                : ordered.ThenBy(KindRank).ThenBy(FormatRank).ThenBy(EmbeddedRank);
+            return ordered
                 .ThenBy(s => s.Track.IsDefault ? 0 : 1)
                 .ThenBy(s => s.Track.Index)
                 .FirstOrDefault();
