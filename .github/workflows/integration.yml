@@ -91,9 +91,10 @@ jobs:
         timeout-minutes: 3
         shell: bash
         run: |
-          # ASSUMPTION: jellyfin-ffmpeg has libx264, aac and the lavfi color and sine filters; otherwise install the runner's ffmpeg.
+          # ASSUMPTION: jellyfin-ffmpeg has libx264, aac, truehd and the lavfi color and sine filters; otherwise install the runner's ffmpeg.
           ff() { docker run --rm --entrypoint /usr/lib/jellyfin-ffmpeg/ffmpeg "$JELLYFIN_IMAGE" -hide_banner "$@"; }
           ff -encoders | grep -E ' (libx264|aac) '
+          ff -encoders | grep -E ' truehd '
           ff -filters | grep -E ' (color|sine) '
 
       - name: Build the plugin
@@ -113,8 +114,11 @@ jobs:
           chmod +x "$RIG_ROOT/bin/ffmpeg"
           FFMPEG="$RIG_ROOT/bin/ffmpeg" python -I tools/rig/make_media.py "$RIG_ROOT/media"
           count="$(find "$RIG_ROOT/media" -name '*.mkv' | wc -l)"
-          echo "$count sample files"
+          echo "$count MKV sample files"
           [ "$count" -eq 11 ]
+          mp4="$(find "$RIG_ROOT/media" -name '*.mp4' | wc -l)"
+          echo "$mp4 MP4 sample files"
+          [ "$mp4" -eq 1 ]
 
       - name: Locate Chrome
         if: env.RUN_E2E == 'true'

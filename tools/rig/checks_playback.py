@@ -16,6 +16,23 @@ SETTLE_MARGIN = 1.5
 POLL_TIMEOUT = _seconds("BABELFIN_RIG_POLL_TIMEOUT", 15)
 SIMULATE_TIMEOUT = _seconds("BABELFIN_RIG_SIMULATE_TIMEOUT", 60)
 
+# A browser-like device profile for PlaybackInfo: MP4 with H.264 and AAC or MP3 plays without converting, but only its first audio
+# track (IsSecondaryAudio, as Chrome's profile says); anything else converts to HLS.
+PROFILE = {
+    "DirectPlayProfiles": [{"Container": "mp4,m4v", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac,mp3"}],
+    "TranscodingProfiles": [{"Container": "ts", "Type": "Video", "VideoCodec": "h264", "AudioCodec": "aac", "Protocol": "hls", "Context": "Streaming"}],
+    "CodecProfiles": [{"Type": "VideoAudio", "Conditions": [{"Condition": "Equals", "Property": "IsSecondaryAudio", "Value": "false", "IsRequired": False}]}],
+    "SubtitleProfiles": [{"Format": "vtt", "Method": "External"}],
+}
+# The fixture of the device checks: English AAC stereo #1 and English TrueHD stereo #2 (default), 15 seconds (make_media.py).
+DEVICE_TEST = "Device Test (2044)"
+# A media folder made before the fixture existed passes the file count but lacks the movie; the remedy is a fresh folder.
+DEVICE_MISSING = f"{DEVICE_TEST} is missing: delete the rig media folder and run again"
+# The DeviceId rig.Api sends; the device checks register capabilities for it and put them back.
+RIG_DEVICE_ID = "babelfin-rig"
+# What Jellyfin's ClientCapabilities holds for a device that never posted any.
+DEFAULT_CAPABILITIES = {"PlayableMediaTypes": [], "SupportedCommands": [], "SupportsMediaControl": False, "SupportsPersistentIdentifier": True}
+
 
 class PollTimeout(TimeoutError):
     """The condition did not hold by the deadline; last is the final value read."""
@@ -318,3 +335,176 @@ def run_playback_checks(api, check, viewer, ids, anime_library_id):
     # The retired coverage endpoint answers 404 even with valid parameters.
     status, _, _ = api.call("GET", f"/Babelfin/Admin/Coverage?libraryId={anime_library_id}&userId={api.user_id}", raw=True)
     check(status == 404, f"GET Admin/Coverage is gone: {status} (want 404)")
+
+    run_device_checks(api, check, ids)
+
+
+def _same_id(a, b):
+    """Whether two Jellyfin ids name the same item, whatever their dashes and case."""
+    return bool(a) and bool(b) and str(a).replace("-", "").lower() == str(b).replace("-", "").lower()
+
+
+def _registered_capabilities(api):
+    """The capabilities the rig's device has registered now, without a device profile; Jellyfin's defaults when its session shows none."""
+    status, sessions, _ = api.get("/Sessions", deviceId=RIG_DEVICE_ID)
+    session = next((s for s in (sessions if isinstance(sessions, list) else []) if s.get("DeviceId") == RIG_DEVICE_ID), None)
+    capabilities = dict(((session or {}).get("Capabilities") if status == 200 else None) or DEFAULT_CAPABILITIES)
+    capabilities.pop("DeviceProfile", None)
+    return capabilities
+
+
+def run_device_checks(api, check, ids):
+    """Device-aware track choice on the real server, with Device Test (2044). Both audio tracks match the person's preferences equally;
+    without knowing the app Babelfin takes the lossless TrueHD #2, and for an app whose profile can play only the AAC #1 without
+    converting, the PlaybackInfo response carries #1. Everything changed here (capabilities, the switch, the movie's watch state and a
+    remembered change) is put back, also when a check fails or the server errs."""
+    item_id = ids.get(DEVICE_TEST)
+    if not item_id:
+        check(False, DEVICE_MISSING)
+        return
+
+    # 1. Item pages don't know the app: the device-free choice.
+    status, item, _ = api.get(f"/Users/{api.user_id}/Items/{item_id}")
+    ms = (((item if isinstance(item, dict) else {}).get("MediaSources")) or [{}])[0]
+    source_id = ms.get("Id")
+    check(status == 200 and ms.get("DefaultAudioStreamIndex") == 2,
+          f"{DEVICE_TEST}: the item page serves #2, the lossless TrueHD Babelfin picks without knowing the app ({status}, audio {ms.get('DefaultAudioStreamIndex')})")
+
+    # 2. Me/Explain says the app is checked when playback starts.
+    status, ex, _ = api.get("/Babelfin/Me/Explain", itemId=item_id)
+    e0 = (ex[0] if ex and isinstance(ex[0], dict) else {}) if isinstance(ex, list) else {}
+    codes = [l.get("Code") or l.get("code") for l in (e0.get("engineTrace") or []) if isinstance(l, dict)]
+    check(status == 200 and e0.get("babelfinAudioIndex") == 2 and "audio.tiebreak.deviceunchecked" in codes
+          and "checked against the app when playback starts" in (e0.get("explanation") or ""),
+          f"{DEVICE_TEST}: Me/Explain shows #2 and says the app is checked when playback starts "
+          f"({status}, audio {e0.get('babelfinAudioIndex')}, codes {codes}, {e0.get('explanation')!r})")
+
+    def playback_info(with_profile=True, **extra):
+        body = {"UserId": api.user_id, "MediaSourceId": source_id, "MaxStreamingBitrate": 120_000_000}
+        if with_profile:
+            body["DeviceProfile"] = PROFILE
+        body.update(extra)
+        st, info, _ = api.post(f"/Items/{item_id}/PlaybackInfo", body, userId=api.user_id)
+        info = info if isinstance(info, dict) else {}
+        return st, (info.get("MediaSources") or [{}])[0], info
+
+    # 3. A PlaybackInfo with the profile: the AAC track, played without converting.
+    status, played, _ = playback_info()
+    check(status == 200 and played.get("DefaultAudioStreamIndex") == 1 and played.get("SupportsDirectPlay") is True and not played.get("TranscodingUrl"),
+          f"{DEVICE_TEST}: PlaybackInfo with a device profile that plays AAC, not TrueHD, and only the first audio track gets #1, played directly "
+          f"({status}, audio {played.get('DefaultAudioStreamIndex')}, direct play {played.get('SupportsDirectPlay')}, transcoding URL {bool(played.get('TranscodingUrl'))})")
+
+    # 4. A request naming the device-free choice is changed to the playable track, and is not the app's own pick.
+    def trusted():
+        st, entries, _ = api.get("/Babelfin/Admin/Activity", limit=100, kind="manual-trusted")
+        return st, [e for e in (entries if isinstance(entries, list) else []) if _same_id(e.get("ItemId"), item_id)]
+
+    status_before, trusted_before = trusted()
+    status, asked, _ = playback_info(AudioStreamIndex=2)
+    status_after, trusted_after = trusted()
+    check(status == 200 and asked.get("DefaultAudioStreamIndex") == 1 and status_before == 200 and status_after == 200 and trusted_after == trusted_before,
+          f"{DEVICE_TEST}: PlaybackInfo naming #2 with the profile is answered with #1, and no manual-trusted entry is added "
+          f"({status}, audio {asked.get('DefaultAudioStreamIndex')}, {len(trusted_before)} -> {len(trusted_after)} entries)")
+
+    # 5. No profile in the body and none registered: today's choice.
+    status, plain, _ = playback_info(with_profile=False)
+    check(status == 200 and plain.get("DefaultAudioStreamIndex") == 2,
+          f"{DEVICE_TEST}: PlaybackInfo without a device profile, sent or registered, still gets #2 ({status}, audio {plain.get('DefaultAudioStreamIndex')})")
+
+    # 6. A profile the app only registered with Jellyfin counts too.
+    capabilities = _registered_capabilities(api)
+    try:
+        status_caps, _, _ = api.post("/Sessions/Capabilities/Full", {"PlayableMediaTypes": ["Video"], "DeviceProfile": PROFILE})
+        status, registered, _ = playback_info(with_profile=False)
+        check(status_caps in (200, 204) and status == 200 and registered.get("DefaultAudioStreamIndex") == 1,
+              f"{DEVICE_TEST}: with the profile registered through POST /Sessions/Capabilities/Full ({status_caps}), PlaybackInfo without one in "
+              f"its body gets #1 ({status}, audio {registered.get('DefaultAudioStreamIndex')})")
+    finally:
+        status_back, _, _ = api.post("/Sessions/Capabilities/Full", capabilities)
+        check(status_back in (200, 204), f"{DEVICE_TEST}: the rig's registered capabilities are put back without a device profile ({status_back})")
+
+    # 7. The administrator switch turns it all off.
+    status, admin, _ = api.get("/Babelfin/Admin/Settings")
+    if status != 200 or not isinstance(admin, dict):
+        check(False, f"{DEVICE_TEST}: Admin/Settings could not be read, so PreferPlayableTracks was not switched off ({status})")
+    else:
+        prefer = admin.get("PreferPlayableTracks", True)
+        try:
+            admin["PreferPlayableTracks"] = False
+            status_off, _, _ = api.put("/Babelfin/Admin/Settings", admin)
+            status, off, _ = playback_info()
+            check(status_off == 200 and status == 200 and off.get("DefaultAudioStreamIndex") == 2 and bool(off.get("TranscodingUrl")),
+                  f"{DEVICE_TEST}: with PreferPlayableTracks off ({status_off}), PlaybackInfo with the profile gets #2 and converts it "
+                  f"({status}, audio {off.get('DefaultAudioStreamIndex')}, transcoding URL {bool(off.get('TranscodingUrl'))})")
+        finally:
+            admin["PreferPlayableTracks"] = prefer
+            status_on, _, _ = api.put("/Babelfin/Admin/Settings", admin)
+            check(status_on == 200, f"{DEVICE_TEST}: PreferPlayableTracks is {prefer} again ({status_on})")
+
+    # 8. A reported play: started on the playable track, it expects that track; a hand switch to #2 is remembered and then wins over the app.
+    status, before, _ = api.get(f"/Users/{api.user_id}/Items/{item_id}")
+    user_data = dict((before if isinstance(before, dict) else {}).get("UserData") or {})
+    if status != 200 or not user_data:
+        check(False, f"{DEVICE_TEST}: its watch state could not be read, so the reported play was not started ({status})")
+        return
+    play = None
+    stopped = forgotten = False
+    try:
+        status, _, info = playback_info()
+        play_session = info.get("PlaySessionId") or "rig-device-play"
+        start = {"ItemId": item_id, "MediaSourceId": source_id, "AudioStreamIndex": 1, "SubtitleStreamIndex": -1, "PlaySessionId": play_session,
+                 "PositionTicks": 10_000_000, "CanSeek": True, "IsPaused": False, "PlayMethod": "DirectPlay"}
+        status_start, _, _ = api.post("/Sessions/Playing", start)
+        play = start
+
+        def rig_play():
+            st, entries, _ = api.get("/Babelfin/Admin/Playback")
+            return st, next((e for e in (entries if isinstance(entries, list) else [])
+                             if _same_id(e.get("ItemId"), item_id) and e.get("Client") == "BabelfinRig"), None)
+
+        status, entry = settled(rig_play, lambda r: r[0] == 200 and r[1] is not None and r[1].get("LastAudio") == 1, what="the reported start of the play")
+        entry = entry or {}
+        # Under Auto a session that advertises no commands (the rig's) is never corrected, so CorrectionSentAt proves nothing here;
+        # ExpectedAudio is the evidence. The browser test, whose session advertises SetAudioStreamIndex, checks that no correction is sent.
+        check(status == 200 and status_start in (200, 204) and entry.get("ExpectedAudio") == 1 and entry.get("CorrectionSentAt") is None,
+              f"{DEVICE_TEST}: a play started on #1 after that PlaybackInfo expects #1 (that no correction is sent is checked by browser test 44) "
+              f"({status_start}, expected {entry.get('ExpectedAudio')}, reported {entry.get('LastAudio')}, correction sent {entry.get('CorrectionSentAt')})")
+        time.sleep(6.5)
+        changed = dict(start, AudioStreamIndex=2, PositionTicks=70_000_000, EventName="TimeUpdate")
+        api.post("/Sessions/Playing/Progress", changed)
+        # Jellyfin handles a progress report synchronously, so the server has timed the change by the time the POST returns.
+        changed_at = time.monotonic()
+        time.sleep(max(0.0, changed_at + SETTLE_PERIOD + SETTLE_MARGIN - time.monotonic()))
+        api.post("/Sessions/Playing/Progress", dict(changed, PositionTicks=120_000_000))
+
+        def remembered():
+            st, doc, _ = api.get("/Babelfin/Me/Settings")
+            return st, [o for o in ((doc if isinstance(doc, dict) else {}).get("Settings") or {}).get("Overrides", [])
+                        if o.get("Manual") and _same_id(o.get("ItemId"), item_id)]
+
+        status, manual = settled(remembered, lambda r: r[0] == 200 and any(o.get("Scope") == "Title" for o in r[1]), what="the in-play audio change remembered")
+        check(status == 200 and any(o.get("Scope") == "Title" for o in manual),
+              f"{DEVICE_TEST}: switching to #2 by hand during the play is remembered for the movie ({[(o.get('Scope'), o.get('Manual')) for o in manual]})")
+        status, picked, _ = playback_info()
+        check(status == 200 and picked.get("DefaultAudioStreamIndex") == 2,
+              f"{DEVICE_TEST}: the remembered hand pick wins over the app: PlaybackInfo with the profile now gets #2 ({status}, audio {picked.get('DefaultAudioStreamIndex')})")
+        api.post("/Sessions/Playing/Stopped", {"ItemId": item_id, "MediaSourceId": source_id, "PlaySessionId": play_session, "PositionTicks": 125_000_000})
+        stopped = True
+        status, _, _ = api.delete(f"/Babelfin/Me/Overrides/{item_id}", scope="Title", manual="true")
+        forgotten = True
+        check(status == 204, f"{DEVICE_TEST}: the remembered change is forgotten again (DELETE Me/Overrides scope=Title manual=true: {status})")
+    finally:
+        if play is not None and not stopped:
+            api.post("/Sessions/Playing/Stopped", {"ItemId": item_id, "MediaSourceId": source_id, "PlaySessionId": play["PlaySessionId"], "PositionTicks": 125_000_000})
+        if not forgotten:
+            api.delete(f"/Babelfin/Me/Overrides/{item_id}", scope="Title", manual="true")
+        # Jellyfin's UserData update keeps the existing LastPlayedDate when null is supplied; mark-unplayed clears it first.
+        if user_data.get("LastPlayedDate") is None:
+            api.delete(f"/UserPlayedItems/{item_id}", userId=api.user_id)
+        status_data, _, _ = api.post(f"/UserItems/{item_id}/UserData", user_data, userId=api.user_id)
+        status, after, _ = api.get(f"/Users/{api.user_id}/Items/{item_id}")
+        actual = (after if isinstance(after, dict) else {}).get("UserData") or {}
+        fields = ("Played", "PlayCount", "PlaybackPositionTicks", "LastPlayedDate", "AudioStreamIndex", "SubtitleStreamIndex")
+        differs = [f"{k}: {user_data.get(k)!r} -> {actual.get(k)!r}" for k in fields if actual.get(k) != user_data.get(k)]
+        check(status_data == 200 and status == 200 and not differs,
+              f"{DEVICE_TEST}: watched, resume and remembered-track state restored ({status_data}{'; differs: ' + ', '.join(differs) if differs else ''})")

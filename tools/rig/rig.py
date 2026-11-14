@@ -292,7 +292,7 @@ def run_session(api, args, media, version):
 
     for name, ctype, sub in (("Anime", "tvshows", "Anime"), ("TV Shows", "tvshows", "TV Shows"), ("Movies", "movies", "Movies")):
         check(add_library(api, name, ctype, media / sub), f"library {name} added")
-    expected = sum(1 for _ in media.rglob("*.mkv"))
+    expected = sum(1 for p in media.rglob("*") if p.suffix in (".mkv", ".mp4"))
     check(wait_for_scan(api, expected, SCAN_TIMEOUT), f"library scan found all {expected} sample files")
 
     # Original language on the test series (no internet metadata in the rig).

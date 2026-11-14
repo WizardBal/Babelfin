@@ -113,13 +113,19 @@ def run_checks(api, check, media):
         "Plain Test (2020) S01E01": ("1/-1", "English understood: partial only wanted, only SDH exists"),
         "Berlin Test (2019)": ("2/-1", "my languages first: the English dub, understood, no partial track"),
         "Harbour Test (2002)": ("1/5", "no English audio or original: file default (Mandarin), full English subtitles"),
+        "Device Test (2044)": ("2/-1", "both English; the lossless TrueHD wins the device-free tie, the app is checked when playback starts"),
     }
     ids = {}
     for name, (want, why) in expected.items():
         item_id = find_item(api, name)
         ids[name] = item_id
         if item_id is None:
-            check(False, f"{name}: item found")
+            if name == "Device Test (2044)":
+                # Imported here, like the playback checks further on, so the remedy is the text the device checks print.
+                from checks_playback import DEVICE_MISSING  # noqa: E402
+                check(False, DEVICE_MISSING)
+            else:
+                check(False, f"{name}: item found")
             continue
         ms, by_index = streams(api, item_id)
         check(idx(ms) == want, f"{name}: {idx(ms)} (expected {want}: {why})")

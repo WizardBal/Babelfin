@@ -13,7 +13,7 @@
    16 people, 17 newusers, 18 wording, 19 v8 (v6/v7 aliases), 20 alignment, 21 route, 22 info, 23 reset,
    24 itemmenu, 25 overrides, 26 preplay-memory, 27 partial-reset, 28 upgrade-note, 29 smart-subtitles,
    30 audio-choices, 31 genres, 32 genre-precedence, 33 original-audio, 34 choice-status, 35 genre-migration,
-   36 screenshots-dir (real desktop/375 Settings PNGs), 37 forced-only, 38 burned-removal, 39 admin-leave, 40 legacy-admin-leave, 41 repeated-admin-leave, 42 sidebar-admin-leave, 43 field-conflicts; 13 hygiene always runs last.
+   36 screenshots-dir (real desktop/375 Settings PNGs), 37 forced-only, 38 burned-removal, 39 admin-leave, 40 legacy-admin-leave, 41 repeated-admin-leave, 42 sidebar-admin-leave, 43 field-conflicts, 44 device-audio; 13 hygiene always runs last.
    With --verbose test 20 also saves full-page screenshots look-*.png.
    Screenshots of failures go to %TEMP%\babelfin-e2e\. Every test puts back what it changed through the API, so they can run
    in any order (each signs in first when the browser isn't signed in yet). Test 16 adds a Jellyfin user (rige2enofile) and
@@ -71,7 +71,7 @@ const SPEC = {
         'Audio tracks without a language', 'I use audio description', 'Skip commentary tracks', 'Treat audio in an unknown language as understood'],
     adminGroups: ['Apps', 'New users', 'Track recognition'],
     adminGroupContents: {
-        Apps: ['Apps not listed', /^Fix tracks after playback starts/, "Also save choices as Jellyfin's remembered tracks"],
+        Apps: ['Apps not listed', /^Fix tracks after playback starts/, 'Prefer tracks the app can play without converting', "Also save choices as Jellyfin's remembered tracks"],
         'New users': ['My languages'],
         'Track recognition': ['Track names', 'Language codes', 'Audio tracks with no language']
     },
@@ -141,7 +141,7 @@ const PERSON_RESTORED = ['IfNothingMatches', 'Format', 'Embedded', 'Sdh', 'Prefe
     'AvoidCommentary', 'UnknownAudioCountsAsUnderstood', 'Memory'];
 
 /** What the admin page's Restore defaults puts back: the Apps group and Track recognition. */
-const ADMIN_RESTORED = ['AppModes', 'UnknownAppMode', 'CorrectAfterStart', 'CompatibilityMode', 'Keywords', 'LanguageAliases', 'Everyday.UnlabelledAudio', 'Everyday.UnlabelledAudioLanguage'];
+const ADMIN_RESTORED = ['AppModes', 'UnknownAppMode', 'CorrectAfterStart', 'PreferPlayableTracks', 'CompatibilityMode', 'Keywords', 'LanguageAliases', 'Everyday.UnlabelledAudio', 'Everyday.UnlabelledAudioLanguage'];
 
 /** The admin page's option menus outside the table; the per-app rows are found by their aria-label prefix. */
 const ADMIN_MENUS = {
@@ -1168,6 +1168,8 @@ async function findIds(t) {
     ids.movieId = berlin ? berlin.Id : null;
     const harbour = ((movies.body && movies.body.Items) || []).find((m) => /^Harbour Test/.test(m.Name));
     ids.harbourId = harbour ? harbour.Id : null;
+    const device = ((movies.body && movies.body.Items) || []).find((m) => /^Device Test/.test(m.Name));
+    ids.deviceMovieId = device ? device.Id : null;
     const users = await api.get('/Users');
     const viewer = ((users.body) || []).find((u) => u.Name === t.opts.viewer);
     ids.viewerId = viewer ? viewer.Id : null;
@@ -5374,6 +5376,10 @@ async function testRestoreDefaults(t) {
     const compatNow = await page.evaluate(pgControl, ADMIN, compat, null);
     const r4 = compatNow ? await setSwitch(page, ADMIN, compat, compatNow.value !== 'true') : false;
     setA.push('Also save: ' + (r4 ? 'ok' : 'not changed'));
+    const prefer = { label: 'Prefer tracks the app can play without converting' };
+    const preferNow = await page.evaluate(pgControl, ADMIN, prefer, null);
+    const r4b = preferNow ? await setSwitch(page, ADMIN, prefer, preferNow.value !== 'true') : false;
+    setA.push('Prefer playable: ' + (r4b ? 'ok' : 'not changed'));
     const kwLabel = ((await strings(t)).admin)['tracknames.PartialWords'] || 'Signs and songs';
     const r5 = await page.evaluate(pgAppendLine, ADMIN, kwLabel, 'e2e-signs');
     setA.push('Track names "' + kwLabel + '" + e2e-signs: ' + (r5.ok ? 'ok' : r5.reason));
@@ -5395,8 +5401,9 @@ async function testRestoreDefaults(t) {
     const a1 = await getAdmin(t);
     const webRow = (a1.AppModes || []).find((x) => x.Client === 'Jellyfin Web') || {};
     const storedA = [String(webRow.Mode) === 'Trust', String(a1.UnknownAppMode) === String(nlOther), (a1.Keywords || {}).PartialWords && a1.Keywords.PartialWords.indexOf('e2e-signs') >= 0,
-        (a1.LanguageAliases || []).some((x) => x.Raw === 'e2exx'), (a1.Everyday || {}).UnlabelledAudio === 'Unknown', !same(a1.CorrectAfterStart, adminBase.CorrectAfterStart) || !r3, a1.CompatibilityMode !== !!adminBase.CompatibilityMode || !r4];
-    await t.check(setA.every((x) => / ok$/.test(x)) && storedA.every(Boolean), 'admin page: Apps (Jellyfin Web, Apps not listed, both switches) and Track recognition (a track-name word, a language code, audio without a language) changed through the page and saved — '
+        (a1.LanguageAliases || []).some((x) => x.Raw === 'e2exx'), (a1.Everyday || {}).UnlabelledAudio === 'Unknown', !same(a1.CorrectAfterStart, adminBase.CorrectAfterStart) || !r3, a1.CompatibilityMode !== !!adminBase.CompatibilityMode || !r4,
+        a1.PreferPlayableTracks !== (adminBase.PreferPlayableTracks !== false) || !r4b];
+    await t.check(setA.every((x) => / ok$/.test(x)) && storedA.every(Boolean), 'admin page: Apps (Jellyfin Web, Apps not listed, three switches) and Track recognition (a track-name word, a language code, audio without a language) changed through the page and saved — '
         + setA.join('; ') + (storedA.every(Boolean) ? '' : ' — not all stored: ' + JSON.stringify(storedA)), page);
 
     const whereA = await page.evaluate(pgSectionButton, ADMIN, 'Advanced', SPEC.restore);
@@ -5441,7 +5448,7 @@ async function testRestoreDefaults(t) {
     (shipped.AppModes || []).forEach((s) => { if (modeOf(a2.AppModes, s.Client) !== String(s.Mode)) { p.push(s.Client + ' ' + modeOf(a2.AppModes, s.Client) + ' (shipped ' + s.Mode + ')'); } });
     (a2.AppModes || []).filter((r) => !(shipped.AppModes || []).some((s) => String(s.Client).toLowerCase() === String(r.Client).toLowerCase()))
         .forEach((r) => { if (String(r.Mode) !== String(shipped.UnknownAppMode)) { p.push('seen-only ' + r.Client + ' ' + r.Mode + ' (want the shipped "Apps not listed" ' + shipped.UnknownAppMode + ')'); } });
-    ['UnknownAppMode', 'CorrectAfterStart', 'CompatibilityMode', 'Keywords', 'LanguageAliases'].forEach((f) => { if (!same(a2[f], shipped[f])) { p.push(f + ' ' + canon(a2[f]).slice(0, 80) + ' (shipped ' + canon(shipped[f]).slice(0, 80) + ')'); } });
+    ['UnknownAppMode', 'CorrectAfterStart', 'PreferPlayableTracks', 'CompatibilityMode', 'Keywords', 'LanguageAliases'].forEach((f) => { if (!same(a2[f], shipped[f])) { p.push(f + ' ' + canon(a2[f]).slice(0, 80) + ' (shipped ' + canon(shipped[f]).slice(0, 80) + ')'); } });
     ['UnlabelledAudio', 'UnlabelledAudioLanguage'].forEach((f) => { if (!same((a2.Everyday || {})[f], (shipped.Everyday || {})[f])) { p.push('Everyday.' + f + ' ' + JSON.stringify((a2.Everyday || {})[f])); } });
     const strayA = strayPaths(a1, a2, ADMIN_RESTORED);
     await t.check(!p.length && !strayA.length, 'admin page: after Save the API shows the Apps group and Track recognition back on the shipped values of Admin/Defaults (app rows, seen-only apps on the shipped "Apps not listed", the switches, keyword lists, language codes, audio without a language) and nothing else changed'
@@ -6478,7 +6485,7 @@ async function testInfoTips(t) {
     await openAdminPage(t, page);
     await openEverything(page, true);
     const atips = await page.evaluate(pgInfoTips, ADMIN);
-    const wanted = ['page.enabled.info', 'defaults.info', 'apps.mode.info', 'apps.rememberPrePlay.info', 'apps.notListed.info', 'option.correctAfterStart.info', 'option.compatibility.info',
+    const wanted = ['page.enabled.info', 'defaults.info', 'apps.mode.info', 'apps.rememberPrePlay.info', 'apps.notListed.info', 'option.correctAfterStart.info', 'option.preferPlayable.info', 'option.compatibility.info',
         'template.info', 'field.UnlabelledAudio.info'];
     const missing = wanted.filter((k) => atips.filter((x) => x.tip === ae[k]).length !== 1);
     const small = atips.filter((x) => x.w < 24 || x.h < 24).map((x) => x.name);
@@ -6503,7 +6510,7 @@ function adminCore(c) {
     return canon({
         Enabled: a.Enabled, ConfigVersion: a.ConfigVersion, Everyday: a.Everyday || {}, Libraries: a.Libraries || [], PerLibraryDefaults: a.PerLibraryDefaults === undefined ? null : a.PerLibraryDefaults,
         AppModes: (a.AppModes || []).map((m) => ({ Client: m.Client, Mode: String(m.Mode), RememberPrePlayChoices: m.RememberPrePlayChoices, SeenOnly: !!m.SeenOnly })), UnknownAppMode: String(a.UnknownAppMode), CorrectAfterStart: String(a.CorrectAfterStart),
-        CompatibilityMode: !!a.CompatibilityMode, Keywords: a.Keywords || {}, LanguageAliases: a.LanguageAliases || [], NewUserTemplate: a.NewUserTemplate || null
+        CompatibilityMode: !!a.CompatibilityMode, PreferPlayableTracks: a.PreferPlayableTracks !== false, Keywords: a.Keywords || {}, LanguageAliases: a.LanguageAliases || [], NewUserTemplate: a.NewUserTemplate || null
     });
 }
 
@@ -6519,6 +6526,8 @@ async function testResetAll(t) {
     const admin0 = await getAdmin(t);
     const changedAdmin = clone(admin0);
     changedAdmin.UnknownAppMode = String(admin0.UnknownAppMode) === 'ReplaceUnlessManual' ? 'Trust' : 'ReplaceUnlessManual';
+    // Shipped on, so switched off for the reset to have it to put back.
+    changedAdmin.PreferPlayableTracks = false;
     await putAdmin(t, changedAdmin, 'an Apps change before the reset');
     const export0 = await t.api.get('/Babelfin/Admin/Export');
     // Whatever happens, everyone's settings come back from that file.
@@ -7318,6 +7327,7 @@ async function testMenuEntry(t) {
         const names = {};
         names[compactId(ids.movieId)] = 'Berlin Test (2019)';
         names[compactId(ids.harbourId)] = 'Harbour Test (2002)';
+        names[compactId(ids.deviceMovieId)] = 'Device Test (2044)';
         await menuScenario(t, page, { name: 'movie card in the right-most column near the bottom of a 460x620 window', open: () => page.click(menuBtn(cardSel)), focus: menuBtn(cardSel), noCenter: true,
             target: { id: tight.id, name: names[tight.id], library: 'Movies', kind: 'movie', scope: 'Title' } });
     } else {
@@ -9235,6 +9245,167 @@ async function testConcurrentFieldChoices(t) {
         'body expectations cover exactly the edited fields and use no legacy header');
 }
 
+
+/**
+ * The real browser player on Device Test (2044): English AAC #1 and English lossless TrueHD #2 match the person's preferences equally.
+ * The details page shows #2, Babelfin's choice without knowing the app, and asks PlaybackInfo for it; Babelfin reads the device profile
+ * jellyfin-web posts with that request and answers with #1, which Chrome plays without converting. Nothing is corrected afterwards.
+ */
+async function testDeviceAwareAudio(t) {
+    requireLoopback(t);
+    const uid = compactId(t.api.userId);
+    if (!t.ids.deviceMovieId) {
+        await t.check(false, 'Device Test (2044) is missing: delete the rig media folder and run again');
+        return;
+    }
+    const id = compactId(t.ids.deviceMovieId);
+    // Register first: Jellyfin's playback configuration is restored last, after Babelfin's settings, whose restore records Jellyfin's two
+    // "based on previous item" settings and turns them off again (see the forced-only regression).
+    const account = await t.api.get('/Users/' + uid);
+    if (account.status !== 200 || !account.body.Configuration) throw new Error('Cannot snapshot the playback configuration');
+    const configuration = clone(account.body.Configuration);
+    t.defer('device test Jellyfin playback configuration restored', async () => {
+        const r = await t.api.post('/Users/' + uid + '/Configuration', configuration);
+        const actual = await t.api.get('/Users/' + uid);
+        await t.check((r.status === 200 || r.status === 204) && actual.status === 200 && same(actual.body.Configuration, configuration),
+            'Jellyfin playback configuration is restored after the device test');
+    });
+    const kept = await keepPersonAndAdmin(t);
+    await protectOverrides(t, kept);
+    const item = await t.api.get('/Users/' + uid + '/Items/' + id);
+    if (item.status !== 200 || !item.body.UserData) {
+        throw new Error('Cannot snapshot the device test movie watch state');
+    }
+    const userData = clone(item.body.UserData);
+    t.defer('device test movie watch state restored', async () => {
+        // Jellyfin's UserData update keeps the existing LastPlayedDate when null is supplied.
+        // Its native mark-unplayed route clears that timestamp before the complete snapshot is reapplied.
+        if (userData.LastPlayedDate == null) {
+            const cleared = await t.api.del('/UserPlayedItems/' + id, { userId: uid });
+            if (cleared.status !== 200 && cleared.status !== 204) throw new Error('Cannot clear the fixture last-played timestamp: ' + cleared.status);
+        }
+        const r = await t.api.post('/UserItems/' + id + '/UserData', userData, { userId: uid });
+        const actual = await t.api.get('/Users/' + uid + '/Items/' + id);
+        const fields = ['Played', 'PlayCount', 'PlaybackPositionTicks', 'LastPlayedDate', 'AudioStreamIndex', 'SubtitleStreamIndex'];
+        const changed = fields.filter(key => !same(actual.body?.UserData?.[key], userData[key]));
+        await t.check(r.status === 200 && actual.status === 200 && !changed.length,
+            'Device Test watched, resume and remembered-track state is restored'
+            + (changed.length ? ' (differs: ' + changed.map(key => key + ': ' + canon(userData[key]) + ' -> ' + canon(actual.body?.UserData?.[key])).join(', ') + ')' : ''));
+    });
+    const admin = neutralAdmin(kept.admin);
+    // As in the forced-only regression: a dry run or compatibility writes would change what the player is given and what is remembered.
+    admin.DryRun = false;
+    admin.CompatibilityMode = false;
+    admin.PreferPlayableTracks = true;
+    // A correction after start would hide a wrong first answer; with Auto it is sent only when the browser plays another track.
+    admin.CorrectAfterStart = 'Auto';
+    await putAdmin(t, admin, 'prefer tracks the app can play, correction after start on Auto');
+    const person = neutralPerson(kept.snapshot);
+    Object.assign(person.Everyday, layerFor('lang:en', 'off'));
+    await putMe(t, person, 'English audio, subtitles off');
+    const cleared = await t.api.del(ME_OVERRIDES + '/All');
+    if (cleared.status !== 204) throw new Error('Cannot clear the device test fixture overrides: ' + cleared.status);
+
+    const layout = await currentLayout(t.page);
+    t.defer('device test browser layout restored', () => setLayout(t, layout));
+    await setLayout(t, '');
+    const player = await t.newPage();
+    // Closing the real player must finish before restoring watch state or settings.
+    t.defer('device test browser playback stopped', async () => {
+        try {
+            await player.navigate(t.url('/web/#/home'));
+            await eventually(() => t.api.get('/Sessions'), r => r.status === 200
+                && !r.body.some(session => compactId(session.NowPlayingItem?.Id || '') === id), 'the browser playback session has stopped');
+        } finally {
+            await t.chrome.closePage(player);
+        }
+    });
+    // Observe Jellyfin's answers unchanged: the transform returns null, so every response passes through as the server sent it.
+    // Each answer is kept under its request's id, so the request that started playback is judged by its own answer, not a later one.
+    const answers = new Map();
+    const stopObserving = await player.interceptResponses('*PlaybackInfo*', (text, info) => {
+        if (info.networkId) answers.set(info.networkId, JSON.parse(text));
+        return null;
+    });
+    t.defer('device test PlaybackInfo observation stopped', stopObserving);
+
+    await player.navigate(t.url('/web/#/details?id=' + id));
+    await player.waitForSelector(DETAIL_PAGE + ' .btnPlay', { timeout: 30000 });
+    let picker = null;
+    try {
+        picker = await player.waitFor(function (sel) {
+            var select = document.querySelector(sel + ' select.selectAudio');
+            return select && select.value === '2' ? select.value : null;
+        }, { timeout: 10000, what: 'the details page audio picker on #2' }, DETAIL_PAGE);
+    } catch (e) {
+        picker = await player.evaluate(function (sel) { var select = document.querySelector(sel + ' select.selectAudio'); return select ? select.value : null; }, DETAIL_PAGE);
+    }
+    await t.check(picker === '2', 'The details page audio picker shows #2, the TrueHD track Babelfin picks without knowing the app (' + picker + ')', player);
+    const mark = player.requests.length;
+    await player.click(DETAIL_PAGE + ' .btnPlay', { what: 'Play Device Test in the real browser player' });
+    await player.waitFor(function () {
+        const video = Array.from(document.querySelectorAll('video')).find(v => v.readyState >= 2 && !v.paused && v.currentTime > 0);
+        return video && { currentTime: video.currentTime, width: video.videoWidth, height: video.videoHeight };
+    }, { timeout: 30000, what: 'Device Test video actually playing' });
+    await player.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 220, y: 220, button: 'none' });
+    await player.click('#videoOsdPage .btnPause', { what: 'Pause the playing fixture while inspecting its tracks' });
+    await player.waitFor(function () { return Array.from(document.querySelectorAll('video')).some(v => v.readyState >= 2 && v.paused && v.currentTime > 0); },
+        { what: 'the real player paused after playback started' });
+
+    // The request that started playback, with its posted body (jellyfin-web posts the index and the profile in the body).
+    let started = null, body = null;
+    for (const request of player.requests.slice(mark)) {
+        if (request.method !== 'POST' || new URL(request.url).pathname.toLowerCase() !== '/items/' + id + '/playbackinfo') continue;
+        let parsed = null;
+        try { parsed = JSON.parse(await player.postData(request) || 'null'); } catch (e) { parsed = null; }
+        if (parsed && parsed.IsPlayback === true) {
+            started = request;
+            body = parsed;
+            break;
+        }
+    }
+    const profile = body && body.DeviceProfile;
+    const videoCodecs = profile && Array.isArray(profile.DirectPlayProfiles)
+        ? profile.DirectPlayProfiles.filter(p => p && p.Type === 'Video').map(p => String(p.AudioCodec || '')) : [];
+    const truehd = videoCodecs.some(list => list.split(',').some(codec => codec.trim().toLowerCase() === 'truehd'));
+    if (!await t.check(!!started && videoCodecs.length > 0 && !truehd, truehd ? 'this browser can play TrueHD; the device test needs a browser that cannot'
+        : 'The PlaybackInfo request that starts playback carries jellyfin-web\'s device profile, whose video direct-play profiles list no TrueHD ('
+        + (started ? videoCodecs.length + ' video profiles: ' + videoCodecs.join(' | ') : 'no PlaybackInfo request with IsPlayback true') + ')', player)) return;
+    // Query first, then the body, as Babelfin's filter reads it.
+    const query = Array.from(new URL(started.url).searchParams).find(([key]) => key.toLowerCase() === 'audiostreamindex');
+    const asked = query ? query[1] : body.AudioStreamIndex;
+    await t.check(asked !== null && asked !== undefined && asked !== '' && Number(asked) === 2,
+        'The same request named audio #2, the details page picker\'s track (' + JSON.stringify(asked) + ')', player);
+    const seen = answers.get(started.requestId) || null;
+    const source = seen && Array.isArray(seen.MediaSources) ? seen.MediaSources[0] : null;
+    const hls = player.requests.slice(mark).filter(r => /master\.m3u8/i.test(r.url));
+    await t.check(!!source && source.DefaultAudioStreamIndex === 1 && !source.TranscodingUrl && !hls.length,
+        'Babelfin answered with audio #1, the AAC track this browser plays without converting, and Jellyfin plays it directly ('
+        + (source ? 'DefaultAudioStreamIndex ' + source.DefaultAudioStreamIndex + ', TranscodingUrl ' + (source.TranscodingUrl ? 'set' : 'none') : 'no response seen for that request')
+        + ', ' + hls.length + ' master.m3u8 requests)', player);
+
+    // While paused: what the browser reports, what Babelfin expects, and that nothing was corrected.
+    const settledOn = async (read, accept, what) => {
+        try { return { ok: true, value: await eventually(read, accept, what) }; } catch (e) { return { ok: false, error: e.message }; }
+    };
+    const playingNow = (session) => compactId(session.NowPlayingItem?.Id || '') === id;
+    const reported = await settledOn(() => t.api.get('/Sessions'), r => r.status === 200 && Array.isArray(r.body)
+        && r.body.some(session => playingNow(session) && session.PlayState?.AudioStreamIndex === 1 && session.PlayState?.PlayMethod === 'DirectPlay'),
+        'the browser reports audio #1 played directly');
+    const session = reported.ok ? reported.value.body.find(s => playingNow(s) && s.PlayState?.AudioStreamIndex === 1) : null;
+    await t.check(reported.ok, 'Jellyfin sees the browser play audio #1 directly (PlayState.AudioStreamIndex 1, PlayMethod DirectPlay)'
+        + (reported.ok ? '' : ' — ' + reported.error), player);
+    const expected = await settledOn(() => t.api.get('/Babelfin/Admin/Playback'), r => r.status === 200 && Array.isArray(r.body)
+        && r.body.some(e => compactId(e.ItemId || '') === id && (!session || compactId(e.SessionId) === compactId(session.Id))
+            && e.ExpectedAudio === 1 && e.CorrectionSentAt == null),
+        'Babelfin expects audio #1 for the browser play and sent no correction');
+    await t.check(expected.ok, 'Admin/Playback: the browser play expects audio #1 and no correction was sent' + (expected.ok ? '' : ' — ' + expected.error), player);
+    const corrections = await t.api.get('/Babelfin/Admin/Activity', { kind: 'correction-sent', limit: 100 });
+    const forItem = (Array.isArray(corrections.body) ? corrections.body : []).filter(e => compactId(e.ItemId || '') === id);
+    await t.check(corrections.status === 200 && !forItem.length,
+        'Admin/Activity has no correction-sent entry for Device Test (' + corrections.status + ', ' + forItem.length + ' entries)', player);
+}
+
 const TESTS = [
     { n: 1, id: 'signin', title: 'Sign in through the real login page', run: testSignIn, noSignIn: true },
     { n: 2, id: 'menu', title: 'Modern layout: avatar menu', run: testModernMenu },
@@ -9278,6 +9449,7 @@ const TESTS = [
     { n: 41, id: 'repeated-admin-leave', title: 'Multiple native navigation attempts resume only the first destination', run: testRepeatedAdminNavigation },
     { n: 42, id: 'sidebar-admin-leave', title: 'Real dashboard sidebar clicks preserve unsaved settings on Cancel', run: testSidebarAdminNavigation },
     { n: 43, id: 'field-conflicts', title: 'Real concurrent edited-field saves, Reload and Keep mine', run: testConcurrentFieldChoices },
+    { n: 44, id: 'device-audio', title: 'The browser plays the track it can play without converting', run: testDeviceAwareAudio },
     { n: 13, id: 'hygiene', title: 'Hygiene: console, exceptions, HTTP errors, no Coverage requests', run: testHygiene, noSignIn: true, last: true }
 ];
 
