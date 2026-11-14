@@ -117,15 +117,34 @@ internal sealed class TrackChoiceApplier
 
             if (Plugin.Instance?.Configuration.DryRun == true)
             {
-                _logger.LogInformation(
-                    "[Babelfin] Dry run for {Item} ({SourceId}): audio {OldAudio} -> {NewAudio}, subtitles {OldSubtitle} -> {NewSubtitle}. {Trace}",
-                    item.Name,
-                    source.Id,
-                    jellyfinAudio,
-                    decision.AudioIndex ?? jellyfinAudio,
-                    jellyfinSubtitle,
-                    decision.SubtitleIndex ?? jellyfinSubtitle,
-                    string.Join(" ", decision.Trace));
+                if (decision.DeviceFree is { } free)
+                {
+                    // The app's limits changed the choice: both are logged, the trace is the one for the app.
+                    _logger.LogInformation(
+                        "[Babelfin] Dry run for {Item} ({SourceId}): audio {OldAudio} -> {NewAudio}, subtitles {OldSubtitle} -> {NewSubtitle}; without the app's limits {FreeAudio}/{FreeSubtitle}. {Trace}",
+                        item.Name,
+                        source.Id,
+                        jellyfinAudio,
+                        decision.AudioIndex ?? jellyfinAudio,
+                        jellyfinSubtitle,
+                        decision.SubtitleIndex ?? jellyfinSubtitle,
+                        free.AudioIndex ?? jellyfinAudio,
+                        free.SubtitleIndex ?? jellyfinSubtitle,
+                        string.Join(" ", decision.Trace));
+                }
+                else
+                {
+                    _logger.LogInformation(
+                        "[Babelfin] Dry run for {Item} ({SourceId}): audio {OldAudio} -> {NewAudio}, subtitles {OldSubtitle} -> {NewSubtitle}. {Trace}",
+                        item.Name,
+                        source.Id,
+                        jellyfinAudio,
+                        decision.AudioIndex ?? jellyfinAudio,
+                        jellyfinSubtitle,
+                        decision.SubtitleIndex ?? jellyfinSubtitle,
+                        string.Join(" ", decision.Trace));
+                }
+
                 _stats.Record(user.Id, item.Id, source.Id, new DecisionRecord(DateTime.UtcNow, jellyfinAudio, jellyfinSubtitle, decision, DecisionOutcome.DryRun), source);
                 return;
             }

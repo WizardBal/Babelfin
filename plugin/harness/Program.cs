@@ -622,6 +622,9 @@ Section("C. Controller");
         && new[] { "playbackCalls", "setDefaultsCalls", "dryRunDecisions", "passedThrough", "errors", "decisionsCached" }.All(k => st.TryGetProperty(k, out _))
         && !st.TryGetProperty("lastUpgradeNote", out _) && st.GetProperty("personFiles").GetInt32() >= 1 && st.GetProperty("unknownAppMode").GetString() == "Trust",
         "GET /Babelfin/Admin/Status as admin: 200 with counters " + status.Text);
+    // The stand-in request body is typed like Jellyfin's, so the startup contract probe finds every member it checks.
+    var contractProblems = ContractProbe.Run(h.App.Services, h.Stats, NullLogger.Instance);
+    Check(contractProblems.Count == 0, $"ContractProbe.Run on the host: no contract problem ({string.Join("; ", contractProblems)})");
 
     // ── Action filter on POST /Items/{id}/PlaybackInfo ──
     Section("C. PlaybackInfo action filter");
@@ -2477,7 +2480,9 @@ public class PlaybackInfoDto
     public int? SubtitleStreamIndex { get; set; }
     public string? MediaSourceId { get; set; }
     public Guid? UserId { get; set; }
-    public object? DeviceProfile { get; set; }
+    public MediaBrowser.Model.Dlna.DeviceProfile? DeviceProfile { get; set; }
+    public int? MaxStreamingBitrate { get; set; }
+    public bool? EnableDirectPlay { get; set; }
 }
 
 static class Fx

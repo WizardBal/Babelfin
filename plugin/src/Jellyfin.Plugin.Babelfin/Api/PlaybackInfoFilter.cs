@@ -10,12 +10,15 @@ using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.Babelfin.Configuration;
+using Jellyfin.Plugin.Babelfin.Decisions;
 using Jellyfin.Plugin.Babelfin.Library;
 using Jellyfin.Plugin.Babelfin.Playback;
 using Jellyfin.Plugin.Babelfin.Settings;
+using MediaBrowser.Controller.Devices;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -87,6 +90,11 @@ public readonly record struct PlaybackInfoFacts(
 /// Seen/LastSeen updates are saved at most once an hour across all clients, without raising the configuration event.</item>
 /// <item>An app's own choice kept in Trust mode (indices differing from Babelfin's) gets a <see cref="ActivityKinds.ManualTrusted"/>
 /// activity entry once per play.</item>
+/// <item>With the server's PreferPlayableTracks on, the app's device profile (in the request's body, or the one it registered with
+/// Jellyfin) can make Babelfin's choice a track this app plays without converting, next to the choice without its limits that item
+/// pages show. A request naming either is Babelfin's own; one naming the choice without the app's limits is asked for as the app's
+/// track; compatibility mode writes the choice without the app's limits for a stream that came from Babelfin's choice. The action
+/// decides with the profile only for a play registered under a session or device id.</item>
 /// </list>
 /// </remarks>
 public sealed class PlaybackInfoFilter : IAsyncActionFilter
@@ -137,6 +145,25 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
 
     /// <summary>PlaybackInfoDto's media source id property.</summary>
     internal const string DtoMediaSourceIdProperty = "MediaSourceId";
+
+    /// <summary>PlaybackInfoDto's device profile property.</summary>
+    internal const string DtoDeviceProfileProperty = "DeviceProfile";
+
+    /// <summary>PlaybackInfoDto's maximum streaming bitrate property.</summary>
+    internal const string DtoMaxStreamingBitrateProperty = "MaxStreamingBitrate";
+
+    /// <summary>PlaybackInfoDto's direct play property.</summary>
+    internal const string DtoEnableDirectPlayProperty = "EnableDirectPlay";
+
+    /// <summary>The action's maximum streaming bitrate argument (obsolete in Jellyfin; read when present).</summary>
+    internal const string MaxStreamingBitrateArgument = "maxStreamingBitrate";
+
+    /// <summary>The action's direct play argument (obsolete in Jellyfin; read when present).</summary>
+    internal const string EnableDirectPlayArgument = "enableDirectPlay";
+
+    /// <summary>Every PlaybackInfoDto property the filter reads for the app's device profile and the request's limits. Unlike
+    /// <see cref="DtoPropertyNames"/>, a missing one only turns off (or reduces) preferring tracks the app can play.</summary>
+    internal static readonly IReadOnlyList<string> DeviceDtoPropertyNames = new[] { DtoDeviceProfileProperty, DtoMaxStreamingBitrateProperty, DtoEnableDirectPlayProperty };
 
     /// <summary>Every action argument the filter reads or writes.</summary>
     internal static readonly IReadOnlyList<string> ActionArgumentNames = new[]
@@ -197,7 +224,9 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     // The media source, Babelfin's choice and what it served (LookUpChoice). AskedAudio and AskedSubtitle are the request's
     // indices without the streams left to the video; MediaSourceId is the request's, or the only source's when SetSourceId.
     // SubtitleUnlabelled: the subtitles are left to the video only because nothing but unlabelled tracks could fit (SubtitleLeft is
-    // set too); ChoiceSubtitle is then Jellyfin's own default. Served is the picker serve (PickerServe).
+    // set too); ChoiceSubtitle is then Jellyfin's own default. Served is the picker serve (PickerServe). ChoiceAudio and
+    // ChoiceSubtitle are the choice for this app; BaseAudio and BaseSubtitle the choice without its limits, equal to the choice when
+    // the app's limits changed nothing.
     private sealed record PlaybackInfoChoice(
         MediaSourceInfo Source,
         string? MediaSourceId,
@@ -211,9 +240,13 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         int? ChoiceSubtitle,
         DecisionRecord? Served,
         int? ServedAudio,
-        int? ServedSubtitle);
+        int? ServedSubtitle,
+        int? BaseAudio,
+        int? BaseSubtitle);
 
     // The decision (Assess): the indices compared (a repeat's command echoes and subtitle resets left out) and the outcome.
+    // EchoAudio and EchoSubtitle: the request repeats the track for this app that an earlier PlaybackInfo of the same play, not
+    // yet playing, already received (never a pick in the app's picker, which shows the choice without the app's limits).
     private sealed record PlaybackInfoAssessment(
         int? AskedAudio,
         int? AskedSubtitle,
@@ -221,7 +254,19 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         bool Switching,
         bool HasExplicit,
         bool DiffersFromChoice,
-        PlaybackInfoOutcome Outcome);
+        PlaybackInfoOutcome Outcome,
+        bool EchoAudio,
+        bool EchoSubtitle);
+
+    // The device scope one request may keep for its action: opened before the lookup, narrowed to the resolved source, and kept
+    // only when the play is registered under a session or device id (Keep); otherwise disposed before the action runs.
+    private sealed class DeviceScopeHolder
+    {
+        internal DeviceProfile? Profile;
+        internal PlaybackLimits Limits = PlaybackLimits.None;
+        internal PlaybackDevice.Scope? Scope;
+        internal bool Keep;
+    }
 
     // What one request registers on its play (Register): its identity and snapshots, the outcome, and each stream's tracks.
     private sealed record PlaybackInfoRegistration(
@@ -261,6 +306,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     private readonly IActivityLog _activity;
     private readonly ICompatibilityWriter _compatibility;
     private readonly ILogger<PlaybackInfoFilter> _logger;
+    private readonly IDeviceManager? _deviceManager;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="PlaybackInfoFilter"/> class.
@@ -275,6 +321,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     /// <param name="activity">Babelfin's activity log.</param>
     /// <param name="compatibility">Compatibility mode's writer.</param>
     /// <param name="logger">Logger.</param>
+    /// <param name="deviceManager">Jellyfin's device manager (the profile an app registered), or null when none is registered: optional,
+    /// so a server without it still gets the filter.</param>
     public PlaybackInfoFilter(
         IUserManager userManager,
         ILibraryManager libraryManager,
@@ -285,7 +333,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         ISessionManager sessionManager,
         IActivityLog activity,
         ICompatibilityWriter compatibility,
-        ILogger<PlaybackInfoFilter> logger)
+        ILogger<PlaybackInfoFilter> logger,
+        IDeviceManager? deviceManager = null)
     {
         _userManager = userManager;
         _libraryManager = libraryManager;
@@ -297,6 +346,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         _activity = activity;
         _compatibility = compatibility;
         _logger = logger;
+        _deviceManager = deviceManager;
     }
 
     /// <summary>
@@ -343,24 +393,59 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     public static bool Differs(int? audio, int? subtitle, int? refAudio, int? refSubtitle)
         => TrackIndices.Differs(audio, subtitle, refAudio, refSubtitle);
 
+    /// <summary>Whether requested indices differ from both of Babelfin's own choices: the one for the app and the one without its limits.
+    /// Only the indices present in the request are compared (a subtitle below 0 is "off"); with both choices equal this is
+    /// <see cref="Differs"/>.</summary>
+    /// <param name="audio">The requested audio index, or null.</param>
+    /// <param name="subtitle">The requested subtitle index, or null.</param>
+    /// <param name="choiceAudio">The audio index chosen for the app.</param>
+    /// <param name="choiceSubtitle">The subtitle index chosen for the app.</param>
+    /// <param name="baseAudio">The audio index chosen without the app's limits.</param>
+    /// <param name="baseSubtitle">The subtitle index chosen without the app's limits.</param>
+    /// <returns>True when a requested stream is neither choice.</returns>
+    internal static bool DiffersFromOwn(int? audio, int? subtitle, int? choiceAudio, int? choiceSubtitle, int? baseAudio, int? baseSubtitle)
+        => (audio.HasValue && audio != choiceAudio && audio != baseAudio)
+            || (subtitle.HasValue && TrackIndices.Sub(subtitle) != TrackIndices.Sub(choiceSubtitle) && TrackIndices.Sub(subtitle) != TrackIndices.Sub(baseSubtitle));
+
     /// <inheritdoc />
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
+        // The scopes are set in this flow (here and in the synchronous Handle), so the action, which MVC runs inline in it, sees them;
+        // both end with the request.
+        PlaybackDevice.Scope? playback = null, device = null;
+        var holder = new DeviceScopeHolder();
         try
         {
             if (context.ActionDescriptor is ControllerActionDescriptor action
                 && action.ActionName == PostedPlaybackInfoActionName
                 && action.ControllerName == MediaInfoControllerName)
             {
-                Handle(context);
+                if (Plugin.Instance?.Configuration is { PreferPlayableTracks: true })
+                {
+                    // A playback request: today's decisions unless a device profile applies.
+                    playback = PlaybackDevice.Open(null, PlaybackLimits.None, null, null);
+                }
+
+                device = Handle(context, holder);
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[Babelfin] Couldn't handle a PlaybackInfo request; the app's request is used unchanged");
+
+            // A failure after the play was registered keeps the device for the action: the play expects the app's tracks.
+            device = holder.Keep ? holder.Scope : null;
         }
 
-        await next().ConfigureAwait(false);
+        try
+        {
+            await next().ConfigureAwait(false);
+        }
+        finally
+        {
+            device?.Dispose();
+            playback?.Dispose();
+        }
     }
 
     private static T? Get<T>(IDictionary<string, object?> args, string name)
@@ -383,24 +468,76 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     }
 
     // Read the request, look up Babelfin's choice and what it served, decide, then apply the outcome. Each step that can find
-    // nothing to do returns null, and the request is left unchanged.
-    private void Handle(ActionExecutingContext context)
+    // nothing to do returns null, and the request is left unchanged. With the app's device profile (sent or registered), the lookup
+    // and, when the play is registered, the action decide for that app: the returned scope stays open until the action has run.
+    private PlaybackDevice.Scope? Handle(ActionExecutingContext context, DeviceScopeHolder holder)
     {
         var request = ReadRequest(context);
         if (request is null)
         {
-            return;
+            return null;
         }
 
-        var choice = LookUpChoice(request);
-        if (choice is null)
+        try
         {
-            return;
-        }
+            if (request.Config.PreferPlayableTracks && ReadDeviceProfile(context, request) is { } profile)
+            {
+                holder.Profile = profile;
+                holder.Limits = ReadLimits(request);
+                holder.Scope = PlaybackDevice.Open(profile, holder.Limits, request.Item.Id, request.MediaSourceId);
+            }
 
-        var assessment = Assess(request, choice);
-        ApplyOutcome(request, choice, assessment);
+            var choice = LookUpChoice(request);
+            if (choice is null)
+            {
+                return null;
+            }
+
+            if (holder.Scope is not null && choice.SetSourceId)
+            {
+                // Narrowed to the one source the filter resolved: a source added later in the action is decided without the device.
+                holder.Scope.Dispose();
+                holder.Scope = PlaybackDevice.Open(holder.Profile, holder.Limits, request.Item.Id, choice.MediaSourceId);
+            }
+
+            var assessment = Assess(request, choice);
+            ApplyOutcome(request, choice, assessment, holder);
+            return holder.Keep ? holder.Scope : null;
+        }
+        finally
+        {
+            if (!holder.Keep)
+            {
+                holder.Scope?.Dispose();
+            }
+        }
     }
+
+    // The profile in the request's body, else the one the app registered with Jellyfin (Jellyfin's own order). Null when there is
+    // none or it can't be read: the request is then handled as one without a profile.
+    private DeviceProfile? ReadDeviceProfile(ActionExecutingContext context, PlaybackInfoRequest request)
+    {
+        try
+        {
+            // The untrimmed claim, as Jellyfin's own lookup uses it.
+            return GetDtoValue<DeviceProfile>(request.Dto, DtoDeviceProfileProperty) ?? RegisteredProfile(ClaimsHelper.GetDeviceId(context.HttpContext.User));
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // The call into Jellyfin's interface is bound when this method is compiled; kept apart so a member Jellyfin changed throws
+    // MissingMethodException at the caller's try instead of failing the method that handles the request.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private DeviceProfile? RegisteredProfile(string? deviceId) => _deviceManager?.GetCapabilities(deviceId)?.DeviceProfile;
+
+    // Jellyfin's own order: the query argument, else the body.
+    private static PlaybackLimits ReadLimits(PlaybackInfoRequest request)
+        => new(
+            (Get<bool?>(request.Args, EnableDirectPlayArgument) ?? GetDtoValue<bool?>(request.Dto, DtoEnableDirectPlayProperty)) == false,
+            Get<int?>(request.Args, MaxStreamingBitrateArgument) ?? GetDtoValue<int?>(request.Dto, DtoMaxStreamingBitrateProperty));
 
     // Who asks for which item, with the indices it names and the play it belongs to as it stood before any slow lookup.
     private PlaybackInfoRequest? ReadRequest(ActionExecutingContext context)
@@ -535,7 +672,8 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             return null;
         }
 
-        var decision = _stats.GetDecision(user.Id, item.Id, source.Id)?.Decision;
+        // The decision made for this very source object: another app's request may have recorded one under the same key since.
+        var decision = (_stats.DecisionFor(source) ?? _stats.GetDecision(user.Id, item.Id, source.Id))?.Decision;
         if (decision is null)
         {
             // Babelfin had nothing to say for this person or item: Jellyfin's behaviour stands.
@@ -564,6 +702,11 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         int? choiceSubtitle = subtitleUnlabelled
             ? (config.DryRun ? decision.JellyfinSubtitleIndex ?? source.DefaultSubtitleStreamIndex : source.DefaultSubtitleStreamIndex) ?? -1
             : subtitleLeft ? null : config.DryRun ? decision.SubtitleIndex ?? source.DefaultSubtitleStreamIndex : source.DefaultSubtitleStreamIndex;
+
+        // The choice without the app's limits (the one item pages show); the same as the choice when the app's limits changed nothing.
+        // Which tracks are left to the video is the same in both.
+        int? baseAudio = audioLeft ? null : decision.DeviceChanged ? decision.BaseAudioIndex : choiceAudio;
+        int? baseSubtitle = subtitleLeft ? choiceSubtitle : decision.DeviceChanged ? decision.BaseSubtitleIndex : choiceSubtitle;
 
         var windowStart = request.Now.AddMinutes(-Math.Max(0, config.ServedWindowMinutes));
         var served = _stats.GetServed(user.Id, item.Id, source.Id, request.DeviceId, request.Client);
@@ -595,7 +738,9 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             ChoiceSubtitle: choiceSubtitle,
             Served: served,
             ServedAudio: servedAudio,
-            ServedSubtitle: servedSubtitle);
+            ServedSubtitle: servedSubtitle,
+            BaseAudio: baseAudio,
+            BaseSubtitle: baseSubtitle);
     }
 
     // The facts of the decision table and its outcome. A repeat's command echoes and audio-driven subtitle resets are left out
@@ -620,6 +765,16 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             if (probe.IsAudioCommandEcho(askedAudio, now)) askedAudio = null;
             if (probe.IsSubtitleCommandEcho(askedSubtitle, now) || probe.IsSubtitleReset(askedSubtitle, now)) askedSubtitle = null;
         }
+
+        // A stream naming the track for this app that an earlier PlaybackInfo of this same play (not yet playing) received and
+        // registered: the app repeats what it was given, never a pick in its picker (the picker shows the choice without the app's limits).
+        var preparing = entry is { HasExpected: true, Playing: false } && entry.ItemId == item.Id && sameSource;
+        var echoAudio = choice.BaseAudio != choice.ChoiceAudio && askedAudio.HasValue && askedAudio == choice.ChoiceAudio
+            && preparing && entry!.ExpectedAudio == choice.ChoiceAudio;
+        var echoSubtitle = TrackIndices.Sub(choice.BaseSubtitle) != TrackIndices.Sub(choice.ChoiceSubtitle) && askedSubtitle.HasValue
+            && TrackIndices.Sub(askedSubtitle) == TrackIndices.Sub(choice.ChoiceSubtitle)
+            && preparing && entry!.ExpectedSubtitle.HasValue && TrackIndices.Sub(entry.ExpectedSubtitle) == TrackIndices.Sub(choice.ChoiceSubtitle);
+
         // Moving to the next item: the previous one stopped within the window, or the session is still playing another item
         // (jellyfin-web asks for the next item's playback info before its "stopped" report for the previous one arrives).
         var switching = IsActivePlay(entry, now) && entry!.ItemId is { } playingItem && playingItem != Guid.Empty && playingItem != item.Id;
@@ -627,12 +782,13 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             || (entry?.LastStoppedItemId is { } stoppedItem && stoppedItem != item.Id
                 && entry.LastStoppedAt is { } stoppedAt && stoppedAt >= now.AddSeconds(-Math.Max(0, config.AutoplayWindowSeconds)));
         var hasExplicit = askedAudio.HasValue || askedSubtitle.HasValue;
-        var differsFromChoice = Differs(askedAudio, askedSubtitle, choice.ChoiceAudio, choice.ChoiceSubtitle);
+        // A stream naming either of Babelfin's own choices (for this app, or without its limits) is Babelfin's.
+        var differsFromChoice = DiffersFromOwn(askedAudio, askedSubtitle, choice.ChoiceAudio, choice.ChoiceSubtitle, choice.BaseAudio, choice.BaseSubtitle);
         var facts = new PlaybackInfoFacts(
             hasExplicit,
             repeat,
             repeat && entry!.HasExpected && Differs(askedAudio, askedSubtitle, entry.ExpectedAudio, entry.ExpectedSubtitle),
-            choice.Served is not null && Differs(askedAudio, askedSubtitle, choice.ServedAudio, choice.ServedSubtitle),
+            choice.Served is not null && Differs(echoAudio ? null : askedAudio, echoSubtitle ? null : askedSubtitle, choice.ServedAudio, choice.ServedSubtitle),
             differsFromChoice,
             request.Mode,
             autoplay,
@@ -647,12 +803,15 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             Switching: switching,
             HasExplicit: hasExplicit,
             DiffersFromChoice: differsFromChoice,
-            Outcome: outcome);
+            Outcome: outcome,
+            EchoAudio: echoAudio,
+            EchoSubtitle: echoSubtitle);
     }
 
     // Logs the outcome, works out the play's expected tracks and any manual change, registers the play (replacing the request's
-    // indices when the play accepts it), then remembers a pre-play manual choice and writes compatibility mode's selection.
-    private void ApplyOutcome(PlaybackInfoRequest request, PlaybackInfoChoice choice, PlaybackInfoAssessment assessment)
+    // indices when the play accepts it), then remembers a pre-play manual choice and writes compatibility mode's selection. Sets
+    // holder.Keep when the action may decide with the app's device profile.
+    private void ApplyOutcome(PlaybackInfoRequest request, PlaybackInfoChoice choice, PlaybackInfoAssessment assessment, DeviceScopeHolder holder)
     {
         var config = request.Config;
         var user = request.User;
@@ -670,8 +829,33 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
 
         if (config.DryRun)
         {
+            // Nothing is written in a dry run: the action's decisions only feed the dry-run log, which then shows the app's tracks.
+            holder.Keep = true;
+            if (choice.BaseAudio == choiceAudio && choice.BaseSubtitle == choiceSubtitle)
+            {
+                _logger.LogInformation(
+                    "[Babelfin] Dry run: PlaybackInfo for {Item} from {Client} ({Mode}): asked {OldAudio}/{OldSubtitle}, Babelfin {NewAudio}/{NewSubtitle} → would {Outcome}, mediaSourceId {Id}",
+                    item.Name,
+                    client,
+                    mode,
+                    request.ObservedAudio,
+                    request.ObservedSubtitle,
+                    choiceAudio,
+                    choiceSubtitle,
+                    outcome,
+                    mediaSourceId);
+                return;
+            }
+
+            // The manual streams a pre-play pick would have (see below): each named stream that is no echo and differs from the
+            // picker's track, or from Babelfin's choice without a picker. A repeat is never rewritten, so its streams don't matter here.
+            var pickerAudio = choice.Served is not null ? choice.ServedAudio : choiceAudio;
+            var pickerSubtitle = choice.Served is not null ? choice.ServedSubtitle : choiceSubtitle;
+            var (wouldRewriteAudio, wouldRewriteSubtitle) = Rewrites(choice, assessment,
+                askedAudio.HasValue && !assessment.EchoAudio && askedAudio != pickerAudio,
+                askedSubtitle.HasValue && !assessment.EchoSubtitle && (!pickerSubtitle.HasValue || TrackIndices.Sub(askedSubtitle) != TrackIndices.Sub(pickerSubtitle)));
             _logger.LogInformation(
-                "[Babelfin] Dry run: PlaybackInfo for {Item} from {Client} ({Mode}): asked {OldAudio}/{OldSubtitle}, Babelfin {NewAudio}/{NewSubtitle} → would {Outcome}, mediaSourceId {Id}",
+                "[Babelfin] Dry run: PlaybackInfo for {Item} from {Client} ({Mode}): asked {OldAudio}/{OldSubtitle}, Babelfin {NewAudio}/{NewSubtitle} for this app ({FreeAudio}/{FreeSubtitle} without its limits) → would {Outcome}{Rewrite}, mediaSourceId {Id}",
                 item.Name,
                 client,
                 mode,
@@ -679,7 +863,10 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                 request.ObservedSubtitle,
                 choiceAudio,
                 choiceSubtitle,
+                choice.BaseAudio,
+                choice.BaseSubtitle,
                 outcome,
+                wouldRewriteAudio || wouldRewriteSubtitle ? ", asking for the tracks this app can play" : string.Empty,
                 mediaSourceId);
             return;
         }
@@ -739,11 +926,28 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                     previousSubtitle);
             }
 
-            manualAudio = askedAudio.HasValue && expectedAudio.HasValue && expectedAudio != previousAudio;
-            manualSubtitle = askedSubtitle.HasValue && expectedSubtitle.HasValue
+            // A stream repeating what an earlier response gave this app is no pick, even next to a stream changed by hand.
+            manualAudio = askedAudio.HasValue && !assessment.EchoAudio && expectedAudio.HasValue && expectedAudio != previousAudio;
+            manualSubtitle = askedSubtitle.HasValue && !assessment.EchoSubtitle && expectedSubtitle.HasValue
                 && (!previousSubtitle.HasValue || TrackIndices.Sub(expectedSubtitle) != TrackIndices.Sub(previousSubtitle));
         }
-        else if (outcome == PlaybackInfoOutcome.Trust && trusted && !repeat)
+
+        // A stream naming the choice without the app's limits (the picker's track) is asked for as the track this app can play.
+        var (rewriteAudio, rewriteSubtitle) = Rewrites(choice, assessment, manualAudio, manualSubtitle);
+        if (rewriteAudio)
+        {
+            expectedAudio = choiceAudio;
+        }
+
+        if (rewriteSubtitle)
+        {
+            expectedSubtitle = choiceSubtitle;
+        }
+
+        // A request with a rewritten stream is logged and entered once the play accepted it (after Register), so both show the track
+        // the app was actually sent.
+        var keptEntry = outcome == PlaybackInfoOutcome.Trust && trusted && !repeat;
+        if (keptEntry && !rewriteAudio && !rewriteSubtitle)
         {
             _logger.LogInformation("[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): the app's own choice {Audio}/{Subtitle} is kept", item.Name, client, mode, askedAudio, askedSubtitle);
             // Subtitles left to the video are Jellyfin's, not Babelfin's choice.
@@ -776,12 +980,28 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             ObservedSubtitle: request.ObservedSubtitle,
             Now: request.Now,
             Order: request.Order);
+
+        // The action decides with the app's profile only for a play registered under a session or device id: the play then expects
+        // the app's tracks. Set before Register, so a failure in its callback after those were written still keeps the device.
+        holder.Keep = request.Session is not null || !string.IsNullOrEmpty(request.DeviceId);
         var accepted = Register(registration,
             (audio, subtitle) =>
             {
                 if (outcome == PlaybackInfoOutcome.Replace)
                     Replace(request.Args, request.Dto, choice.Source, audio && subtitle && choice.SetSourceId ? mediaSourceId : null, !choice.AudioLeft && audio, !choice.SubtitleLeft && subtitle);
+                else if (rewriteAudio || rewriteSubtitle)
+                    Replace(request.Args, request.Dto, choice.Source, audio && subtitle && choice.SetSourceId ? mediaSourceId : null, rewriteAudio && audio, rewriteSubtitle && subtitle);
             });
+        holder.Keep &= accepted.Registered;
+
+        if (keptEntry && (rewriteAudio || rewriteSubtitle))
+        {
+            // A rewritten stream is the track it became only when the play accepted that stream; otherwise the app plays what it named.
+            var keptAudio = rewriteAudio && accepted.Audio ? choiceAudio : askedAudio;
+            var keptSubtitle = rewriteSubtitle && accepted.Subtitle ? choiceSubtitle : askedSubtitle;
+            _logger.LogInformation("[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): the app's own choice {Audio}/{Subtitle} is kept", item.Name, client, mode, keptAudio, keptSubtitle);
+            AddTrustedEntry(user, item, client, keptAudio, keptSubtitle, choiceAudio, choice.SubtitleLeft ? null : choiceSubtitle);
+        }
 
         if (!accepted.Registered)
         {
@@ -804,6 +1024,18 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
                 choice.SubtitleLeft ? null : choiceSubtitle,
                 mediaSourceId);
         }
+        else if ((rewriteAudio && accepted.Audio) || (rewriteSubtitle && accepted.Subtitle))
+        {
+            _logger.LogInformation(
+                "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): audio {OldAudio}→{NewAudio}, subs {OldSubtitle}→{NewSubtitle}, a track this app can play without converting",
+                item.Name,
+                client,
+                mode,
+                askedAudio,
+                rewriteAudio && accepted.Audio ? choiceAudio : askedAudio,
+                askedSubtitle,
+                rewriteSubtitle && accepted.Subtitle ? choiceSubtitle : askedSubtitle);
+        }
 
         // A change during play is held on the play until it settles (Register); a pre-play choice is remembered now.
         if (outcome == PlaybackInfoOutcome.Manual && !repeat && ((manualAudio && accepted.Audio) || (manualSubtitle && accepted.Subtitle)))
@@ -820,10 +1052,38 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
         if (config.CompatibilityMode && accepted.Audio && accepted.Subtitle
             && (user.RememberAudioSelections || user.RememberSubtitleSelections))
         {
+            // Jellyfin remembers one selection per person and item, for every app: a stream whose value came from Babelfin's choice is
+            // written as the choice without the app's limits; a stream the request named (a pick by hand) stays as named.
+            var fromChoiceAudio = (outcome == PlaybackInfoOutcome.Replace || askedAudio is null || rewriteAudio || assessment.EchoAudio)
+                && !(outcome == PlaybackInfoOutcome.Manual && manualAudio);
+            var fromChoiceSubtitle = (outcome == PlaybackInfoOutcome.Replace || askedSubtitle is null || rewriteSubtitle || assessment.EchoSubtitle)
+                && !(outcome == PlaybackInfoOutcome.Manual && manualSubtitle);
+            var compatAudio = choice.BaseAudio != choiceAudio && expectedAudio == choiceAudio && fromChoiceAudio ? choice.BaseAudio : expectedAudio;
+            var compatSubtitle = TrackIndices.Sub(choice.BaseSubtitle) != TrackIndices.Sub(choiceSubtitle)
+                && expectedSubtitle.HasValue && TrackIndices.Sub(expectedSubtitle) == TrackIndices.Sub(choiceSubtitle) && fromChoiceSubtitle
+                ? choice.BaseSubtitle
+                : expectedSubtitle;
             WriteCompatibility(user, item,
-                user.RememberAudioSelections ? expectedAudio : null,
-                user.RememberSubtitleSelections && !choice.SubtitleLeft ? expectedSubtitle : null);
+                user.RememberAudioSelections ? compatAudio : null,
+                user.RememberSubtitleSelections && !choice.SubtitleLeft ? compatSubtitle : null);
         }
+    }
+
+    // The rewrite rule, per stream: outside a repeat and a replacement, a stream naming the choice without the app's limits, where
+    // the app's limits changed it, is asked for as the choice for this app, unless a pre-play pick changed that stream by hand.
+    private static (bool Audio, bool Subtitle) Rewrites(PlaybackInfoChoice choice, PlaybackInfoAssessment assessment, bool manualAudio, bool manualSubtitle)
+    {
+        if (assessment.Repeat || assessment.Outcome == PlaybackInfoOutcome.Replace)
+        {
+            return (false, false);
+        }
+
+        var manual = assessment.Outcome == PlaybackInfoOutcome.Manual;
+        var audio = assessment.AskedAudio.HasValue && assessment.AskedAudio == choice.BaseAudio && choice.BaseAudio != choice.ChoiceAudio
+            && !(manual && manualAudio);
+        var subtitle = assessment.AskedSubtitle.HasValue && TrackIndices.Sub(assessment.AskedSubtitle) == TrackIndices.Sub(choice.BaseSubtitle)
+            && TrackIndices.Sub(choice.BaseSubtitle) != TrackIndices.Sub(choice.ChoiceSubtitle) && !(manual && manualSubtitle);
+        return (audio, subtitle);
     }
 
     private static bool IsNewer(ManualChangeOrder order, ManualChangeOrder? previous) =>
@@ -1123,6 +1383,9 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     {
         var compatibility = _compatibility;
         var logger = _logger;
+
+        // The background write outlives the request and decides nothing: it never sees the request's device.
+        using var suppressed = PlaybackDevice.Suppress();
         _ = Task.Run(async () =>
         {
             try

@@ -3,9 +3,13 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Jellyfin.Plugin.Babelfin.Api;
+using Jellyfin.Plugin.Babelfin.Decisions;
 using Jellyfin.Plugin.Babelfin.Library;
 using Jellyfin.Plugin.Babelfin.Storage;
+using MediaBrowser.Controller.Devices;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Dlna;
+using MediaBrowser.Model.Session;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
@@ -29,6 +33,9 @@ internal static class ContractProbe
     /// <summary>What is reduced when Jellyfin's scan flag is missing.</summary>
     internal const string ScanFeature = "library scan detection through Jellyfin's own flag (the missing-titles report watches only the '" + MissingItemReporter.ScanTaskKey + "' task)";
 
+    /// <summary>What is off when Jellyfin's device manager no longer hands out the profile an app registered.</summary>
+    internal const string RegisteredProfileFeature = "preferring tracks the app can play without converting, for apps that only register their profile";
+
     /// <summary>
     /// Runs every check once, logs each new problem as one Warning and adds it to <paramref name="stats"/>. Never throws.
     /// </summary>
@@ -45,6 +52,12 @@ internal static class ContractProbe
                 : Array.Empty<(string, string)>());
         Check("the server's base URL settings", logger, found, () => HostSettingsProblems(services.GetService(typeof(HostSettings)) as HostSettings));
         Check("Jellyfin's library scan flag", logger, found, () => ScanSignalProblems(typeof(ILibraryManager)));
+        Check("the PlaybackInfo device profile", logger, found, () =>
+            services.GetService(typeof(IActionDescriptorCollectionProvider)) is IActionDescriptorCollectionProvider actions
+                ? DeviceProfileProblems(actions.ActionDescriptors.Items)
+                : Array.Empty<(string, string)>());
+        // Reflection on the interface only: a host without a device manager (the test hosts) still checks the member.
+        Check("Jellyfin's device manager", logger, found, () => DeviceManagerProblems(typeof(IDeviceManager)));
 
         var problems = new List<string>(found.Count);
         foreach (var (member, feature) in found)
@@ -118,6 +131,54 @@ internal static class ContractProbe
         return problems;
     }
 
+    /// <summary>
+    /// The request body properties <see cref="PlaybackInfoFilter"/> reads for the app's device profile and the request's limits. Nothing
+    /// when the action or its body is missing (<see cref="PlaybackInfoProblems"/> reports those).
+    /// </summary>
+    /// <param name="actions">The server's action descriptors.</param>
+    /// <returns>The missing members with the feature that is off or reduced.</returns>
+    internal static IReadOnlyList<(string Member, string Feature)> DeviceProfileProblems(IEnumerable<ActionDescriptor> actions)
+    {
+        var action = $"{PlaybackInfoFilter.MediaInfoControllerName}.{PlaybackInfoFilter.PostedPlaybackInfoActionName}";
+        var bodyTypes = actions.OfType<ControllerActionDescriptor>()
+            .Where(a => string.Equals(a.ControllerName, PlaybackInfoFilter.MediaInfoControllerName, StringComparison.Ordinal)
+                && string.Equals(a.ActionName, PlaybackInfoFilter.PostedPlaybackInfoActionName, StringComparison.Ordinal))
+            .SelectMany(a => a.Parameters)
+            .Where(p => string.Equals(p.Name, PlaybackInfoFilter.PlaybackInfoDtoArgument, StringComparison.Ordinal) && p.ParameterType is not null)
+            .Select(p => p.ParameterType)
+            .Distinct()
+            .ToList();
+        var problems = new List<(string Member, string Feature)>();
+        if (bodyTypes.Count == 0)
+        {
+            return problems;
+        }
+
+        foreach (var property in PlaybackInfoFilter.DeviceDtoPropertyNames)
+        {
+            // The filter reads the profile as Jellyfin's own type: a property of another type is as good as missing. Without the
+            // limits only their checks are lost.
+            var profile = string.Equals(property, PlaybackInfoFilter.DtoDeviceProfileProperty, StringComparison.Ordinal);
+            if (bodyTypes.Any(type => profile ? !HasProperty(type, property, typeof(DeviceProfile)) : !HasProperty(type, property)))
+            {
+                problems.Add(($"the '{property}' property of {action}'s request body", profile ? DeviceCapabilityProbe.Feature : DeviceCapabilityProbe.LimitsFeature));
+            }
+        }
+
+        return problems;
+    }
+
+    /// <summary>Whether the device manager interface still hands out the profile an app registered with Jellyfin.</summary>
+    /// <param name="deviceManager">The running server's device manager interface.</param>
+    /// <returns>The missing member with the feature that is off, or nothing.</returns>
+    internal static IReadOnlyList<(string Member, string Feature)> DeviceManagerProblems(Type deviceManager)
+    {
+        var capabilities = deviceManager.GetMethod(nameof(IDeviceManager.GetCapabilities), new[] { typeof(string) });
+        return capabilities is not null && HasProperty(capabilities.ReturnType, nameof(ClientCapabilities.DeviceProfile), typeof(DeviceProfile))
+            ? Array.Empty<(string, string)>()
+            : new[] { ($"{nameof(IDeviceManager)}.{nameof(IDeviceManager.GetCapabilities)}", RegisteredProfileFeature) };
+    }
+
     /// <summary>The host members <see cref="HostSettings.Read"/> found missing.</summary>
     /// <param name="host">The settings read at registration, or null when none are registered.</param>
     /// <returns>The missing members with the feature that is off.</returns>
@@ -146,6 +207,19 @@ internal static class ContractProbe
         catch (AmbiguousMatchException)
         {
             // Found more than once: it exists.
+            return true;
+        }
+    }
+
+    private static bool HasProperty(Type type, string name, Type expected)
+    {
+        try
+        {
+            return type.GetProperty(name, BindingFlags.Public | BindingFlags.Instance) is { } property && expected.IsAssignableFrom(property.PropertyType);
+        }
+        catch (AmbiguousMatchException)
+        {
+            // Found more than once: it exists, as for HasProperty above.
             return true;
         }
     }

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.Babelfin.Api;
 using Jellyfin.Plugin.Babelfin.Configuration;
 using Jellyfin.Plugin.Babelfin.Library;
 using Jellyfin.Plugin.Babelfin.Settings;
@@ -595,8 +596,13 @@ public sealed class PlaybackMonitor : IHostedService
                 // What the indices mean from now on, when the lookup fetched the source (a served decision fetches nothing).
                 var streams = PlayStreams.Of(choice.Source);
                 var reported = audio.HasValue || subtitle.HasValue;
+                // The cached choice was made for an app whose limits changed it (DeviceAudio/DeviceSubtitle): this play, which skipped
+                // the filter or whose registration wasn't adopted, may have received either track.
+                var device = choice.DeviceAudio is not null || choice.DeviceSubtitle is not null;
                 // Subtitles left to Jellyfin (only unlabelled tracks could fit) are Jellyfin's: never the app's own choice to trust.
-                var own = reported && TrackIndices.Differs(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle);
+                var own = reported && (device
+                    ? PlaybackInfoFilter.DiffersFromOwn(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle, choice.DeviceAudio ?? choice.Audio, choice.DeviceSubtitle ?? choice.Subtitle)
+                    : TrackIndices.Differs(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle));
                 _registry.UpdateExisting(session.Id, r =>
                 {
                     if (r.PlayId == entry.PlayId && !r.HasExpected)
@@ -605,8 +611,22 @@ public sealed class PlaybackMonitor : IHostedService
                         r.ChoiceAudio = choice.Audio;
                         r.ChoiceSubtitle = choice.Subtitle;
                         r.SubtitleNoCorrection = choice.SubtitleNoCorrection;
-                        r.ExpectedAudio = own ? audio ?? choice.Audio : choice.Audio;
-                        r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle : choice.Subtitle;
+                        if (!device)
+                        {
+                            r.ExpectedAudio = own ? audio ?? choice.Audio : choice.Audio;
+                            r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle : choice.Subtitle;
+                        }
+                        else
+                        {
+                            // Either choice reported is expected as reported (not trusted). A stream the report doesn't name, where the
+                            // two choices differ, has no expected track: correction never sends the device-free track to a play that
+                            // may be on the one its app can play.
+                            r.ExpectedAudio = own ? audio ?? choice.Audio : audio ?? (choice.DeviceAudio is not null ? null : choice.Audio);
+                            r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle
+                                : choice.SubtitleNoCorrection ? choice.Subtitle
+                                : subtitle ?? (choice.DeviceSubtitle is not null ? null : choice.Subtitle);
+                        }
+
                         r.Trusted |= own;
                         if (streams is not null && r.Streams?.IsFor(streams.SourceId) != true) r.Streams = streams;
                     }
@@ -656,29 +676,37 @@ public sealed class PlaybackMonitor : IHostedService
         }
     }
 
-    private (bool Found, int? Audio, int? Subtitle, bool SubtitleNoCorrection, MediaSourceInfo? Source) Choice(User user, BaseItem item, string? sourceId, PluginConfiguration config)
+    // Babelfin's choice for a play: the device-free one (the cache key has no device). DeviceAudio/DeviceSubtitle: the track a cached
+    // choice made for an app's limits gave that app instead, per stream where it differs; null otherwise.
+    private (bool Found, int? Audio, int? Subtitle, bool SubtitleNoCorrection, MediaSourceInfo? Source, int? DeviceAudio, int? DeviceSubtitle) Choice(User user, BaseItem item, string? sourceId, PluginConfiguration config)
     {
         var id = string.IsNullOrEmpty(sourceId) ? item.Id.ToString("N") : sourceId;
         if (_stats?.GetDecision(user.Id, item.Id, id) is { Decision: { } decision } record
             && record.Outcome == DecisionOutcome.Applied
             && record.At >= _registry.Now.AddMinutes(-Math.Max(1, config.ServedWindowMinutes)))
         {
+            var used = decision.DeviceFree ?? decision;
+            int? deviceAudio = decision.DeviceFree is not null && decision.AudioIndex != used.AudioIndex ? decision.AudioIndex : null;
+            int? deviceSubtitle = decision.DeviceFree is not null && TrackIndices.Sub(decision.SubtitleIndex) != TrackIndices.Sub(used.SubtitleIndex) ? decision.SubtitleIndex : null;
+
             // A track left to the video has no expected index: the app's choice stands and is never corrected. Subtitles left only
             // because nothing but unlabelled tracks could fit take Jellyfin's own default (or off), never corrected, so a change is remembered.
-            if (decision.SubtitleIndex is null && decision.SubtitleLeftUnlabelled)
+            if (used.SubtitleIndex is null && used.SubtitleLeftUnlabelled)
             {
-                return (true, decision.AudioIndex, decision.JellyfinSubtitleIndex ?? record.JellyfinSubtitleIndex ?? -1, true, null);
+                return (true, used.AudioIndex, used.JellyfinSubtitleIndex ?? record.JellyfinSubtitleIndex ?? -1, true, null, deviceAudio, deviceSubtitle);
             }
 
-            return (true, decision.AudioIndex, decision.SubtitleIndex, false, null);
+            return (true, used.AudioIndex, used.SubtitleIndex, false, null, deviceAudio, deviceSubtitle);
         }
 
+        // The lookup runs outside any PlaybackInfo request, so it decides without an app's limits.
         var source = Source(user, item, sourceId);
-        var own = source is null || _stats is null ? null : _stats.GetDecision(user.Id, item.Id, source.Id)?.Decision;
+        var own = source is null || _stats is null ? null : (_stats.DecisionFor(source) ?? _stats.GetDecision(user.Id, item.Id, source.Id))?.Decision;
+        own = own?.DeviceFree ?? own;
         if (source is null || (_stats is not null && own is null))
         {
             // Babelfin had nothing to say for this play.
-            return (false, null, null, false, null);
+            return (false, null, null, false, null, null, null);
         }
 
         var unlabelled = own is not null && own.SubtitleIndex is null && own.SubtitleLeftUnlabelled;
@@ -686,7 +714,9 @@ public sealed class PlaybackMonitor : IHostedService
             own is not null && own.AudioIndex is null ? null : source.DefaultAudioStreamIndex,
             unlabelled ? source.DefaultSubtitleStreamIndex ?? -1 : own is not null && own.SubtitleIndex is null ? null : source.DefaultSubtitleStreamIndex,
             unlabelled,
-            source);
+            source,
+            null,
+            null);
     }
 
     private MediaSourceInfo? Source(User user, BaseItem item, string? sourceId)

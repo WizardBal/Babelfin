@@ -153,7 +153,7 @@ public class BabelfinController : ControllerBase
             .Where(s => string.IsNullOrEmpty(mediaSourceId) || string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase))
             .Select(s =>
             {
-                var record = _stats.GetDecision(user.Id, item.Id, s.Id);
+                var record = _stats.GetDecision(user.Id, item.Id, s.Id)?.DeviceFreeView();
                 var decision = record?.Decision;
                 return new
                 {
@@ -279,7 +279,7 @@ public class BabelfinController : ControllerBase
         item = forItem;
         var result = sources.Where(s => string.IsNullOrEmpty(mediaSourceId) || string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase)).Select(s =>
         {
-            var record = _stats.GetDecision(user.Id, item.Id, s.Id);
+            var record = _stats.GetDecision(user.Id, item.Id, s.Id)?.DeviceFreeView();
             var engine = record?.Decision?.Engine;
             if (engine is null && record is { Outcome: DecisionOutcome.PassedThrough })
             {

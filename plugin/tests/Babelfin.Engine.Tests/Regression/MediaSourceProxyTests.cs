@@ -656,6 +656,12 @@ public sealed class MediaSourceProxyTests : IDisposable
         public int? SubtitleStreamIndex { get; set; }
 
         public string? MediaSourceId { get; set; }
+
+        public MediaBrowser.Model.Dlna.DeviceProfile? DeviceProfile { get; set; }
+
+        public int? MaxStreamingBitrate { get; set; }
+
+        public bool? EnableDirectPlay { get; set; }
     }
 
     /// <summary>A body type without MediaSourceId.</summary>
@@ -666,6 +672,12 @@ public sealed class MediaSourceProxyTests : IDisposable
         public int? AudioStreamIndex { get; set; }
 
         public int? SubtitleStreamIndex { get; set; }
+
+        public MediaBrowser.Model.Dlna.DeviceProfile? DeviceProfile { get; set; }
+
+        public int? MaxStreamingBitrate { get; set; }
+
+        public bool? EnableDirectPlay { get; set; }
     }
 
     /// <summary>Shaped like Jellyfin's network configuration, without BaseUrl.</summary>

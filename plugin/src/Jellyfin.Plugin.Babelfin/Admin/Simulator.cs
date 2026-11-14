@@ -323,7 +323,7 @@ public sealed class Simulator : IDisposable
                             continue;
                         }
 
-                        var record = _stats.GetDecision(user.Id, item.Id, source.Id);
+                        var record = _stats.GetDecision(user.Id, item.Id, source.Id)?.DeviceFreeView();
                         var original = Coverage.OriginalLanguageOf(record?.Decision?.Engine) ?? RawOriginalLanguage(item);
                         rows.Add(Coverage.BuildRow(facts, source, record, original, libraryUsualLanguage, languages));
                     }
