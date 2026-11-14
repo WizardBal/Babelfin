@@ -2,9 +2,24 @@
 
 Report reproducible problems with the bug-report template. Include Jellyfin, Babelfin and app versions, player mode, expected and actual tracks, and a sanitized selection explanation. Remove tokens, names, addresses, paths and real library titles before sharing logs or screenshots. See [SECURITY.md](SECURITY.md) for suspected vulnerabilities.
 
-Discuss substantial behavior changes in an issue before implementing them. Keep pull requests focused, explain the behavior they change, and include a regression that fails before the fix. Follow the existing formatting and run the relevant checks listed in the [README](README.md#development-and-testing). For playback changes, include the app and version, player mode, expected and actual tracks, and results from a disposable Jellyfin server.
+Discuss substantial behavior changes in an issue before implementing them. Keep pull requests focused, explain the behavior they change, and include a regression that fails before the fix. Follow the existing formatting and run the relevant checks listed under [Build and test](#build-and-test). For playback changes, include the app and version, player mode, expected and actual tracks, and results from a disposable Jellyfin server.
 
 The integration rig (`tools/rig/rig.py`) runs on Windows with a local portable Jellyfin runtime, selected with `--jellyfin` (the ignored `.rig/` directory is the usual place for it), or on any Linux host with Docker, using an official Jellyfin image selected with `--docker-image`. The Jellyfin integration workflow runs the rig nightly on Jellyfin 12.2 and 12.4 containers and can be started by hand; it is not a required check for pull requests. Keep downloaded runtimes, generated media, release output and test reports out of commits. Public ignore rules cover the standard local runtime and verification directories. Put private planning notes in `.private/` and machine-specific configuration in `*.local.*` files; check `git status` before committing. Machine-specific locations can also be ignored in `.git/info/exclude`.
+
+## Build and test
+
+Requires the **.NET 10 SDK pinned in [global.json](global.json)** (latest patch within that feature band). The checks use **Node.js 24**, as CI does, and **Python 3.9+**.
+
+From the repository root, run the four checks:
+
+```sh
+dotnet build plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj -c Release --warnaserror
+dotnet test plugin/tests/Babelfin.Engine.Tests/Babelfin.Engine.Tests.csproj -c Release
+dotnet run --project plugin/bindtest/app/App.csproj -c Release
+python -X utf8 tools/tests/ui-smoke/run.py
+```
+
+The binding check loads Jellyfin 12.2 assemblies. The UI smoke suites use fake DOMs and APIs; see their [instructions](tools/tests/ui-smoke/README.md). The [HTTP harness](plugin/harness/Program.cs) uses loopback, fake server services and a self-contained companion middleware fixture to check script injection, compression and caching together. These commands do not install anything on a server.
 
 ## Translations
 

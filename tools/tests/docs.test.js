@@ -10,6 +10,11 @@ const readme = read('README.md');
 const contributing = read('CONTRIBUTING.md');
 const install = read('docs/INSTALL.md');
 const dataDoc = read('docs/DATA-AND-REMOVAL.md');
+const settingsDoc = read('docs/SETTINGS.md');
+const adminDoc = read('docs/ADMIN.md');
+const appsDoc = read('docs/APPS.md');
+// Pages written for people who install and use Babelfin; the release script rewrites only README.md and docs/INSTALL.md.
+const newPages = ['docs/SETTINGS.md', 'docs/ADMIN.md', 'docs/APPS.md'];
 const releasing = read('docs/RELEASING.md');
 const notice = read('NOTICE');
 const changelog = read('CHANGELOG.md');
@@ -25,6 +30,30 @@ function section(document, title) {
     const heading = '## ' + title + '\n';
     assert.equal(document.split(heading).length, 2, 'Expected exactly one ' + title + ' section');
     return document.split(heading)[1].split('\n## ')[0];
+}
+
+function subsection(document, title) {
+    const heading = '\n### ' + title + '\n';
+    assert.equal(document.split(heading).length, 2, 'Expected exactly one ' + title + ' subsection');
+    return document.split(heading)[1].split(/\n##+ /)[0];
+}
+
+const slug = line => line.replace(/^#+ /, '').toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
+const headingSlugs = text => text.replace(/\r\n/g, '\n').split('\n').filter(line => /^#{1,6} /.test(line)).map(slug);
+
+// Every relative link and #anchor in a Markdown file names an existing file and heading.
+function assertLinksResolve(file) {
+    const text = read(file);
+    for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+        const target = match[1];
+        if (/^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+        const [relative, anchor] = target.split('#');
+        const resolved = relative ? path.resolve(root, path.dirname(file), relative) : path.join(root, file);
+        assert.ok(fs.existsSync(resolved), file + ' links to missing ' + target);
+        if (anchor && resolved.endsWith('.md')) {
+            assert.ok(headingSlugs(fs.readFileSync(resolved, 'utf8')).includes(anchor), file + ' links to missing anchor ' + target);
+        }
+    }
 }
 
 test('README and CONTRIBUTING share one complete AI disclosure and bounded verification claims', () => {
@@ -44,7 +73,7 @@ test('README and CONTRIBUTING share one complete AI disclosure and bounded verif
 
 test('public prose avoids observer and maintainer narrative', () => {
     const files = ['README.md', 'CONTRIBUTING.md', 'NOTICE', 'CHANGELOG.md', 'SECURITY.md',
-        'docs/API.md', 'docs/TESTING-COVERAGE.md', 'tools/native-policy-check/README.md',
+        'docs/API.md', 'docs/TESTING-COVERAGE.md', ...newPages, 'tools/native-policy-check/README.md',
         'tools/tests/ui-smoke/README.md', '.github/ISSUE_TEMPLATE/bug_report.yml',
         '.github/ISSUE_TEMPLATE/feature_request.yml', '.github/ISSUE_TEMPLATE/config.yml',
         'release-config.json', 'tools/package.py'];
@@ -311,7 +340,8 @@ test('activity is session memory and legacy activity files remain untouched', ()
 });
 
 test('missing-item scheduled reports preserve settings and retained recovery exports', () => {
-    const setup = section(readme, 'Administrator setup');
+    assert.match(section(readme, 'Administrator setup'), /\[administrator guide\]\(docs\/ADMIN\.md\)/);
+    const setup = section(adminDoc, 'Find overrides for shows and movies that no longer exist');
     assert.match(setup, /\*\*Babelfin: report missing-item overrides\*\*/);
     assert.match(setup, /\*\*Dashboard → Scheduled Tasks\*\*/);
     assert.match(setup, /runs on a daily interval and does not run at startup/);
@@ -331,11 +361,11 @@ test('missing-item scheduled reports preserve settings and retained recovery exp
 });
 
 test('partial export and reset reports identify accounts and reasons without promising a full backup', () => {
-    const setup = section(readme, 'Administrator setup');
+    const setup = section(adminDoc, 'Back up, restore and reset settings');
     assert.match(setup, /Download all settings\*\* exports readable settings and reports any skipped accounts by name and reason/);
     assert.match(setup, /An export with skipped accounts is incomplete/);
-    const reset = setup.split(/\n\s*\n/).find(paragraph => paragraph.startsWith('**Reset all settings**'));
-    assert.ok(reset, 'Explain the reset report and its recovery export');
+    const reset = subsection(adminDoc, 'Reset all settings');
+    assert.ok(reset.trim().startsWith('**Reset all settings** first saves a recovery export'), 'Explain the reset report and its recovery export');
     assert.match(reset, /report for skipped or failed accounts, their names and reasons, and whether server settings were reset/);
     assert.match(reset, /Skipped accounts are omitted from the backup and left unchanged/);
     assert.match(reset, /failed Jellyfin remember-flag restoration can be reported after that person's settings have already been reset/);
@@ -343,14 +373,15 @@ test('partial export and reset reports identify accounts and reasons without pro
 });
 
 test('public support and contribution instructions use recorded scope and concrete evidence', () => {
-    const support = section(readme, 'App support');
+    assert.match(section(readme, 'App support'), /\[App support and limits\]\(docs\/APPS\.md\)/);
+    const support = appsDoc;
     assert.match(support, /Automated integration tests use Jellyfin Web on a disposable Jellyfin 12\.2 test instance/);
     assert.match(support, /Android TV, Swiftfin, Streamyfin and physical TVs have not been tested/);
     assert.match(support, /Tested with Jellyfin 12\.4 and the Jellyfin Android app on Google Pixel 11 Pro XL/);
     assert.match(support, /does not evaluate a device's direct-play audio compatibility/);
     assert.match(support, /another automatic track selector[\s\S]*disabled first/);
     assert.match(support, /Without a device ID, choices made before playback are not remembered/);
-    assert.doesNotMatch(support, /Some players accept server choices|Configuring settings in a browser does not establish support/);
+    for (const text of [support, readme]) assert.doesNotMatch(text, /Some players accept server choices|Configuring settings in a browser does not establish support/);
     assert.match(support, /do not verify a physical remote, native decoder or native app/);
     assert.match(contributing, /For playback changes, include the app and version, player mode, expected and actual tracks, and results from a disposable Jellyfin server/);
     assert.doesNotMatch(contributing, /simulated services alone do not establish native-app support/);
@@ -423,7 +454,8 @@ test('README links the measured coverage report without inventing percentages', 
 });
 
 test('problem reports use Jellyfin logs and title-check output', () => {
-    const help = section(readme, 'Troubleshooting');
+    assert.match(section(readme, 'Troubleshooting'), /\[Report a problem\]\(docs\/SETTINGS\.md#report-a-problem\)/);
+    const help = section(settingsDoc, 'Report a problem');
     assert.match(help, /Dashboard → Logs/);
     assert.match(help, /lines containing `\[Babelfin\]`/);
     assert.match(help, /Check a title/);
@@ -469,12 +501,15 @@ test('Linux release package and upload preserve seven verified files and their s
 });
 
 test('README support, troubleshooting, subtitle and reproducibility notes stay accurate', () => {
-    const support = section(readme, 'App support');
+    const support = section(appsDoc, 'What has been tested');
     assert.match(support, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
-    assert.doesNotMatch(support, /Jellyfin Desktop, MPV Shim/);
-    assert.match(section(readme, 'Troubleshooting'), /\[App support\]\(#app-support\) section/);
+    for (const text of [appsDoc, readme]) assert.doesNotMatch(text, /Jellyfin Desktop, MPV Shim/);
+    assert.match(section(readme, 'Troubleshooting'), /\[If the wrong track plays\]\(docs\/SETTINGS\.md#if-the-wrong-track-plays\)/);
+    assert.match(section(settingsDoc, 'If the wrong track plays'), /Check \*\*Activity\*\* and \[App support and limits\]\(APPS\.md\)\./);
     assert.doesNotMatch(readme, /app-support table/);
-    assert.match(section(readme, 'Set your preferences'), /\*\*Always show subtitles\*\*\. When an option asks for full subtitles and no track labelled with a wanted language exists, but the file has subtitle tracks with no language tag, Babelfin leaves the subtitle choice to Jellyfin instead of turning subtitles off\./);
+    const subtitles = section(settingsDoc, 'Subtitle choices');
+    assert.match(subtitles, /\*\*When the audio isn't in my languages\*\*, \*\*Signs and songs only\*\*, and \*\*Always show subtitles\*\*\./);
+    assert.match(subtitles, /Sometimes no track is labelled with a wanted language, but the file has subtitle tracks with no language tag\. If an option then asks for full subtitles, Babelfin leaves the subtitle choice to Jellyfin\. It does not turn subtitles off\./);
     assert.match(releasing, /store ZIP members uncompressed/);
     assert.match(releasing, /does not depend on the operating system or on the zlib build/);
     assert.match(releasing, /\[releases\]\(\.\.\/CONTRIBUTING\.md#releases\)/);
@@ -488,28 +523,61 @@ test('README support, troubleshooting, subtitle and reproducibility notes stay a
 test('README leads with screenshots and a quick start, and the moved detail lives in linked documents', () => {
     const headings = readme.split(/\n/).filter(line => /^## /.test(line)).slice(0, 3);
     assert.deepEqual(headings, ['## Screenshots', '## Quick start', '## Install']);
-    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md']) {
+    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md', ...newPages]) {
         assert.ok(fs.existsSync(path.join(root, file)), file + ' exists');
         assert.ok(readme.includes('(' + file + ')') || readme.includes('(' + file + '#'), 'README links ' + file);
     }
-    assert.ok(readme.split(/\s+/).filter(Boolean).length < 2300, 'README stays under 2,300 words');
+    assert.ok(readme.split(/\s+/).filter(Boolean).length <= 1100, 'README stays at most 1,100 words');
     assert.match(readme, /^### Manual installation$/m);
+    // Other pages link to these anchors.
+    assert.deepEqual(readme.split(/\n/).filter(line => /^## /.test(line)), ['## Screenshots', '## Quick start', '## Install',
+        '## Set your preferences', '## Administrator setup', '## App support', '## Troubleshooting',
+        '## Activity history and retained data', '## Updates, disabling and removal', '## Development and testing', '## License']);
+    for (const title of ['Plugin catalog', 'Manual installation', 'Use settings from another app', 'Remove all Babelfin data']) {
+        assert.match(readme, new RegExp('^### ' + escapeRegExp(title) + '$', 'm'));
+    }
+    assert.equal(section(readme, 'Quick start').split('\n').filter(line => /^\d+\. /.test(line)).length, 6, 'Quick start keeps six steps');
 });
 
-test('relative links in the moved documents resolve', () => {
-    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md']) {
+test('new documentation pages name neither the release version nor the tag', () => {
+    assert.ok(projectVersion && releaseTag);
+    for (const file of newPages) {
         const text = read(file);
-        for (const match of text.matchAll(/\]\(([^)\s]+)\)/g)) {
-            const target = match[1];
-            if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) continue;
-            const [relative, anchor] = target.split('#');
-            const resolved = path.resolve(root, path.dirname(file), relative);
-            assert.ok(fs.existsSync(resolved), file + ' links to missing ' + target);
-            if (anchor && resolved.endsWith('.md')) {
-                const slugs = fs.readFileSync(resolved, 'utf8').split(/\r?\n/).filter(line => /^#{1,6} /.test(line))
-                    .map(line => line.replace(/^#+ /, '').toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-'));
-                assert.ok(slugs.includes(anchor), file + ' links to missing anchor ' + target);
-            }
-        }
+        assert.ok(!text.includes(projectVersion[1]), file + ' names the version');
+        assert.ok(!text.includes(releaseTag[1]), file + ' names the tag');
     }
+});
+
+test('the device-profile limitation is stated once, marked for the coming change', () => {
+    const files = ['README.md', 'CONTRIBUTING.md', ...fs.readdirSync(path.join(root, 'docs')).filter(name => name.endsWith('.md')).map(name => 'docs/' + name)];
+    const count = files.reduce((total, file) => total + (read(file).match(/<!-- device-profile-note -->/g) || []).length, 0);
+    assert.equal(count, 1, 'Exactly one device-profile-note marker');
+    const note = appsDoc.split('\n<!-- device-profile-note -->\n')[1].split(/\n\s*\n/)[0];
+    assert.match(note, /^Current selection assumes text and image subtitle support and does not evaluate a device's direct-play audio compatibility, so it cannot promise to avoid transcoding\./);
+    assert.match(note, /When the device cannot play the chosen audio codec, Jellyfin converts that track rather than picking another one\.$/);
+    assert.doesNotMatch(readme, /direct-play audio compatibility|converts that track/);
+});
+
+test('relative links and anchors in the README, CONTRIBUTING and the user documents resolve', () => {
+    for (const file of ['README.md', 'CONTRIBUTING.md', 'docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md', ...newPages]) {
+        assertLinksResolve(file);
+    }
+});
+
+test('build and test commands live in CONTRIBUTING, linked from the README', () => {
+    const build = section(contributing, 'Build and test');
+    for (const command of [
+        'dotnet build plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj -c Release --warnaserror',
+        'dotnet test plugin/tests/Babelfin.Engine.Tests/Babelfin.Engine.Tests.csproj -c Release',
+        'dotnet run --project plugin/bindtest/app/App.csproj -c Release',
+        'python -X utf8 tools/tests/ui-smoke/run.py']) {
+        assert.ok(build.includes('\n' + command + '\n'), 'CONTRIBUTING runs ' + command);
+        assert.ok(!readme.includes(command), 'README links to the commands instead of repeating ' + command);
+    }
+    assert.match(build, /\*\*\.NET 10 SDK pinned in \[global\.json\]\(global\.json\)\*\*/);
+    assert.match(build, /\*\*Node\.js 24\*\*/);
+    assert.match(build, /\*\*Python 3\.9\+\*\*/);
+    assert.match(build, /These commands do not install anything on a server\./);
+    assert.match(section(readme, 'Development and testing'), /\[Build and test\]\(CONTRIBUTING\.md#build-and-test\)/);
+    assert.match(contributing, /run the relevant checks listed under \[Build and test\]\(#build-and-test\)/);
 });
