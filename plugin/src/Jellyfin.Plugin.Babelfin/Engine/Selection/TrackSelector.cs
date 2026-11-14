@@ -23,7 +23,9 @@ namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 /// The fallback after all steps uses the tie-breaks over the remaining tracks, then over avoided ones.</item>
 /// <item>The app's limits (<see cref="TieBreak.DirectPlayable"/>) choose only among audio tracks with the same language and kind as the choice
 /// made without them, so whether the audio is in My languages, the subtitles wanted and what is left to the video never depend on the app.
-/// Jellyfin's subtitle policy for a changed audio track is recalculated from the choice made without the app's limits.</item>
+/// Jellyfin's subtitle policy for a changed audio track is recalculated from the choice made without the app's limits. When Jellyfin's audio
+/// index may be the track an app played (<see cref="ItemFacts.JellyfinAudioMayBeAppsTrack"/>), a track there of the same language and kind as
+/// that choice, labelled alike, counts as the audio already in use, so the subtitles stay the video's.</item>
 /// <item>Subtitles are ranked within a language by: exact before generic language match, kind (per the SDH preference), text/image preference,
 /// embedded/external preference, whether the app can show the track without burning it in, default flag, lowest index. The default flag therefore
 /// never lifts a partial track over a full one, and the app never outranks a stated preference. With the SDH preference at "No preference" the
@@ -426,7 +428,8 @@ public sealed class TrackSelector
 
         // For the trace only, right after the line that decided the audio from an ordered pool. With the app's limits known: a line when they
         // changed the choice. In a device-free view that checks the app at playback: a line when tracks of the chosen one's language and kind
-        // match it on every key before the app's limits and differ in codec, so the app could still decide between them.
+        // match it on every key before the app's limits, so the app could still decide between them. Codecs are not compared: an app may
+        // play only some tracks of one codec (a browser direct-plays only a file's first audio track).
         private void TraceAudioDevice(IReadOnlyList<ClassifiedTrack>? pool, ClassifiedTrack chosen)
         {
             if (pool is null || pool.Count < 2 || !_p.TieBreaks.Contains(TieBreak.DirectPlayable))
@@ -447,7 +450,7 @@ public sealed class TrackSelector
                     .Where(t => CompareAudio(chosen, t, AudioKeys.BeforeDevice) == 0 && SameLanguageAndKind(t, chosen))
                     .OrderBy(t => t, Comparer<ClassifiedTrack>.Create((x, y) => CompareAudio(x, y, AudioKeys.WithoutDevice)))
                     .ToList();
-                if (tied.Count >= 2 && tied.Select(t => (t.Track.Codec ?? string.Empty).Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 2)
+                if (tied.Count >= 2)
                 {
                     _rec?.AudioDeviceUnchecked(chosen.Track.Index, tied.Where(t => t.Track.Index != chosen.Track.Index).Select(t => t.Track.Index).ToList());
                 }
@@ -723,6 +726,23 @@ public sealed class TrackSelector
         }
 
         // ---------- subtitles ----------
+        // Whether Jellyfin already plays this audio, so its subtitle policy already had it as input: its own index is this track, or,
+        // when that index may be the track an app played (Jellyfin remembers it for the person), a track of the same language and kind
+        // with the same language label. The policy reads only that label, compared as written, so a track whose language is assumed or
+        // written another way ("en" for "eng") may have given Jellyfin another subtitle.
+        private bool JellyfinAudioInUse(ClassifiedTrack? audio)
+        {
+            if (audio?.Track.Index == _item.JellyfinAudioIndex)
+            {
+                return true;
+            }
+
+            return _item.JellyfinAudioMayBeAppsTrack && audio is not null
+                && _audio.FirstOrDefault(a => a.Track.Index == _item.JellyfinAudioIndex) is { } jellyfin
+                && SameLanguageAndKind(jellyfin, audio)
+                && string.Equals(jellyfin.Track.Language, audio.Track.Language, StringComparison.OrdinalIgnoreCase);
+        }
+
         private ClassifiedTrack? ChooseSubtitles(bool understood, ClassifiedTrack? audio, Understanding understanding, List<LanguageTag> wantedLanguages, out bool wanted)
         {
             var want = understood ? _p.WhenAudioUnderstood : _p.WhenAudioNotUnderstood;
@@ -780,7 +800,7 @@ public sealed class TrackSelector
                 // The audio chosen without the app's limits decides: the app changes the audio only within one language, which is all the
                 // policy reads, so the subtitles are the same with and without the app.
                 var policyAudio = _freeAudio ?? audio;
-                if (!_audioLeft && policyAudio?.Track.Index != _item.JellyfinAudioIndex && _item.JellyfinSubtitleMode is { } mode)
+                if (!_audioLeft && !JellyfinAudioInUse(policyAudio) && _item.JellyfinSubtitleMode is { } mode)
                 {
                     var selected = VideoSubtitleSelector.Choose(_tracks, mode, _item.JellyfinSubtitleLanguage, policyAudio?.Track.Language, _item.JellyfinSubtitleLanguages);
                     var native = selected is int index ? _subs.FirstOrDefault(t => t.Track.Index == index) : null;

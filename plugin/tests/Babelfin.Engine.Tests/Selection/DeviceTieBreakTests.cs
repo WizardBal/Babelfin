@@ -246,7 +246,7 @@ public class DeviceTieBreakTests
         var notes = 0;
         foreach (var (tracks, item, profile, manual) in EquivalenceInputs())
         {
-            foreach (var (files, codecsAlternate) in new[] { (tracks, false), (AlternatingCodecs(tracks), true) })
+            foreach (var files in new[] { tracks, AlternatingCodecs(tracks) })
             {
                 var plain = Selector.Decide(files, item, profile, null, manual);
                 var notKnown = Selector.Decide(files, item, profile, DeviceCapabilities.NotKnown, manual);
@@ -259,18 +259,15 @@ public class DeviceTieBreakTests
                 Assert.Equal(plain.SubtitlesLeftToVideo, notKnown.SubtitlesLeftToVideo);
                 Assert.Equal(plain.SubtitlesLeftUnlabelled, notKnown.SubtitlesLeftUnlabelled);
                 Assert.Equal(plain.Trace.Select(Line), notKnown.Trace.Where(l => l.Code != TraceCodes.AudioTieBreakDeviceUnchecked).Select(Line));
-                if (codecsAlternate)
-                {
-                    notes += notKnown.Trace.Count(l => l.Code == TraceCodes.AudioTieBreakDeviceUnchecked);
-                }
+                notes += notKnown.Trace.Count(l => l.Code == TraceCodes.AudioTieBreakDeviceUnchecked);
             }
         }
 
-        Assert.True(notes > 0, "the files with alternating codecs gave no checked-at-playback line, so the comparison proves nothing");
+        Assert.True(notes > 0, "no input gave a checked-at-playback line, so the comparison proves nothing");
     }
 
     [Fact]
-    public void Unchecked_OnlyWhenTheTiedTracksDifferInCodec()
+    public void Unchecked_AlsoWhenTheCodecsAreTheSame()
     {
         var d = Decide(AacAndTrueHd(), Starter("en"), device: DeviceCapabilities.NotKnown);
 
@@ -281,9 +278,15 @@ public class DeviceTieBreakTests
         Assert.Contains("; checked against the app when playback starts.", d.Explain(), StringComparison.Ordinal);
         Assert.False(Decide(AacAndTrueHd(), Starter("en")).Has(TraceCodes.AudioTieBreakDeviceUnchecked));
 
-        // Codecs are compared trimmed and ignoring case.
-        var bothAac = new[] { Audio(1, "eng", codec: "aac", channels: 2), Audio(2, "eng", isDefault: true, codec: " AAC ", channels: 8) };
-        Assert.False(Decide(bothAac, Starter("en"), device: DeviceCapabilities.NotKnown).Has(TraceCodes.AudioTieBreakDeviceUnchecked));
+        // An app can still play only one of two tracks of one codec (a browser direct-plays only a file's first audio track).
+        var bothAac = new[] { Audio(1, "eng", codec: "aac", channels: 2), Audio(2, "eng", isDefault: true, codec: "aac", channels: 8) };
+        var same = Decide(bothAac, Starter("en"), device: DeviceCapabilities.NotKnown);
+        Assert.Equal(2, same.AudioIndex);
+        var sameLine = Assert.Single(same.Trace, l => l.Code == TraceCodes.AudioTieBreakDeviceUnchecked);
+        Assert.Equal(2, sameLine.TrackIndex);
+        Assert.Equal("1", sameLine.Args!["others"]);
+        Assert.Contains("; checked against the app when playback starts.", same.Explain(), StringComparison.Ordinal);
+        Assert.False(Decide(bothAac, Starter("en")).Has(TraceCodes.AudioTieBreakDeviceUnchecked));
     }
 
     [Fact]

@@ -65,7 +65,7 @@
   "option.correctAfterStart": "앱이 선택을 무시하면 재생 시작 후 트랙 수정",
   "option.correctAfterStart.info": "일부 앱은 그래도 자체적으로 고른 트랙으로 재생을 시작합니다. 이 경우 Babelfin은 이를 허용하는 앱에서 재생이 시작된 직후 한 번만 트랙을 Babelfin의 선택으로 전환합니다.",
   "option.preferPlayable": "앱이 변환 없이 재생할 수 있는 트랙 우선",
-  "option.preferPlayable.info": "여러 트랙이 선호 설정에 똑같이 맞으면 Babelfin은 앱이 그대로 재생할 수 있는 트랙을 고릅니다. 이는 재생이 시작될 때 앱이 알려 주는 정보로 판단합니다. 직접 고른 트랙이나 기억된 변경 사항은 항상 사용됩니다.",
+  "option.preferPlayable.info": "여러 트랙이 사용자의 선호 설정에 똑같이 맞으면 Babelfin은 앱이 그대로 재생할 수 있는 트랙을 고릅니다. 이는 재생이 시작될 때 앱이 알려 주는 정보로 판단합니다. 직접 변경한 트랙이나 기억된 변경 사항은 항상 사용됩니다.",
   "option.compatibility": "선택한 트랙을 Jellyfin의 기억된 트랙으로도 저장",
   "option.compatibility.info": "Babelfin의 선택을 각 동영상에 대해 Jellyfin이 자체적으로 기억하는 트랙에도 기록합니다. 이 정보를 바탕으로 직접 트랙을 고르는 앱을 위한 기능입니다. 끄면 Jellyfin이 기억하는 트랙이 원래대로 돌아갑니다. Jellyfin의 \"이전 항목을 기반으로\" 설정이 꺼져 있는 사용자에게는 효과가 없습니다. Babelfin이 다음 에피소드의 트랙을 처리하는 동안에는 이것이 기본값입니다.",
   "unlabelled.Unknown": "알 수 없음으로 두기",

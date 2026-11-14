@@ -15,6 +15,8 @@ public sealed record AudioStep(AudioStepKind Kind, string? Language = null, stri
 /// <param name="LibraryUsualOriginalLanguage">The library's usual original language (canonical code) or null.</param>
 /// <param name="BurnedInLanguages">Languages flagged as burned into the picture; they count as already shown.</param>
 /// <param name="IsEpisode">Whether the item is an episode.</param>
+/// <param name="JellyfinAudioMayBeAppsTrack">Jellyfin's audio index may be the track an app played instead of Babelfin's choice (the
+/// person's Jellyfin setting to remember audio selections is on, and the server prefers tracks the app can play).</param>
 public sealed record ItemFacts(
     string? OriginalLanguage,
     string? LibraryUsualOriginalLanguage,
@@ -24,7 +26,8 @@ public sealed record ItemFacts(
     int? JellyfinSubtitleIndex = null,
     string? JellyfinSubtitleMode = null,
     string? JellyfinSubtitleLanguage = null,
-    IReadOnlyList<string>? JellyfinSubtitleLanguages = null)
+    IReadOnlyList<string>? JellyfinSubtitleLanguages = null,
+    bool JellyfinAudioMayBeAppsTrack = false)
 {
     /// <summary>Gets an item with no known facts.</summary>
     public static ItemFacts None { get; } = new(null, null, Array.Empty<string>());

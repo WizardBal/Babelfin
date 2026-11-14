@@ -16,6 +16,8 @@ internal sealed class PlayStreamState
     private static readonly TimeSpan CommandLifetime = TimeSpan.FromSeconds(30);
 
     private readonly bool _subtitles;
+    private int? _expected;
+    private int? _choice;
 
     /// <summary>Initializes a new instance of the <see cref="PlayStreamState"/> class.</summary>
     /// <param name="subtitles">Whether this is the subtitle stream, whose negative indices all mean "off".</param>
@@ -24,10 +26,32 @@ internal sealed class PlayStreamState
         _subtitles = subtitles;
     }
 
-    // The index Babelfin trusted or set, its own choice, and the last reported index.
-    internal int? Expected { get; set; }
+    // The index Babelfin trusted or set, its own choice, and the last reported index. Setting either of the first two clears
+    // ExpectedForApp: only the registration that sets them together can tell that the expected track is the one chosen for the app.
+    internal int? Expected
+    {
+        get => _expected;
+        set
+        {
+            _expected = value;
+            ExpectedForApp = false;
+        }
+    }
 
-    internal int? Choice { get; set; }
+    internal int? Choice
+    {
+        get => _choice;
+        set
+        {
+            _choice = value;
+            ExpectedForApp = false;
+        }
+    }
+
+    // The expected track (equal to the choice) is the one chosen for the app's limits, which differ here from the choice without them.
+    // A later PlaybackInfo of the same play, before it plays, that names it repeats what the app was given, whatever that request's own
+    // verdict on the app (a retry without direct play makes its own choice the one without the app's limits).
+    internal bool ExpectedForApp { get; set; }
 
     internal int? LastReported { get; set; }
 
@@ -138,6 +162,7 @@ internal sealed class PlayStreamState
         ChoiceAcknowledged = false;
         Expected = null;
         Choice = null;
+        ExpectedForApp = false;
         LastReported = null;
         ManualChanged = false;
         ManualRevision = 0;

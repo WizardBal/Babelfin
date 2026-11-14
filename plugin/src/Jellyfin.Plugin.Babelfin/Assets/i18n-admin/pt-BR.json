@@ -65,7 +65,7 @@
   "option.correctAfterStart": "Corrigir as faixas depois que a reprodução começar, quando um app ignorar a escolha",
   "option.correctAfterStart.info": "Alguns apps começam a reproduzir com as próprias faixas mesmo assim. O Babelfin então as troca pela escolha dele uma vez, logo depois que a reprodução começa, nos apps que permitem.",
   "option.preferPlayable": "Preferir faixas que o app consegue reproduzir sem converter",
-  "option.preferPlayable.info": "Quando as faixas correspondem igualmente às suas preferências, o Babelfin escolhe uma que o app consegue reproduzir como está, com base no que o app informa quando a reprodução começa. Uma faixa escolhida manualmente ou uma alteração lembrada é sempre usada.",
+  "option.preferPlayable.info": "Quando as faixas correspondem igualmente às preferências de uma pessoa, o Babelfin escolhe uma que o app consegue reproduzir como está, com base no que o app informa quando a reprodução começa. Uma faixa alterada manualmente ou uma alteração lembrada é sempre usada.",
   "option.compatibility": "Também salvar as escolhas como faixas lembradas do Jellyfin",
   "option.compatibility.info": "Também grava a escolha do Babelfin nas faixas lembradas do próprio Jellyfin para cada vídeo, para os apps que escolhem as faixas por conta própria a partir delas. Ao desativar, as faixas lembradas do Jellyfin voltam a ser como eram. Não tem efeito para pessoas cujas configurações \"baseado no item anterior\" do Jellyfin estão desativadas, que é o padrão enquanto o Babelfin cuida das faixas do próximo episódio.",
   "unlabelled.Unknown": "Deixar como desconhecido",

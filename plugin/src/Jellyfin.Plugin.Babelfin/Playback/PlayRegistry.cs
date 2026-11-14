@@ -109,6 +109,13 @@ public sealed class PlayRecord
     // Subtitles left to Jellyfin (only unlabelled tracks could fit): ChoiceSubtitle is Jellyfin's own default, never corrected.
     internal bool SubtitleNoCorrection { get => _subtitle.NoCorrection; set => _subtitle.NoCorrection = value; }
 
+    // The expected track is the one PlaybackInfo chose for the app's limits, where they changed the choice: a later PlaybackInfo of this
+    // play, before it plays, naming it repeats what the app was given. Set only together with the expected and choice values (setting
+    // either clears it) and cleared when the play is reset.
+    internal bool ExpectedAudioForApp { get => _audio.ExpectedForApp; set => _audio.ExpectedForApp = value; }
+
+    internal bool ExpectedSubtitleForApp { get => _subtitle.ExpectedForApp; set => _subtitle.ExpectedForApp = value; }
+
     /// <summary>Gets or sets the Jellyfin session id, or null for an entry keyed by device, client and item (a PlaybackInfo before any session).</summary>
     public string? SessionId { get; set; }
 
@@ -281,7 +288,8 @@ public sealed class PlayRecord
         LastSubtitleChangedAt = null;
         LastObservedAudio = null;
         CorrectionSentAt = null;
-        // Every per-stream field: expected, choice, last reported, command, acknowledgements, manual change and held change.
+        // Every per-stream field: expected, choice, whether the expected track is the app's, last reported, command, acknowledgements,
+        // manual change and held change.
         _audio.Reset();
         _subtitle.Reset();
     }

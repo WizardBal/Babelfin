@@ -65,7 +65,7 @@
   "option.correctAfterStart": "Popraw ścieżki po rozpoczęciu odtwarzania, gdy aplikacja zignoruje wybór",
   "option.correctAfterStart.info": "Niektóre aplikacje i tak zaczynają odtwarzanie z własnymi ścieżkami. Babelfin przełącza je wtedy jednorazowo na swój wybór zaraz po rozpoczęciu odtwarzania, jeśli aplikacja na to pozwala.",
   "option.preferPlayable": "Preferuj ścieżki, które aplikacja może odtworzyć bez konwersji",
-  "option.preferPlayable.info": "Gdy ścieżki w równym stopniu odpowiadają preferencjom, Babelfin wybiera taką, którą aplikacja może odtworzyć bez zmian, na podstawie tego, co aplikacja zgłasza przy rozpoczęciu odtwarzania. Ścieżka wybrana ręcznie lub zapamiętana zmiana jest zawsze używana.",
+  "option.preferPlayable.info": "Gdy ścieżki w równym stopniu odpowiadają preferencjom danej osoby, Babelfin wybiera taką, którą aplikacja może odtworzyć bez zmian, na podstawie tego, co aplikacja zgłasza przy rozpoczęciu odtwarzania. Ścieżka zmieniona ręcznie lub zapamiętana zmiana jest zawsze używana.",
   "option.compatibility": "Zapisuj wybory także jako zapamiętane ścieżki Jellyfin",
   "option.compatibility.info": "Zapisuje wybór Babelfin także w zapamiętanych ścieżkach Jellyfin dla każdego wideo, z myślą o aplikacjach, które same wybierają ścieżki na ich podstawie. Wyłączenie tej opcji przywraca zapamiętane ścieżki Jellyfin do poprzedniego stanu. Nie ma wpływu na osoby, które mają wyłączone ustawienia Jellyfin „na podstawie poprzedniego elementu”, co jest domyślne, gdy Babelfin zajmuje się ścieżkami następnego odcinka.",
   "unlabelled.Unknown": "Pozostaw jako nieznany",

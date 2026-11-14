@@ -230,13 +230,67 @@ public sealed class DeviceDecisionTests : IDisposable
             nested = Decide(decider, TwoEnglish);
         }
 
-        // Alone, the lookup is a device-free view, as with no scope at all; inside a playback request it is today's decision.
-        // Until the engine adds its "checked when playback starts" line to a device-free view, both trace alike, so these two
-        // comparisons can't yet tell a device-free view from today's decision: they hold the indices, the traces and an unasked probe.
+        // Alone, the lookup is a device-free view, as with no scope at all; inside a playback request it is today's decision. The
+        // two tracks tie before the app's limits, so only the device-free view notes that the app is checked when playback starts.
         Same(withoutScope, alone);
         Same(switchedOff, nested);
         Assert.Equal(2, alone!.AudioIndex);
+        Assert.Contains(alone.Engine!.Trace, l => l.Code == TraceCodes.AudioTieBreakDeviceUnchecked);
+        Assert.DoesNotContain(nested!.Engine!.Trace, l => l.Code == TraceCodes.AudioTieBreakDeviceUnchecked);
         Assert.Empty(_probed);
+    }
+
+    [Fact]
+    public void JellyfinsRememberedAudioMayBeTheAppsTrackOnlyWithTheSwitchOnAndThePersonsRememberSetting()
+    {
+        // English is understood, so the subtitles are the video's default. Jellyfin's audio (the source's default) is the AAC track an
+        // app played; without the app the TrueHD track wins on channels.
+        var tracks = TwoEnglish.Append(Sub(3, "eng", codec: "subrip")).ToArray();
+        var decider = Decider(English with { WhenAudioUnderstood = SubtitleWant.VideoDefault }, Playable(1));
+
+        UsePlugin(preferPlayableTracks: true);
+        _user.RememberAudioSelections = true;
+        var view = Decide(decider, tracks)!;
+        TrackDecision forApp;
+        using (PlaybackDevice.Open(new DeviceProfile { Name = "app" }, PlaybackLimits.None, _item.Id, null))
+        {
+            forApp = Decide(decider, tracks)!;
+        }
+
+        // The switch on and the person's Jellyfin setting to remember audio on: the AAC track there is the English audio already in use,
+        // for the device-free view and for both runs inside the app's scope.
+        Assert.Equal(2, view.AudioIndex);
+        LeftToTheVideo(view);
+        Assert.Equal(1, forApp.AudioIndex);
+        LeftToTheVideo(forApp);
+        Assert.Equal(2, forApp.DeviceFree?.AudioIndex);
+        LeftToTheVideo(forApp.DeviceFree!);
+
+        // The person's setting off, the switch off, or no plugin: Jellyfin's policy is recalculated for the TrueHD track, as before.
+        _user.RememberAudioSelections = false;
+        Recalculated(Decide(decider, tracks));
+        _user.RememberAudioSelections = true;
+        _plugin!.Configuration.PreferPlayableTracks = false;
+        Recalculated(Decide(decider, tracks));
+        PluginInstance.SetValue(null, null);
+        Recalculated(Decide(decider, tracks));
+    }
+
+    private static void LeftToTheVideo(TrackDecision decision)
+    {
+        Assert.Null(decision.SubtitleIndex);
+        Assert.True(decision.Engine!.SubtitlesLeftToVideo);
+        var line = Assert.Single(decision.Engine.Trace, l => l.Code == TraceCodes.SubsVideoDefault);
+        Assert.False(line.Args?.ContainsKey("recomputed") ?? false);
+    }
+
+    private static void Recalculated(TrackDecision? decision)
+    {
+        Assert.NotNull(decision);
+        Assert.Equal(2, decision!.AudioIndex);
+        Assert.Equal(-1, decision.SubtitleIndex);
+        Assert.False(decision.Engine!.SubtitlesLeftToVideo);
+        Assert.Equal("true", Assert.Single(decision.Engine.Trace, l => l.Code == TraceCodes.SubsVideoDefault).Args!["recomputed"]);
     }
 
     private PlaybackDevice.Scope Elsewhere(string other) => other == "another item"

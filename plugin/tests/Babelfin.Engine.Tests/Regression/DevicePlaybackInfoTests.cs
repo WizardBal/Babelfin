@@ -46,7 +46,7 @@ namespace Babelfin.Engine.Tests.Regression;
 /// <summary>
 /// A PlaybackInfo request carrying the app's device profile: the filter, the action it wraps, compatibility mode, correction after
 /// start and the device-free views. The decider answers 1 (the track this app can play) when a device profile applies to the source it
-/// decides, and 2 (the choice without the app's limits) otherwise.
+/// decides and the request allows direct play, and 2 (the choice without the app's limits) otherwise.
 /// </summary>
 [Collection(ProcessGlobalsCollection.Name)]
 public sealed class DevicePlaybackInfoTests : IDisposable
@@ -590,6 +590,229 @@ public sealed class DevicePlaybackInfoTests : IDisposable
         Assert.Equal(4, Dto(context).SubtitleStreamIndex);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARetryWithoutDirectPlayNamingTheAppsTrackBeforeThePlayStartsIsNotAPick(bool compatibility)
+    {
+        // jellyfin-web, after the browser failed to play the track it was given, asks again without direct play before its start report
+        // reached the server. That request's own choice is the one without the app's limits; the play still expects the app's track.
+        var fixture = Create();
+        if (compatibility) fixture.UseCompatibilityMode();
+        fixture.ServeAt(T0.AddSeconds(-20));
+        await fixture.Request(new Ask());
+        var first = fixture.Registry.Get("session")!;
+        Assert.False(first.Playing);
+        Assert.Equal(1, first.ExpectedAudio);
+        Assert.True(first.ExpectedAudioForApp);
+        Assert.False(first.ExpectedSubtitleForApp);
+
+        var context = await fixture.Request(new Ask(Audio: 1, BodyDirectPlay: false));
+
+        Assert.Equal(new[] { ("source", (int?)2) }, fixture.ActionSaw);
+        var play = fixture.Registry.Get("session")!;
+        Assert.Equal(1, play.ExpectedAudio);
+        Assert.False(play.Trusted);
+        Assert.False(play.ManualChanged);
+        Assert.False(play.ManualAudioChanged);
+        Assert.Empty(fixture.Store.TryGet(fixture.User.Id)!.Overrides);
+        Assert.Empty(fixture.Activity.Entries);
+        Assert.False(context.ActionArguments.ContainsKey("audioStreamIndex"));
+        Assert.Equal(1, Dto(context).AudioStreamIndex);
+        Assert.DoesNotContain(fixture.Log.Entries, e => e.Message.Contains("a manual choice", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Log.Entries, e => e.Message.EndsWith(" is kept", StringComparison.Ordinal));
+        if (compatibility)
+        {
+            // Both requests write the choice without the app's limits; the app's track is never written as a pick by hand.
+            Assert.True(SpinWait.SpinUntil(() => fixture.Writes.Count >= 2, TimeSpan.FromSeconds(10)));
+            await Task.Yield();
+            Assert.Equal(new[] { ((int?)2, (int?)-1), ((int?)2, (int?)-1) }, fixture.Writes.ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARetryWithoutDirectPlayNamingTheAppsSubtitleBeforeThePlayStartsIsNotAPick(bool compatibility)
+    {
+        var fixture = Create();
+        fixture.SubtitlesDiffer = true;
+        if (compatibility) fixture.UseCompatibilityMode();
+        fixture.ServeAt(T0.AddSeconds(-20));
+        await fixture.Request(new Ask());
+        var first = fixture.Registry.Get("session")!;
+        Assert.False(first.Playing);
+        Assert.Equal(4, first.ExpectedSubtitle);
+        Assert.True(first.ExpectedSubtitleForApp);
+        Assert.False(first.ExpectedAudioForApp);
+
+        var context = await fixture.Request(new Ask(Subtitle: 4, BodyDirectPlay: false));
+
+        Assert.Equal(new[] { ("source", (int?)5) }, fixture.ActionSawSubtitles);
+        var play = fixture.Registry.Get("session")!;
+        Assert.Equal(4, play.ExpectedSubtitle);
+        Assert.Equal(2, play.ExpectedAudio);
+        Assert.False(play.Trusted);
+        Assert.False(play.ManualChanged);
+        Assert.False(play.ManualSubtitleChanged);
+        Assert.Empty(fixture.Store.TryGet(fixture.User.Id)!.Overrides);
+        Assert.Empty(fixture.Activity.Entries);
+        Assert.False(context.ActionArguments.ContainsKey("subtitleStreamIndex"));
+        Assert.Equal(4, Dto(context).SubtitleStreamIndex);
+        Assert.DoesNotContain(fixture.Log.Entries, e => e.Message.Contains("a manual choice", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Log.Entries, e => e.Message.EndsWith(" is kept", StringComparison.Ordinal));
+        if (compatibility)
+        {
+            Assert.True(SpinWait.SpinUntil(() => fixture.Writes.Count >= 2, TimeSpan.FromSeconds(10)));
+            await Task.Yield();
+            Assert.Equal(new[] { ((int?)2, (int?)5), ((int?)2, (int?)5) }, fixture.Writes.ToArray());
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ThePlaysMarkOfTheAppsTrackEndsWhenThePlayIsReset(bool subtitles)
+    {
+        // A stop before the play started resets it: the mark goes with it, before any other request registers on the session.
+        var fixture = Create();
+        fixture.SubtitlesDiffer = subtitles;
+        await fixture.Request(new Ask());
+        var first = fixture.Registry.Get("session")!;
+        Assert.True(subtitles ? first.ExpectedSubtitleForApp : first.ExpectedAudioForApp);
+
+        fixture.Stop();
+
+        var stopped = fixture.Registry.Get("session")!;
+        Assert.Equal(fixture.Item.Id, stopped.LastStoppedItemId);
+        Assert.False(stopped.HasExpected);
+        Assert.False(stopped.ExpectedAudioForApp);
+        Assert.False(stopped.ExpectedSubtitleForApp);
+    }
+
+    [Fact]
+    public async Task ThePlaysMarkOfTheAppsTrackEndsWithANewPlayOfAnotherItem()
+    {
+        // The new play's registration writes its own mark: this guards that registration; the reset alone is checked above.
+        var fixture = Create();
+        await fixture.Request(new Ask());
+        Assert.True(fixture.Registry.Get("session")!.ExpectedAudioForApp);
+
+        await fixture.Request(new Ask(Profile: false, NextItem: true));
+
+        var play = fixture.Registry.Get("session")!;
+        Assert.Equal(fixture.Next.Id, play.ItemId);
+        Assert.Equal(2, play.ExpectedAudio);
+        Assert.Equal(2, play.ChoiceAudio);
+        Assert.False(play.ExpectedAudioForApp);
+        Assert.False(play.ExpectedSubtitleForApp);
+    }
+
+    [Theory]
+    [InlineData(AppModeKind.ReplaceOnAutoplay)]
+    [InlineData(AppModeKind.Trust)]
+    public async Task ARetryWithoutDirectPlayForTheNextItemPreparedDuringPlayIsNotAPick(AppModeKind mode)
+    {
+        // jellyfin-web asks for the next item's PlaybackInfo while the previous item still plays, so that play waits apart from the
+        // session until its start report. After the previous item's stop, and before that start report reached the server, the browser
+        // that failed to play the track it was given asks again without direct play.
+        var fixture = Create();
+        fixture.Config.FindAppMode("Jellyfin Web")!.Mode = mode;
+        await fixture.Request(new Ask());
+        fixture.Report(1, null);
+        await fixture.Request(new Ask(NextItem: true));
+        Assert.Equal(fixture.Item.Id, fixture.Registry.Get("session")!.ItemId);
+        var prepared = fixture.Registry.GetPending("device", "Jellyfin Web", fixture.Next.Id)!;
+        Assert.Equal(1, prepared.ExpectedAudio);
+        Assert.True(prepared.ExpectedAudioForApp);
+        fixture.Stop();
+
+        var context = await fixture.Request(new Ask(Audio: 1, BodyDirectPlay: false, NextItem: true));
+
+        Assert.False(context.ActionArguments.ContainsKey("audioStreamIndex"));
+        Assert.Equal(1, Dto(context).AudioStreamIndex);
+        var play = fixture.Registry.Get("session")!;
+        Assert.Equal(fixture.Next.Id, play.ItemId);
+        Assert.Equal(1, play.ExpectedAudio);
+        Assert.False(play.Trusted);
+        Assert.False(play.ManualChanged);
+        Assert.Empty(fixture.Store.TryGet(fixture.User.Id)!.Overrides);
+        Assert.DoesNotContain(fixture.Activity.Entries, e => e.Kind == ActivityKinds.ManualTrusted);
+        Assert.DoesNotContain(fixture.Log.Entries, e => e.Message.Contains("a manual choice", StringComparison.Ordinal));
+        Assert.DoesNotContain(fixture.Log.Entries, e => e.Message.EndsWith(" is kept", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AReplacementNextToARepeatOfTheAppsTrackKeepsThatTrack()
+    {
+        // An app replaced unless changed by hand: before the play starts, a retry without direct play repeats the app's track and names
+        // a subtitle that is neither of Babelfin's choices, so the request is replaced. Only the subtitle is; the audio stays the track
+        // the play was given.
+        var fixture = Create();
+        fixture.Config.FindAppMode("Jellyfin Web")!.Mode = AppModeKind.ReplaceUnlessManual;
+        await fixture.Request(new Ask());
+        Assert.True(fixture.Registry.Get("session")!.ExpectedAudioForApp);
+
+        var context = await fixture.Request(new Ask(Audio: 1, Subtitle: 4, BodyDirectPlay: false));
+
+        Assert.False(context.ActionArguments.ContainsKey("audioStreamIndex"));
+        Assert.Equal(1, Dto(context).AudioStreamIndex);
+        Assert.Equal(-1, context.ActionArguments["subtitleStreamIndex"]);
+        Assert.Equal(-1, Dto(context).SubtitleStreamIndex);
+        var play = fixture.Registry.Get("session")!;
+        Assert.Equal(1, play.ExpectedAudio);
+        Assert.Equal(-1, play.ExpectedSubtitle);
+        Assert.False(play.Trusted);
+        Assert.False(play.ManualChanged);
+        Assert.Contains(fixture.Log.Entries, e => e.Message
+            == "[Babelfin] PlaybackInfo for Episode from Jellyfin Web (ReplaceUnlessManual): audio 1→1, subs 4→-1, mediaSourceId source");
+    }
+
+    [Fact]
+    public async Task WithoutAnyProfileThePlayIsNeverMarkedAndARepeatIsJudgedAsWithTheSwitchOff()
+    {
+        // An index-less request, then (before any start report) one naming the track that is not Babelfin's choice, after the picker
+        // showed the choice: a pre-play pick by hand, remembered, with the switch on as with it off.
+        async Task<string> Run(Fixture fixture)
+        {
+            fixture.UseCompatibilityMode();
+            fixture.ServeAt(T0.AddSeconds(-20));
+            await fixture.Request(new Ask(Profile: false));
+            var first = fixture.Registry.Get("session")!;
+            Assert.False(first.ExpectedAudioForApp);
+            Assert.False(first.ExpectedSubtitleForApp);
+
+            var context = await fixture.Request(new Ask(Audio: 1, Profile: false, BodyDirectPlay: false));
+
+            var play = fixture.Registry.Get("session")!;
+            Assert.False(play.ExpectedAudioForApp);
+            Assert.False(play.ExpectedSubtitleForApp);
+            Assert.True(SpinWait.SpinUntil(() => fixture.Writes.Count >= 2, TimeSpan.FromSeconds(10)));
+            await Task.Yield();
+            return string.Join("\n", new[]
+            {
+                $"{play.ExpectedAudio}/{play.ExpectedSubtitle} choice {play.ChoiceAudio}/{play.ChoiceSubtitle} trusted {play.Trusted} manual {play.ManualChanged}",
+                string.Join(", ", Arguments(context)),
+                string.Join(", ", fixture.Activity.Entries.Select(e => $"{e.Kind} {e.Text}")),
+                string.Join(", ", fixture.Store.TryGet(fixture.User.Id)!.Overrides.Select(o => $"{o.Manual?.Audio?.Codec}/{o.Manual?.Subtitle?.Language}")),
+                string.Join(", ", fixture.Writes.OrderBy(w => w.Audio).ThenBy(w => w.Subtitle)),
+                string.Join("\n", fixture.Log.Entries.Select(e => $"{e.Level} {e.Message}")),
+            });
+        }
+
+        var on = Create();
+        var withSwitch = await Run(on);
+        var off = Create();
+        off.Config.PreferPlayableTracks = false;
+        var withoutSwitch = await Run(off);
+
+        Assert.Equal(withoutSwitch, withSwitch);
+        var play = on.Registry.Get("session")!;
+        Assert.True(play.ManualChanged);
+        Assert.Equal(1, play.ExpectedAudio);
+        Assert.Equal("aac", Assert.Single(on.Store.TryGet(on.User.Id)!.Overrides).Manual!.Audio!.Codec);
+    }
+
     [Fact]
     public void APlayThatSkippedTheFilterExpectsWhicheverSubtitleItReports()
     {
@@ -866,7 +1089,8 @@ public sealed class DevicePlaybackInfoTests : IDisposable
         object? Body = null,
         int? BodyBitrate = null,
         bool? BodyDirectPlay = null,
-        int? QueryBitrate = null);
+        int? QueryBitrate = null,
+        bool NextItem = false);
 
     /// <summary>One decision the decider made: for which source, whether a scope applied and with which profile, and whether inside the action.</summary>
     private sealed record Decided(string SourceId, bool Applies, DeviceProfile? Profile, bool InAction);
@@ -920,6 +1144,7 @@ public sealed class DevicePlaybackInfoTests : IDisposable
         internal readonly Plugin Plugin;
         internal readonly User User = new("Device playback test", "Default", "Default") { Id = Ids.Person };
         internal readonly Episode Item = new() { Id = Ids.Item, Name = "Episode", SeriesId = Ids.Series, SeasonId = Ids.Season, SeriesName = "Test show" };
+        internal readonly Episode Next = new() { Id = new Guid("12121212-1212-1212-1212-121212121212"), Name = "Next episode", SeriesId = Ids.Series, SeasonId = Ids.Season, SeriesName = "Test show" };
         internal readonly FakePersonStore Store = new();
         internal readonly PlayRegistry Registry;
         internal readonly DecoratorStats Stats;
@@ -981,18 +1206,21 @@ public sealed class DevicePlaybackInfoTests : IDisposable
                     return Engine.Decide(item, source, (User)args[2]!);
                 }
 
-                var applies = PlaybackDevice.TryGet(item.Id, source.Id, out var profile, out _);
+                var applies = PlaybackDevice.TryGet(item.Id, source.Id, out var profile, out var limits);
                 lock (Decisions)
                 {
                     Decisions.Add(new Decided(source.Id, applies, profile, _inAction));
                 }
 
+                // A request without direct play leaves the probe nothing to tell: the choice without the app's limits.
                 var (free, forApp) = Answers();
-                return profile is null ? free : forApp;
+                return profile is null || limits.DirectPlayDisabled ? free : forApp;
             }).Proxy;
             Manager = BabelfinMediaSourceProxy.Create(inner, decider, Stats, NullLogger.Instance);
             Users = CallProxy.Create<IUserManager>((method, _) => method.Name == nameof(IUserManager.GetUserById) ? User : null).Proxy;
-            Library = CallProxy.Create<ILibraryManager>((method, _) => method.Name == nameof(ILibraryManager.GetItemById) ? Item : null).Proxy;
+            Library = CallProxy.Create<ILibraryManager>((method, args) => method.Name == nameof(ILibraryManager.GetItemById)
+                ? (args.Length > 0 && args[0] is Guid id && id == Next.Id ? Next : Item)
+                : null).Proxy;
             Sessions = CallProxy.Create<ISessionManager>((method, args) =>
             {
                 if (method.Name == "get_Sessions")
@@ -1089,6 +1317,14 @@ public sealed class DevicePlaybackInfoTests : IDisposable
                 .Invoke(_monitor, new object?[] { new PlaybackProgressEventArgs { Session = session, Item = Item, MediaSourceId = "source" } });
         }
 
+        // Jellyfin's stop for the first item on the web session, as the monitor receives it.
+        internal void Stop()
+        {
+            var session = new SessionInfo(null!, NullLogger.Instance) { Id = "session", DeviceId = "device", Client = "Jellyfin Web", UserId = User.Id };
+            typeof(PlaybackMonitor).GetMethod("OnPlaybackStopped", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(_monitor, new object?[] { null, new PlaybackStopEventArgs { Session = session, Item = Item } });
+        }
+
         internal async Task<ActionExecutingContext> Request(Ask ask)
         {
             lock (Decisions)
@@ -1106,7 +1342,8 @@ public sealed class DevicePlaybackInfoTests : IDisposable
 
             var http = new DefaultHttpContext { User = new ClaimsPrincipal(new ClaimsIdentity(claims, "test")) };
             var action = new ActionContext(http, new RouteData(), new ControllerActionDescriptor { ControllerName = "MediaInfo", ActionName = "GetPostedPlaybackInfo" }, new ModelStateDictionary());
-            var args = new Dictionary<string, object?> { ["itemId"] = Item.Id };
+            var item = ask.NextItem ? Next : Item;
+            var args = new Dictionary<string, object?> { ["itemId"] = item.Id };
             if (ask.Body is null)
             {
                 args["playbackInfoDto"] = new Body
@@ -1133,7 +1370,7 @@ public sealed class DevicePlaybackInfoTests : IDisposable
                 _inAction = true;
                 try
                 {
-                    var sources = await Manager.GetPlaybackMediaSources(Item, User, true, true, CancellationToken.None);
+                    var sources = await Manager.GetPlaybackMediaSources(item, User, true, true, CancellationToken.None);
                     ActionSaw.AddRange(sources.Select(s => (s.Id, s.DefaultAudioStreamIndex)));
                     ActionSawSubtitles.AddRange(sources.Select(s => (s.Id, s.DefaultSubtitleStreamIndex)));
                     InsideAction?.Invoke();

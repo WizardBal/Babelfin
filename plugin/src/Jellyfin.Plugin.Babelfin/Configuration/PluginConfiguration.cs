@@ -321,7 +321,8 @@ public partial class PluginConfiguration : BasePluginConfiguration
     public bool CompatibilityMode { get; set; }
 
     /// <summary>Gets or sets a value indicating whether, among tracks that match a person's preferences equally, Babelfin prefers one the
-    /// requesting app can play without converting, judged from the profile the app sends to PlaybackInfo. False: no device profile is used.</summary>
+    /// requesting app can play without converting, judged from the profile the app sends to PlaybackInfo or registered with Jellyfin. False:
+    /// no device profile is used.</summary>
     public bool PreferPlayableTracks { get; set; } = true;
 
     /// <summary>Gets or sets how many seconds after playback starts a track change in a progress report counts as a manual change.</summary>

@@ -171,7 +171,7 @@ internal sealed class TraceRecorder
             ("other", TraceText.Num(other)));
     }
 
-    /// <summary>Tracks that match equally differ in codec, so the app's limits could decide between them; they are checked when playback starts.</summary>
+    /// <summary>Tracks match equally, so the app's limits could decide between them; they are checked when playback starts.</summary>
     /// <param name="index">The chosen track's index.</param>
     /// <param name="others">The indices of the other tracks that match equally, in the device-free ranking order.</param>
     internal void AudioDeviceUnchecked(int index, IReadOnlyList<int> others) =>

@@ -54,8 +54,8 @@ public static class TraceCodes
     /// <summary>Among audio tracks that match the person's preferences equally, the app's limits chose one it can play without converting.</summary>
     public const string AudioTieBreakDevice = "audio.tiebreak.device";
 
-    /// <summary>Audio tracks that match the person's preferences equally differ in codec; which of them the app can play without
-    /// converting is checked when playback starts.</summary>
+    /// <summary>Audio tracks match the person's preferences equally, so the app's limits could decide between them; which of them the app
+    /// can play without converting is checked when playback starts.</summary>
     public const string AudioTieBreakDeviceUnchecked = "audio.tiebreak.deviceunchecked";
 
     /// <summary>Which subtitles are wanted, and why.</summary>

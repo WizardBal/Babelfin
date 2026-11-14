@@ -83,7 +83,11 @@ public sealed class EngineTrackDecider : ITrackDecider
             return null;
         }
 
+        var config = Plugin.Instance?.Configuration;
         var tracks = StreamMapper.Map(source.MediaStreams, source.Path);
+
+        // With the switch on, Jellyfin's own remembered audio (when the person keeps it) may be the track an app played; every run below
+        // gets the same facts, so every view of this person agrees.
         var facts = new ItemFacts(
             result.Context.OriginalLanguage,
             result.LibraryUsualOriginalLanguage,
@@ -93,9 +97,9 @@ public sealed class EngineTrackDecider : ITrackDecider
             source.DefaultSubtitleStreamIndex,
             user.SubtitleMode.ToString(),
             user.SubtitleLanguagePreference,
-            NormalizeSubtitleLanguages(user.SubtitleLanguagePreference));
+            NormalizeSubtitleLanguages(user.SubtitleLanguagePreference),
+            config is { PreferPlayableTracks: true } && user.RememberAudioSelections);
 
-        var config = Plugin.Instance?.Configuration;
         if (config is not { PreferPlayableTracks: true })
         {
             // No plugin instance (tests) or the switch off: exactly today.

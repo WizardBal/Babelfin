@@ -65,7 +65,7 @@
   "option.correctAfterStart": "Fix tracks after playback starts when an app ignores the choice",
   "option.correctAfterStart.info": "Some apps start playing with their own tracks anyway. Babelfin then switches them to its choice once, right after playback starts, in apps that allow it.",
   "option.preferPlayable": "Prefer tracks the app can play without converting",
-  "option.preferPlayable.info": "When tracks match your preferences equally, Babelfin picks one the app can play as it is, judged from what the app reports when playback starts. A track picked by hand or a remembered change is always used.",
+  "option.preferPlayable.info": "When tracks match a person's preferences equally, Babelfin picks one the app can play as it is, judged from what the app reports when playback starts. A track changed by hand or a remembered change is always used.",
   "option.compatibility": "Also save choices as Jellyfin's remembered tracks",
   "option.compatibility.info": "Also writes Babelfin's choice into Jellyfin's own remembered tracks for each video, for apps that choose tracks themselves from those. Turning it off puts Jellyfin's remembered tracks back as they were. It has no effect for people whose Jellyfin \"based on previous item\" settings are off, which is the default while Babelfin handles next-episode tracks.",
   "unlabelled.Unknown": "Leave it unknown",
