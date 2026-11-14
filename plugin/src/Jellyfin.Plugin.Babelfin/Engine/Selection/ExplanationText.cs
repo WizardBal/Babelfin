@@ -5,10 +5,17 @@ namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 
 /// <summary>
 /// The English one-paragraph explanation behind <see cref="Decision.Explain"/>, read from a decision's trace: the line that decided the
-/// audio, the line that decided the subtitles and the subtitles-wanted line for the reason.
+/// audio, the line that decided the subtitles and the subtitles-wanted line for the reason. A line about the app's limits for the same
+/// track adds a clause in place of the deciding sentence's full stop.
 /// </summary>
 internal static class ExplanationText
 {
+    private const string PlayableClause = "; this app can play it without converting.";
+
+    private const string UncheckedClause = "; checked against the app when playback starts.";
+
+    private const string ShowableClause = "; this app can show it without burning it in.";
+
     private static readonly string[] AudioDeciders = { TraceCodes.AudioStepMatched, TraceCodes.AudioManual, TraceCodes.AudioFallback, TraceCodes.AudioVideoDefault, TraceCodes.AudioNone };
 
     private static readonly string[] SubtitleDeciders =
@@ -29,7 +36,7 @@ internal static class ExplanationText
         }
 
         var head = $"Audio: {Arg(line, "name")} (#{Arg(line, "index")})";
-        return line.Code switch
+        var sentence = line.Code switch
         {
             TraceCodes.AudioStepMatched => $"{head}: {Arg(line, "source")}, step {Arg(line, "step")}.",
             TraceCodes.AudioManual => $"{head}: remembered from your track change.",
@@ -38,6 +45,21 @@ internal static class ExplanationText
                 : line.TrackIndex is null ? "Audio: the video's default." : $"{head}: the video's default.",
             _ => "Audio: none in this file.",
         };
+
+        if (line.TrackIndex is int index)
+        {
+            if (HasLine(trace, TraceCodes.AudioTieBreakDevice, index))
+            {
+                return WithClause(sentence, PlayableClause);
+            }
+
+            if (HasLine(trace, TraceCodes.AudioTieBreakDeviceUnchecked, index))
+            {
+                return WithClause(sentence, UncheckedClause);
+            }
+        }
+
+        return sentence;
     }
 
     /// <summary>The subtitles sentence.</summary>
@@ -73,7 +95,7 @@ internal static class ExplanationText
             case TraceCodes.SubsOff:
                 return understood == "true" && audio.Length > 0 ? $"Subtitles: off ({audio} is in My languages)." : "Subtitles: off (your settings).";
             case TraceCodes.SubsFallback:
-                return $"{head}: nothing in {Arg(line, "tried")}, so a fallback.";
+                return WithShowableClause(trace, line, $"{head}: nothing in {Arg(line, "tried")}, so a fallback.");
             case TraceCodes.SubsUnlabelledLeftToVideo:
                 var where = Arg(line, "tried");
                 var why = where.Length == 0 ? "no labelled track matched" : $"nothing labelled in {where}";
@@ -126,9 +148,17 @@ internal static class ExplanationText
             reason = $"{audio} is outside My languages";
         }
 
-        return $"{head}: {reason}.";
+        return WithShowableClause(trace, line, $"{head}: {reason}.");
     }
 
     private static string Arg(TraceLine line, string key) =>
         line.Args is not null && line.Args.TryGetValue(key, out var value) ? value : string.Empty;
+
+    private static bool HasLine(IReadOnlyList<TraceLine> trace, string code, int index) => trace.Any(l => l.Code == code && l.TrackIndex == index);
+
+    // Every deciding sentence ends with a full stop; the clause carries its own.
+    private static string WithClause(string sentence, string clause) => sentence[..^1] + clause;
+
+    private static string WithShowableClause(IReadOnlyList<TraceLine> trace, TraceLine line, string sentence) =>
+        line.TrackIndex is int index && HasLine(trace, TraceCodes.SubsDevice, index) ? WithClause(sentence, ShowableClause) : sentence;
 }

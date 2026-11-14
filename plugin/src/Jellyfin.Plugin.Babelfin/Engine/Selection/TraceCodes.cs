@@ -51,6 +51,13 @@ public static class TraceCodes
     /// <summary>The chosen audio's language is unknown.</summary>
     public const string AudioUnknown = "audio.unknown";
 
+    /// <summary>Among audio tracks that match the person's preferences equally, the app's limits chose one it can play without converting.</summary>
+    public const string AudioTieBreakDevice = "audio.tiebreak.device";
+
+    /// <summary>Audio tracks that match the person's preferences equally differ in codec; which of them the app can play without
+    /// converting is checked when playback starts.</summary>
+    public const string AudioTieBreakDeviceUnchecked = "audio.tiebreak.deviceunchecked";
+
     /// <summary>Which subtitles are wanted, and why.</summary>
     public const string SubsWant = "subs.want";
 
@@ -102,12 +109,16 @@ public static class TraceCodes
     /// <summary>A fallback subtitle track was shown.</summary>
     public const string SubsFallback = "subs.fallback";
 
+    /// <summary>Among subtitle tracks that match the person's preferences equally, the app's limits chose one it can show without burning it in.</summary>
+    public const string SubsDevice = "subs.device";
+
     /// <summary>Gets every code.</summary>
     public static IReadOnlyList<string> All { get; } = new[]
     {
         ProfileLanguageUnknown, OriginalKnown, AudioNone, AudioUnlabelledAssumed, AudioUnlabelledUnknown, AudioManual, AudioManualNoMatch,
         AudioStepMatched, AudioStepSkipped, AudioFallback, AudioVideoDefault, AudioUnderstood, AudioNotUnderstood, AudioUnknown,
+        AudioTieBreakDevice, AudioTieBreakDeviceUnchecked,
         SubsWant, SubsOff, SubsVideoDefault, SubsBurnedIn, SubsManual, SubsManualOff, SubsManualNoMatch, SubsUnlabelledIgnored, SubsUnlabelledLeftToVideo, SubsMatched,
-        SubsSkippedPartial, SubsSkippedFull, SubsSkippedSdh, SubsSkippedImage, SubsSkippedLanguage, SubsNothing, SubsFallback,
+        SubsSkippedPartial, SubsSkippedFull, SubsSkippedSdh, SubsSkippedImage, SubsSkippedLanguage, SubsNothing, SubsFallback, SubsDevice,
     };
 }

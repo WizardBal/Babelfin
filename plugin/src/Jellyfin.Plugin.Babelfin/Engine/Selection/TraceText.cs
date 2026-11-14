@@ -290,6 +290,27 @@ internal static class TraceText
         ? $"Only commentary or audio-description tracks exist, so audio #{Num(index)} ({name}) was used."
         : $"No audio step matched, so audio #{Num(index)} ({name}) was chosen by the tie-breaks.";
 
+    /// <summary>Text for <see cref="TraceCodes.AudioTieBreakDevice"/>.</summary>
+    /// <param name="index">The chosen track's index.</param>
+    /// <param name="name">The chosen track's language name.</param>
+    /// <param name="other">The index of the track chosen without the app's limits.</param>
+    /// <returns>The sentence.</returns>
+    internal static string AudioDeviceDecided(int index, string name, int other) =>
+        $"Audio #{Num(index)} ({name}) was chosen over #{Num(other)} because this app can play it without converting.";
+
+    /// <summary>Text for <see cref="TraceCodes.AudioTieBreakDeviceUnchecked"/>: the chosen track first, then the others ("#2 and #1",
+    /// "#2, #1 and #3").</summary>
+    /// <param name="index">The chosen track's index.</param>
+    /// <param name="others">The indices of the other tracks that match equally, in ranking order.</param>
+    /// <returns>The sentence.</returns>
+    internal static string AudioDeviceUnchecked(int index, IReadOnlyList<int> others)
+    {
+        var all = new List<string> { "#" + Num(index) };
+        all.AddRange(others.Select(o => "#" + Num(o)));
+        var list = all.Count == 1 ? all[0] : string.Join(", ", all.Take(all.Count - 1)) + " and " + all[^1];
+        return $"Audio {list} match your preferences equally; which of them this app can play without converting is checked when playback starts.";
+    }
+
     /// <summary>Text for <see cref="TraceCodes.AudioUnknown"/>.</summary>
     /// <param name="index">The chosen track's index, or null when the file has no audio.</param>
     /// <param name="counts">Whether unknown audio counts as in My languages.</param>
@@ -440,6 +461,15 @@ internal static class TraceText
         };
         return $"Nothing in {tried}, so subtitle #{Num(index)} ({SubtitleLabel(name, kind)}) is shown: {what}.";
     }
+
+    /// <summary>Text for <see cref="TraceCodes.SubsDevice"/>.</summary>
+    /// <param name="index">The chosen track's index.</param>
+    /// <param name="name">The chosen track's language name.</param>
+    /// <param name="kind">The chosen track's kind word.</param>
+    /// <param name="other">The index of the track chosen without the app's limits.</param>
+    /// <returns>The sentence.</returns>
+    internal static string SubtitleDeviceDecided(int index, string name, string kind, int other) =>
+        $"Subtitle #{Num(index)} ({SubtitleLabel(name, kind)}) was chosen over #{Num(other)} because this app can show it without burning it into the picture.";
 
     private static string UnlabelledLeftToVideoStart(int count) =>
         $"No labelled subtitle track matched, but {Num(count)} subtitle track{(count == 1 ? " has" : "s have")} no language, so Jellyfin decides the subtitles";

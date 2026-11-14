@@ -16,11 +16,11 @@ internal static class Fx
     {
         "profile.language.unknown", "audio.original.known", "audio.none", "audio.unlabelled.assumed", "audio.unlabelled.unknown",
         "audio.manual", "audio.manual.nomatch", "audio.step.matched", "audio.step.skipped", "audio.fallback", "audio.videodefault",
-        "audio.understood", "audio.notunderstood", "audio.unknown",
+        "audio.understood", "audio.notunderstood", "audio.unknown", "audio.tiebreak.device", "audio.tiebreak.deviceunchecked",
         "subs.want", "subs.off", "subs.videodefault", "subs.burnedin", "subs.manual", "subs.manual.off", "subs.manual.nomatch", "subs.unlabelled.ignored",
         "subs.unlabelled.videodefault",
         "subs.matched", "subs.skipped.partial", "subs.skipped.full", "subs.skipped.sdh", "subs.skipped.image", "subs.skipped.language",
-        "subs.nothing", "subs.fallback",
+        "subs.nothing", "subs.fallback", "subs.device",
     };
 
     public static readonly LanguageTable Languages = LanguageTable.Default;

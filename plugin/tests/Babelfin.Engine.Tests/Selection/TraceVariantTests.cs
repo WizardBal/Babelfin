@@ -18,7 +18,8 @@ namespace Babelfin.Engine.Tests.Selection;
 /// <param name="Code">The trace code under test.</param>
 /// <param name="Text">The exact sentence one line with <paramref name="Code"/> must carry.</param>
 /// <param name="Explanation">The exact <see cref="Decision.Explain"/> result.</param>
-public sealed record TraceVariant(string Name, Track[] Tracks, ResolvedProfile Profile, ItemFacts Item, ManualOverride? Manual, string Code, string Text, string Explanation);
+/// <param name="Device">The app's capabilities, or null when no app is known.</param>
+public sealed record TraceVariant(string Name, Track[] Tracks, ResolvedProfile Profile, ItemFacts Item, ManualOverride? Manual, string Code, string Text, string Explanation, DeviceCapabilities? Device = null);
 
 /// <summary>
 /// Characterisation of every trace sentence variant and every branch of the helpers that build trace text, so a later move of the
@@ -273,6 +274,25 @@ public class TraceVariantTests
         V("v/fallback-unlabelled-forced", new[] { Audio(1, "eng"), Sub(2, null, isForced: true) }, Base() with { WhenAudioUnderstood = SubtitleWant.PartialOnly },
             TraceCodes.SubsFallback, "Nothing in English, so subtitle #2 (forced, no language tag) is shown: a forced track with no language tag.",
             "Audio: English (#1): your everyday settings, step 1. Subtitles: forced, no language tag (#2): nothing in English, so a fallback."),
+
+        // ---------- the app's limits, and the view that checks the app when playback starts ----------
+        V("v/device-audio-chosen", new[] { Audio(1, "eng", codec: "aac", channels: 2), Audio(2, "eng", isDefault: true, codec: "truehd", channels: 8) },
+            Base().Chain(Lang("en")),
+            TraceCodes.AudioTieBreakDevice, "Audio #1 (English) was chosen over #2 because this app can play it without converting.",
+            "Audio: English (#1): your everyday settings, step 1; this app can play it without converting. Subtitles: off (English is in My languages).",
+            device: new DeviceCapabilities(CanDirectPlayAudio: t => t.Index == 1)),
+        V("v/device-audio-unchecked", new[] { Audio(1, "eng", codec: "aac", channels: 2), Audio(2, "eng", isDefault: true, codec: "truehd", channels: 8) },
+            Base().Chain(Lang("en")),
+            TraceCodes.AudioTieBreakDeviceUnchecked,
+            "Audio #2 and #1 match your preferences equally; which of them this app can play without converting is checked when playback starts.",
+            "Audio: English (#2): your everyday settings, step 1; checked against the app when playback starts. Subtitles: off (English is in My languages).",
+            device: DeviceCapabilities.NotKnown),
+        V("v/device-subtitle-chosen",
+            new[] { Audio(1, "jpn"), Sub(2, "eng", format: SubtitleFormat.Image, codec: "pgssub"), Sub(3, "eng", format: SubtitleFormat.Text, codec: "subrip") },
+            FullOutside() with { Format = FormatPreference.Neutral },
+            TraceCodes.SubsDevice, "Subtitle #3 (English full) was chosen over #2 because this app can show it without burning it into the picture.",
+            "Audio: Japanese (#1): your everyday settings, step 1. Subtitles: English full (#3): Japanese is outside My languages; this app can show it without burning it in.",
+            device: new DeviceCapabilities(CanShowSubtitle: t => t.Index == 3)),
     };
 
     /// <summary>Decides one fixture, with the trace captured eagerly or deferred.</summary>
@@ -282,7 +302,7 @@ public class TraceVariantTests
     public static Decision Decide(TraceVariant variant, bool includeTrace = true)
     {
         ArgumentNullException.ThrowIfNull(variant);
-        return Selector.Decide(variant.Tracks, variant.Item, variant.Profile, null, variant.Manual, includeTrace);
+        return Selector.Decide(variant.Tracks, variant.Item, variant.Profile, variant.Device, variant.Manual, includeTrace);
     }
 
     public static TheoryData<string> Names()
@@ -370,6 +390,6 @@ public class TraceVariantTests
         JellyfinAudioIndex = 1, JellyfinSubtitleIndex = 3, JellyfinSubtitleMode = mode, JellyfinSubtitleLanguage = "eng",
     };
 
-    private static TraceVariant V(string name, Track[] tracks, ResolvedProfile profile, string code, string text, string explanation, ItemFacts? item = null, ManualOverride? manual = null)
-        => new(name, tracks, profile, item ?? ItemFacts.None, manual, code, text, explanation);
+    private static TraceVariant V(string name, Track[] tracks, ResolvedProfile profile, string code, string text, string explanation, ItemFacts? item = null, ManualOverride? manual = null, DeviceCapabilities? device = null)
+        => new(name, tracks, profile, item ?? ItemFacts.None, manual, code, text, explanation, device);
 }

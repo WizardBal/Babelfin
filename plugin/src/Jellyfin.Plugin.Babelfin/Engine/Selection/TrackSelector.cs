@@ -21,10 +21,15 @@ namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 /// with an "audio.manual.nomatch" / "subs.manual.nomatch" trace line.</item>
 /// <item>Avoided audio (commentary; audio description unless the person uses it) is excluded from every step, including the file default and first track.
 /// The fallback after all steps uses the tie-breaks over the remaining tracks, then over avoided ones.</item>
-/// <item>Subtitles are ranked within a language by: exact before generic language match, device support, kind (per the SDH preference),
-/// text/image preference, embedded/external preference, default flag, lowest index. The default flag therefore never lifts a partial track over a full one.
-/// With the SDH preference at "No preference" the kind step only puts partial after full and SDH; plain full before SDH then comes after the
-/// text/image and embedded/external preferences (a text SDH track beats an image full track when text is preferred), before the default flag.</item>
+/// <item>The app's limits (<see cref="TieBreak.DirectPlayable"/>) choose only among audio tracks with the same language and kind as the choice
+/// made without them, so whether the audio is in My languages, the subtitles wanted and what is left to the video never depend on the app.
+/// Jellyfin's subtitle policy for a changed audio track is recalculated from the choice made without the app's limits.</item>
+/// <item>Subtitles are ranked within a language by: exact before generic language match, kind (per the SDH preference), text/image preference,
+/// embedded/external preference, whether the app can show the track without burning it in, default flag, lowest index. The default flag therefore
+/// never lifts a partial track over a full one, and the app never outranks a stated preference. With the SDH preference at "No preference" the
+/// kind step only puts partial after full and SDH; plain full before SDH then comes after the text/image and embedded/external preferences and
+/// the app (a text SDH track beats an image full track when text is preferred), before the default flag. A forced track with no language tag,
+/// the partial-only fallback, is ranked by text/image, embedded/external, the app, default flag and lowest index.</item>
 /// <item>Burned-in languages are compared against every wanted subtitle language; any match means no subtitle track is picked.</item>
 /// <item>A remembered manual subtitle choice is honoured even when the profile would have subtitles off; a remembered off choice stays off.</item>
 /// <item>"If nothing matches" fallbacks apply only when full subtitles were wanted; a partial-only want that finds nothing shows nothing.</item>
@@ -94,6 +99,8 @@ public sealed class TrackSelector
     /// <remarks>
     /// The trace is written through a <see cref="TraceRecorder"/> that is null when the trace isn't captured. Every trace call is
     /// <c>_rec?.X(...)</c>, so on that path its arguments are never evaluated: no argument may have a side effect or be needed by the logic.
+    /// Work done only to describe the app's limits runs under <c>_rec is not null</c>; the device-free audio it compares with is logic and is
+    /// worked out on both paths, so the deferred trace describes the same decision.
     /// </remarks>
     private sealed class Run
     {
@@ -116,7 +123,13 @@ public sealed class TrackSelector
         private bool _audioLeft;
         private bool _subtitlesLeft;
         private bool _subtitlesLeftUnlabelled;
-        private int? _chosenAudioIndex;
+
+        // The audio chosen without the app's limits, from the same pool as the chosen one: the subtitles follow it, so the app's limits
+        // never change them through the audio. Equal to the chosen audio when the app's audio limits are unknown.
+        private ClassifiedTrack? _freeAudio;
+
+        // The ordered same-language pool that replaced an avoided video default, for the trace.
+        private List<ClassifiedTrack>? _videoDefaultPool;
 
         public Run(LanguageTable languages, IReadOnlyList<ClassifiedTrack> tracks, ItemFacts item, ResolvedProfile profile, DeviceCapabilities device, ManualOverride? manual, bool captureTrace)
         {
@@ -154,7 +167,7 @@ public sealed class TrackSelector
             AssumeUnlabelled();
 
             var audio = ChooseAudio();
-            _chosenAudioIndex = audio?.Track.Index;
+            _freeAudio ??= audio;
             var understood = DecideUnderstood(audio, out var understanding);
             var sub = ChooseSubtitles(understood, audio, understanding, subLangs, out var wanted);
 
@@ -302,7 +315,18 @@ public sealed class TrackSelector
             (a.AudioKind == AudioKind.Commentary && _p.AvoidCommentary)
             || (a.AudioKind == AudioKind.AudioDescription && !_p.UsesAudioDescription);
 
-        private int CompareAudio(ClassifiedTrack x, ClassifiedTrack y)
+        // Which keys an audio comparison uses: all of them; all but the app's limits (the device-free order); or only those before the
+        // app's limits (whether the app could decide between two tracks).
+        private enum AudioKeys
+        {
+            All,
+            WithoutDevice,
+            BeforeDevice,
+        }
+
+        private int CompareAudio(ClassifiedTrack x, ClassifiedTrack y) => CompareAudio(x, y, AudioKeys.All);
+
+        private int CompareAudio(ClassifiedTrack x, ClassifiedTrack y, AudioKeys keys)
         {
             int c;
             if (_p.UsesAudioDescription)
@@ -316,6 +340,16 @@ public sealed class TrackSelector
 
             foreach (var tieBreak in _p.TieBreaks)
             {
+                if (tieBreak == TieBreak.DirectPlayable && keys != AudioKeys.All)
+                {
+                    if (keys == AudioKeys.BeforeDevice)
+                    {
+                        return 0;
+                    }
+
+                    continue;
+                }
+
                 c = tieBreak switch
                 {
                     TieBreak.DirectPlayable => _device.CanDirectPlayAudio is { } canPlay ? canPlay(y.Track).CompareTo(canPlay(x.Track)) : 0,
@@ -334,8 +368,91 @@ public sealed class TrackSelector
             return x.Track.Index.CompareTo(y.Track.Index);
         }
 
-        private List<ClassifiedTrack> OrderAudio(IEnumerable<ClassifiedTrack> pool) =>
-            pool.OrderBy(t => t, Comparer<ClassifiedTrack>.Create(CompareAudio)).ToList();
+        // The resolved language (labelled or assumed) by code, because LanguageTable.Match is asymmetric; two unknown languages are the same.
+        private bool SameLanguageAndKind(ClassifiedTrack a, ClassifiedTrack b)
+        {
+            if (a.AudioKind != b.AudioKind)
+            {
+                return false;
+            }
+
+            var la = Lang(a);
+            var lb = Lang(b);
+            return la is null ? lb is null : lb is not null && string.Equals(la.Code, lb.Code, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // The pool's first track without the app's limits.
+        private ClassifiedTrack DeviceFreeFirst(IReadOnlyList<ClassifiedTrack> pool)
+        {
+            if (_device.CanDirectPlayAudio is null || pool.Count < 2)
+            {
+                return pool[0];
+            }
+
+            var first = pool[0];
+            for (var i = 1; i < pool.Count; i++)
+            {
+                if (CompareAudio(pool[i], first, AudioKeys.WithoutDevice) < 0)
+                {
+                    first = pool[i];
+                }
+            }
+
+            return first;
+        }
+
+        // Pools can span languages (the file default, the fallback) and kinds (commentary that isn't avoided), and the chosen audio decides
+        // whether the audio is in My languages and so the subtitles. The app's limits therefore pick only among tracks with the same language
+        // and kind as the device-free first track: a selection over the two orders, not a different comparison. Callers read only element 0.
+        private List<ClassifiedTrack> OrderAudio(IEnumerable<ClassifiedTrack> pool)
+        {
+            var all = pool.OrderBy(t => t, Comparer<ClassifiedTrack>.Create(CompareAudio)).ToList();
+            if (_device.CanDirectPlayAudio is null || all.Count < 2)
+            {
+                return all;
+            }
+
+            var free = DeviceFreeFirst(all);
+            var device = all.First(t => SameLanguageAndKind(t, free));
+            if (device.Track.Index == all[0].Track.Index)
+            {
+                return all;
+            }
+
+            var result = new List<ClassifiedTrack>(all.Count) { device };
+            result.AddRange(all.Where(t => t.Track.Index != device.Track.Index));
+            return result;
+        }
+
+        // For the trace only, right after the line that decided the audio from an ordered pool. With the app's limits known: a line when they
+        // changed the choice. In a device-free view that checks the app at playback: a line when tracks of the chosen one's language and kind
+        // match it on every key before the app's limits and differ in codec, so the app could still decide between them.
+        private void TraceAudioDevice(IReadOnlyList<ClassifiedTrack>? pool, ClassifiedTrack chosen)
+        {
+            if (pool is null || pool.Count < 2 || !_p.TieBreaks.Contains(TieBreak.DirectPlayable))
+            {
+                return;
+            }
+
+            if (_device.CanDirectPlayAudio is not null)
+            {
+                if (chosen.Track.Index != _freeAudio!.Track.Index)
+                {
+                    _rec?.AudioDeviceDecided(chosen.Track.Index, SpokenOf(chosen), _freeAudio.Track.Index);
+                }
+            }
+            else if (_device.NotKnownYet)
+            {
+                var tied = pool
+                    .Where(t => CompareAudio(chosen, t, AudioKeys.BeforeDevice) == 0 && SameLanguageAndKind(t, chosen))
+                    .OrderBy(t => t, Comparer<ClassifiedTrack>.Create((x, y) => CompareAudio(x, y, AudioKeys.WithoutDevice)))
+                    .ToList();
+                if (tied.Count >= 2 && tied.Select(t => (t.Track.Codec ?? string.Empty).Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() >= 2)
+                {
+                    _rec?.AudioDeviceUnchecked(chosen.Track.Index, tied.Where(t => t.Track.Index != chosen.Track.Index).Select(t => t.Track.Index).ToList());
+                }
+            }
+        }
 
         private ClassifiedTrack? ChooseAudio()
         {
@@ -379,6 +496,11 @@ public sealed class TrackSelector
 
                     // FilterVideoAudio clears _audioLeft when it replaced an avoided default with a track in the same language.
                     _rec?.AudioVideoDefault(n + 1, kept.Track.Index, SpokenOf(kept), filtered: !_audioLeft, metadataMissing: MetadataOriginalChoice && _original is null);
+                    if (_rec is not null && !_audioLeft)
+                    {
+                        TraceAudioDevice(_videoDefaultPool, kept);
+                    }
+
                     return kept;
                 }
 
@@ -386,7 +508,13 @@ public sealed class TrackSelector
                 if (candidates.Count > 0)
                 {
                     var chosen = candidates[0];
+                    _freeAudio = DeviceFreeFirst(candidates);
                     _rec?.AudioStepMatched(n + 1, step, detail, chosen.Track.Index, SpokenOf(chosen));
+                    if (_rec is not null)
+                    {
+                        TraceAudioDevice(candidates, chosen);
+                    }
+
                     return chosen;
                 }
 
@@ -394,8 +522,15 @@ public sealed class TrackSelector
             }
 
             var usable = _audio.Where(a => !Avoided(a)).ToList();
-            var fallback = OrderAudio(usable.Count > 0 ? usable : _audio)[0];
+            var ordered = OrderAudio(usable.Count > 0 ? usable : _audio);
+            var fallback = ordered[0];
+            _freeAudio = DeviceFreeFirst(ordered);
             _rec?.AudioFallback(fallback.Track.Index, SpokenOf(fallback), onlyAvoided: usable.Count == 0);
+            if (_rec is not null)
+            {
+                TraceAudioDevice(ordered, fallback);
+            }
+
             return fallback;
         }
 
@@ -417,10 +552,13 @@ public sealed class TrackSelector
                 return chosen;
             }
 
-            var replacement = OrderAudio(_audio.Where(a => !Avoided(a) && Lang(a) is { } tag && _l.Match(language, tag) != MatchQuality.None)).FirstOrDefault();
+            var pool = OrderAudio(_audio.Where(a => !Avoided(a) && Lang(a) is { } tag && _l.Match(language, tag) != MatchQuality.None));
+            var replacement = pool.FirstOrDefault();
             if (replacement is not null)
             {
                 _audioLeft = false;
+                _videoDefaultPool = pool;
+                _freeAudio = DeviceFreeFirst(pool);
             }
 
             return replacement ?? chosen;
@@ -639,10 +777,12 @@ public sealed class TrackSelector
                 // Only a change of audio changes the input to Jellyfin's subtitle policy.
                 // Selecting the audio already in use preserves the person's existing subtitle choice, including Off.
                 // Without the person's policy (older callers), leave the existing choice alone.
-                if (!_audioLeft && _chosenAudioIndex != _item.JellyfinAudioIndex && _item.JellyfinSubtitleMode is { } mode)
+                // The audio chosen without the app's limits decides: the app changes the audio only within one language, which is all the
+                // policy reads, so the subtitles are the same with and without the app.
+                var policyAudio = _freeAudio ?? audio;
+                if (!_audioLeft && policyAudio?.Track.Index != _item.JellyfinAudioIndex && _item.JellyfinSubtitleMode is { } mode)
                 {
-                    var currentAudio = _audio.FirstOrDefault(a => a.Track.Index == _chosenAudioIndex);
-                    var selected = VideoSubtitleSelector.Choose(_tracks, mode, _item.JellyfinSubtitleLanguage, currentAudio?.Track.Language, _item.JellyfinSubtitleLanguages);
+                    var selected = VideoSubtitleSelector.Choose(_tracks, mode, _item.JellyfinSubtitleLanguage, policyAudio?.Track.Language, _item.JellyfinSubtitleLanguages);
                     var native = selected is int index ? _subs.FirstOrDefault(t => t.Track.Index == index) : null;
                     wanted = native is not null;
                     _rec?.SubtitlePolicyRecomputed(native);
@@ -668,21 +808,26 @@ public sealed class TrackSelector
             }
 
             var skipped = new HashSet<int>();
-            (ClassifiedTrack Track, int Position)? uncertainForced = null;
+            (ClassifiedTrack Track, int Position, ClassifiedTrack? Displaced)? uncertainForced = null;
             for (var p = 0; p < wantedLanguages.Count; p++)
             {
                 var language = wantedLanguages[p];
-                var found = BestSubtitle(language, want, skipped, traceSkips: true);
+                var found = BestSubtitle(language, want, skipped, traceSkips: true, out var displaced);
                 if (found is not null)
                 {
                     // Search every requested language for full/SDH before using uncertain forced metadata.
                     if (want == SubtitleWant.Full && TrackClassifier.HasUncertainForcedCoverage(found))
                     {
-                        uncertainForced ??= (found, p);
+                        uncertainForced ??= (found, p, displaced);
                         continue;
                     }
 
                     _rec?.SubtitleMatched(found, wantedLanguages, p);
+                    if (displaced is not null)
+                    {
+                        _rec?.SubtitleDevice(found, displaced);
+                    }
+
                     return found;
                 }
 
@@ -692,18 +837,32 @@ public sealed class TrackSelector
             if (uncertainForced is { } deferred)
             {
                 _rec?.SubtitleMatched(deferred.Track, wantedLanguages, deferred.Position);
+                if (deferred.Displaced is not null)
+                {
+                    _rec?.SubtitleDevice(deferred.Track, deferred.Displaced);
+                }
+
                 return deferred.Track;
             }
 
             if (want == SubtitleWant.PartialOnly)
             {
-                var unlabelledForced = _subs.Where(s => s.Language is null && s.Track.IsForced && s.SubtitleKind == SubtitleKind.Partial
-                    && !(_p.Format == FormatPreference.TextOnly && s.Track.Format == SubtitleFormat.Image))
-                    .OrderBy(DevicePenalty).ThenBy(FormatRank).ThenBy(EmbeddedRank)
-                    .ThenBy(s => s.Track.IsDefault ? 0 : 1).ThenBy(s => s.Track.Index).FirstOrDefault();
+                var unlabelledForcedTracks = _subs.Where(s => s.Language is null && s.Track.IsForced && s.SubtitleKind == SubtitleKind.Partial
+                    && !(_p.Format == FormatPreference.TextOnly && s.Track.Format == SubtitleFormat.Image)).ToList();
+                var unlabelledForced = RankUnlabelledForced(unlabelledForcedTracks, withDevice: true).FirstOrDefault();
                 if (unlabelledForced is not null)
                 {
                     _rec?.SubtitleFallback(unlabelledForced, wantedLanguages, SubtitleFallbackKind.UnlabelledForced);
+                    if (_rec is not null && SubtitleDeviceKnown)
+                    {
+                        // For the trace only: the track the same list ranks first when the app's limits are left out.
+                        var without = RankUnlabelledForced(unlabelledForcedTracks, withDevice: false).First();
+                        if (without.Track.Index != unlabelledForced.Track.Index)
+                        {
+                            _rec.SubtitleDevice(unlabelledForced, without);
+                        }
+                    }
+
                     return unlabelledForced;
                 }
             }
@@ -740,10 +899,15 @@ public sealed class TrackSelector
                 case WhenNothingMatches.PartialInMyLanguage:
                     foreach (var r in _reads)
                     {
-                        var found = BestSubtitle(r, SubtitleWant.PartialOnly, new HashSet<int>(), traceSkips: false);
+                        var found = BestSubtitle(r, SubtitleWant.PartialOnly, new HashSet<int>(), traceSkips: false, out var displaced);
                         if (found is not null)
                         {
                             _rec?.SubtitleFallback(found, tried, SubtitleFallbackKind.PartialInReads);
+                            if (displaced is not null)
+                            {
+                                _rec?.SubtitleDevice(found, displaced);
+                            }
+
                             return found;
                         }
                     }
@@ -762,10 +926,15 @@ public sealed class TrackSelector
 
                     foreach (var b in backups)
                     {
-                        var found = BestSubtitle(b, SubtitleWant.Full, new HashSet<int>(), traceSkips: false);
+                        var found = BestSubtitle(b, SubtitleWant.Full, new HashSet<int>(), traceSkips: false, out var displaced);
                         if (found is not null)
                         {
                             _rec?.SubtitleFallback(found, tried, SubtitleFallbackKind.FullInBackup);
+                            if (displaced is not null)
+                            {
+                                _rec?.SubtitleDevice(found, displaced);
+                            }
+
                             return found;
                         }
                     }
@@ -788,8 +957,10 @@ public sealed class TrackSelector
             }
         }
 
-        private ClassifiedTrack? BestSubtitle(LanguageTag language, SubtitleWant want, HashSet<int> skipped, bool traceSkips)
+        // displaced: for the trace only, the track the same list ranks first without the app's limits when they changed the choice.
+        private ClassifiedTrack? BestSubtitle(LanguageTag language, SubtitleWant want, HashSet<int> skipped, bool traceSkips, out ClassifiedTrack? displaced)
         {
+            displaced = null;
             var eligible = new List<ClassifiedTrack>();
             foreach (var s in _subs)
             {
@@ -832,23 +1003,49 @@ public sealed class TrackSelector
                 eligible.RemoveAll(s => s.SubtitleKind == SubtitleKind.Sdh);
             }
 
-            var ordered = eligible
-                .OrderBy(s => _l.Match(language, s.Language!) == MatchQuality.Exact ? 0 : 1)
-                .ThenBy(DevicePenalty);
+            var best = RankSubtitles(eligible, language, withDevice: true).FirstOrDefault();
+            if (_rec is not null && best is not null && SubtitleDeviceKnown)
+            {
+                var without = RankSubtitles(eligible, language, withDevice: false).First();
+                if (without.Track.Index != best.Track.Index)
+                {
+                    displaced = without;
+                }
+            }
+
+            return best;
+        }
+
+        // The app ranks below every stated preference: it decides only between tracks that match them equally.
+        private IOrderedEnumerable<ClassifiedTrack> RankSubtitles(IEnumerable<ClassifiedTrack> eligible, LanguageTag language, bool withDevice)
+        {
+            Func<ClassifiedTrack, int> penalty = withDevice ? DevicePenalty : _ => 0;
+            var ordered = eligible.OrderBy(s => _l.Match(language, s.Language!) == MatchQuality.Exact ? 0 : 1);
 
             // "No preference" for SDH: the format and embedded preferences decide between plain full and SDH; plain first only breaks a tie.
             ordered = _sdh == Preference.Neutral
-                ? ordered.ThenBy(s => s.SubtitleKind == SubtitleKind.Partial ? 1 : 0).ThenBy(FormatRank).ThenBy(EmbeddedRank).ThenBy(KindRank)
-                : ordered.ThenBy(KindRank).ThenBy(FormatRank).ThenBy(EmbeddedRank);
+                ? ordered.ThenBy(s => s.SubtitleKind == SubtitleKind.Partial ? 1 : 0).ThenBy(FormatRank).ThenBy(EmbeddedRank).ThenBy(penalty).ThenBy(KindRank)
+                : ordered.ThenBy(KindRank).ThenBy(FormatRank).ThenBy(EmbeddedRank).ThenBy(penalty);
             return ordered
                 .ThenBy(s => s.Track.IsDefault ? 0 : 1)
-                .ThenBy(s => s.Track.Index)
-                .FirstOrDefault();
+                .ThenBy(s => s.Track.Index);
         }
 
-        private int DevicePenalty(ClassifiedTrack s) =>
-            (s.Track.Format == SubtitleFormat.Image && !_device.SupportsImageSubtitles)
-            || (s.Track.Format == SubtitleFormat.Text && !_device.SupportsTextSubtitles) ? 1 : 0;
+        // The partial-only fallback to forced tracks with no language tag, with the app below the format and embedded preferences.
+        private IOrderedEnumerable<ClassifiedTrack> RankUnlabelledForced(IEnumerable<ClassifiedTrack> tracks, bool withDevice)
+        {
+            Func<ClassifiedTrack, int> penalty = withDevice ? DevicePenalty : _ => 0;
+            return tracks.OrderBy(FormatRank).ThenBy(EmbeddedRank).ThenBy(penalty)
+                .ThenBy(s => s.Track.IsDefault ? 0 : 1).ThenBy(s => s.Track.Index);
+        }
+
+        // Whether the app's subtitle limits are known at all; only then can they have changed a choice.
+        private bool SubtitleDeviceKnown => _device.CanShowSubtitle is not null || !_device.SupportsTextSubtitles || !_device.SupportsImageSubtitles;
+
+        private int DevicePenalty(ClassifiedTrack s) => _device.CanShowSubtitle is { } canShow
+            ? (canShow(s.Track) ? 0 : 1)
+            : ((s.Track.Format == SubtitleFormat.Image && !_device.SupportsImageSubtitles)
+               || (s.Track.Format == SubtitleFormat.Text && !_device.SupportsTextSubtitles) ? 1 : 0);
 
         private int KindRank(ClassifiedTrack s) => s.SubtitleKind switch
         {

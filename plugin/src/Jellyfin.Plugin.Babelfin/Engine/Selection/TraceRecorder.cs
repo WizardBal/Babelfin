@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
 using Jellyfin.Plugin.Babelfin.Engine.Classification;
 using Jellyfin.Plugin.Babelfin.Engine.Languages;
 
@@ -153,6 +154,33 @@ internal sealed class TraceRecorder
         var name = AudioName(audio);
         Add(TraceCodes.AudioFallback, TraceText.AudioFallback(index, name, onlyAvoided), index, ("index", TraceText.Num(index)), ("name", name));
     }
+
+    /// <summary>Among tracks that match equally, the app's limits chose a track other than the one chosen without them.</summary>
+    /// <param name="index">The chosen track's index.</param>
+    /// <param name="audio">The chosen track's language.</param>
+    /// <param name="other">The index of the track chosen without the app's limits.</param>
+    internal void AudioDeviceDecided(int index, Spoken audio, int other)
+    {
+        var name = AudioName(audio);
+        Add(
+            TraceCodes.AudioTieBreakDevice,
+            TraceText.AudioDeviceDecided(index, name, other),
+            index,
+            ("index", TraceText.Num(index)),
+            ("name", name),
+            ("other", TraceText.Num(other)));
+    }
+
+    /// <summary>Tracks that match equally differ in codec, so the app's limits could decide between them; they are checked when playback starts.</summary>
+    /// <param name="index">The chosen track's index.</param>
+    /// <param name="others">The indices of the other tracks that match equally, in the device-free ranking order.</param>
+    internal void AudioDeviceUnchecked(int index, IReadOnlyList<int> others) =>
+        Add(
+            TraceCodes.AudioTieBreakDeviceUnchecked,
+            TraceText.AudioDeviceUnchecked(index, others),
+            index,
+            ("index", TraceText.Num(index)),
+            ("others", string.Join(",", others.Select(TraceText.Num))));
 
     /// <summary>The chosen audio's language is unknown (or there is no audio), so the setting for unknown audio decides.</summary>
     /// <param name="index">The chosen track's index, or null when the file has no audio.</param>
@@ -358,6 +386,25 @@ internal sealed class TraceRecorder
         var kind = TraceText.KindWord(track);
         var names = TraceText.Names(_l, tried);
         Add(TraceCodes.SubsFallback, TraceText.SubtitleFallback(names, i, name, kind, fallback), i, ("index", TraceText.Num(i)), ("name", name), ("kind", kind), ("tried", names));
+    }
+
+    /// <summary>Among subtitle tracks that match equally, the app's limits chose a track other than the one chosen without them.</summary>
+    /// <param name="track">The chosen track.</param>
+    /// <param name="displaced">The track chosen without the app's limits.</param>
+    internal void SubtitleDevice(ClassifiedTrack track, ClassifiedTrack displaced)
+    {
+        var i = track.Track.Index;
+        var name = Name(track.Language);
+        var kind = TraceText.KindWord(track);
+        var other = displaced.Track.Index;
+        Add(
+            TraceCodes.SubsDevice,
+            TraceText.SubtitleDeviceDecided(i, name, kind, other),
+            i,
+            ("index", TraceText.Num(i)),
+            ("name", name),
+            ("kind", kind),
+            ("other", TraceText.Num(other)));
     }
 
     // ---------- helpers ----------

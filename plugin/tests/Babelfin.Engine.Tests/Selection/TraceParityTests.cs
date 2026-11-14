@@ -843,5 +843,32 @@ public partial class TraceParityTests
         subs.fallback|2|Nothing in English, so subtitle #2 (forced, no language tag) is shown: a forced track with no language tag.|index=2;kind=forced;name=an unknown language;tried=English
         => Audio: English (#1): your everyday settings, step 1. Subtitles: forced, no language tag (#2): nothing in English, so a fallback.
         """,
+        """
+        v/device-audio-chosen
+        audio.step.matched|1|Step 1 (English) of your everyday settings matched audio #1 (English).|index=1;kind=Language;name=English;source=your everyday settings;step=1
+        audio.tiebreak.device|1|Audio #1 (English) was chosen over #2 because this app can play it without converting.|index=1;name=English;other=2
+        audio.understood|1|English is in My languages.|name=English
+        subs.want|-|Subtitles wanted: off (your setting when the audio is in My languages).|audio=English;reason=understood;understood=true;want=off
+        subs.off|-|Subtitles are off because English is in My languages.|
+        => Audio: English (#1): your everyday settings, step 1; this app can play it without converting. Subtitles: off (English is in My languages).
+        """,
+        """
+        v/device-audio-unchecked
+        audio.step.matched|2|Step 1 (English) of your everyday settings matched audio #2 (English).|index=2;kind=Language;name=English;source=your everyday settings;step=1
+        audio.tiebreak.deviceunchecked|2|Audio #2 and #1 match your preferences equally; which of them this app can play without converting is checked when playback starts.|index=2;others=1
+        audio.understood|2|English is in My languages.|name=English
+        subs.want|-|Subtitles wanted: off (your setting when the audio is in My languages).|audio=English;reason=understood;understood=true;want=off
+        subs.off|-|Subtitles are off because English is in My languages.|
+        => Audio: English (#2): your everyday settings, step 1; checked against the app when playback starts. Subtitles: off (English is in My languages).
+        """,
+        """
+        v/device-subtitle-chosen
+        audio.step.matched|1|Step 1 (the first track) of your everyday settings matched audio #1 (Japanese).|index=1;kind=FirstTrack;name=Japanese;source=your everyday settings;step=1
+        audio.notunderstood|1|Japanese is outside My languages.|name=Japanese
+        subs.want|-|Subtitles wanted: full (your setting when the audio is outside My languages).|audio=Japanese;reason=notUnderstood;understood=false;want=full
+        subs.matched|3|Subtitle #3 (English full) is the best match in English.|coverage=identified;firstName=English;index=3;kind=full;language=en;name=English;position=1
+        subs.device|3|Subtitle #3 (English full) was chosen over #2 because this app can show it without burning it into the picture.|index=3;kind=full;name=English;other=2
+        => Audio: Japanese (#1): your everyday settings, step 1. Subtitles: English full (#3): Japanese is outside My languages; this app can show it without burning it in.
+        """,
     };
 }

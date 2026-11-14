@@ -276,5 +276,7 @@ public partial class TraceParityTests
         "0a6dc1e4d0eb7b3b", "39aaf361bf86af95", "3588a44919f41d6d", "be372f6f00ea7295", "5257cf6d802942a8", "211308f63ddab83c",
         "7b256c176f5d3fb3", "bc077b1012d9966d", "3d3cfebc51d1e5c6", "88d3448483152a71", "27556819ebc823fe", "e819271614fa784b",
         "d2f699b7f07e4219", "2b771e693e7a139a", "8598411ff8779e1a", "5d6f47499e1b44ec", "12b276b5dadd787e", "25618e2cf79fc329",
+        "649c25c1d7c3aff8", "079b1fd23b203ea1", "5b79ec49036eb2aa", "115cf52e80ea707f", "bbe8d0839883a4be", "59cbc3a57ddbcd1f",
+        "f238e749b13b95fb", "c4425a18e2ca7b35", "95ff399103223d0e", "290d773924dd5946", "6733d2bbd583eda0",
     };
 }
