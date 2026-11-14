@@ -81,7 +81,7 @@ The [administrator guide](docs/ADMIN.md) explains each part, including when a ba
 
 ## App support
 
-Babelfin depends on the track choices a player requests and reports. [What has been tested](docs/APPS.md#what-has-been-tested) lists every tested app. [App support and limits](docs/APPS.md) shows how each app behaves, what has not been tested, and the known limits.
+Babelfin depends on the track choices a player requests and reports. When tracks match your preferences equally, it picks one the app can [play without converting](docs/APPS.md#tracks-the-app-can-play-without-converting). [What has been tested](docs/APPS.md#what-has-been-tested) lists every tested app. [App support and limits](docs/APPS.md) shows how each app behaves, what has not been tested, and the known limits.
 
 ## Troubleshooting
 

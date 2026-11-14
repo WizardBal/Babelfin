@@ -43,8 +43,23 @@ Some apps start playback without naming tracks, such as the Jellyfin Android app
 - Without a device ID, choices made before playback are not remembered. Normal Jellyfin token authentication supplies the device identity.
 - If an app sends its original track choices again after Babelfin replaced them, Babelfin can't tell that from a new choice and may remember it.
 
-<!-- device-profile-note -->
-Current selection assumes text and image subtitle support and does not evaluate a device's direct-play audio compatibility, so it cannot promise to avoid transcoding. When the device cannot play the chosen audio codec, Jellyfin converts that track rather than picking another one.
+## Tracks the app can play without converting
+
+When an app starts playback, it tells Jellyfin which formats it can play. Babelfin uses that to choose between tracks that match your preferences equally:
+
+- **Audio:** among tracks of the same language and kind, Babelfin picks one the app can play as it is. For example, a file's first audio track is English AAC and its second is English TrueHD, and the browser cannot play TrueHD. Babelfin picks the AAC track, and Jellyfin does not have to convert the file.
+- **Subtitles:** among equally preferred subtitle tracks, Babelfin picks one the app can show without burning it into the picture.
+- A track you change by hand, a remembered change, your language order, avoided tracks and your subtitle preferences are never overridden.
+
+What to know:
+
+- Item pages and **Check a title** show the choice before the app is known. When the app could pick another audio track, **Why** in **Check a title** says "checked against the app when playback starts". There is no such note for subtitles.
+- Leaving or re-selecting the track the item page already shows is not a change by hand. To hear that track in an app that has to convert it, switch to it during playback. Babelfin remembers the change as usual.
+- Babelfin changes the audio track only when the app could then play the file as it is, with Babelfin's subtitle choice. Jellyfin can still convert the file, for example when a subtitle picked before playback has to be burned in, when the server limits the bitrate of remote connections, or when the app cannot play a track changed by hand or remembered.
+- Web browsers can usually play only a file's first audio track without converting. If the first track is one the browser cannot play, nothing changes.
+- With **Also save choices as Jellyfin's remembered tracks** on, Babelfin saves the choice made before the app is known. While Jellyfin's own setting to remember tracks is on, Jellyfin then records the track that plays.
+- Administrators can turn this off with **Advanced → Apps → Prefer tracks the app can play without converting**. It is on by default.
+- This is checked by automated tests, including Jellyfin Web on the test instance. It has not been checked with the Jellyfin Android app, Jellyfin Desktop or other apps with their own player.
 
 ## If you use another automatic track selector
 

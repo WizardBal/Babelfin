@@ -378,7 +378,7 @@ test('public support and contribution instructions use recorded scope and concre
     assert.match(support, /Automated integration tests use Jellyfin Web on a disposable Jellyfin 12\.2 test instance/);
     assert.match(support, /Android TV, Swiftfin, Streamyfin and physical TVs have not been tested/);
     assert.match(support, /Tested with Jellyfin 12\.4 and the Jellyfin Android app on Google Pixel 11 Pro XL/);
-    assert.match(support, /does not evaluate a device's direct-play audio compatibility/);
+    assert.match(support, /^## Tracks the app can play without converting$/m);
     assert.match(support, /another automatic track selector[\s\S]*disabled first/);
     assert.match(support, /Without a device ID, choices made before playback are not remembered/);
     for (const text of [support, readme]) assert.doesNotMatch(text, /Some players accept server choices|Configuring settings in a browser does not establish support/);
@@ -548,14 +548,40 @@ test('new documentation pages name neither the release version nor the tag', () 
     }
 });
 
-test('the device-profile limitation is stated once, marked for the coming change', () => {
+test('choosing tracks the app can play is documented with its limits, its switch and its test scope', () => {
     const files = ['README.md', 'CONTRIBUTING.md', ...fs.readdirSync(path.join(root, 'docs')).filter(name => name.endsWith('.md')).map(name => 'docs/' + name)];
-    const count = files.reduce((total, file) => total + (read(file).match(/<!-- device-profile-note -->/g) || []).length, 0);
-    assert.equal(count, 1, 'Exactly one device-profile-note marker');
-    const note = appsDoc.split('\n<!-- device-profile-note -->\n')[1].split(/\n\s*\n/)[0];
-    assert.match(note, /^Current selection assumes text and image subtitle support and does not evaluate a device's direct-play audio compatibility, so it cannot promise to avoid transcoding\./);
-    assert.match(note, /When the device cannot play the chosen audio codec, Jellyfin converts that track rather than picking another one\.$/);
-    assert.doesNotMatch(readme, /direct-play audio compatibility|converts that track/);
+    for (const file of files) {
+        assert.doesNotMatch(read(file), /device-profile-note|does not evaluate a device's direct-play audio compatibility/, file + ' still describes the old limitation');
+    }
+    // The documents name the switch by the label the dashboard shows.
+    const label = JSON.parse(read('plugin/src/Jellyfin.Plugin.Babelfin/Assets/i18n-admin/en.json'))['option.preferPlayable'];
+    assert.equal(label, 'Prefer tracks the app can play without converting');
+    const note = section(appsDoc, 'Tracks the app can play without converting');
+    assert.match(note, /choose between tracks that match your preferences equally/);
+    assert.match(note, /among tracks of the same language and kind, Babelfin picks one the app can play as it is/);
+    assert.match(note, /among equally preferred subtitle tracks, Babelfin picks one the app can show without burning it into the picture/);
+    assert.match(note, /A track you change by hand, a remembered change, your language order, avoided tracks and your subtitle preferences are never overridden\./);
+    assert.match(note, /Leaving or re-selecting the track the item page already shows is not a change by hand\./);
+    assert.match(note, /When the app could pick another audio track, \*\*Why\*\* in \*\*Check a title\*\* says "checked against the app when playback starts"\. There is no such note for subtitles\./);
+    assert.match(note, /Babelfin changes the audio track only when the app could then play the file as it is, with Babelfin's subtitle choice\. Jellyfin can still convert the file/);
+    assert.match(note, /Jellyfin then records the track that plays\./);
+    assert.match(note, /Web browsers can usually play only a file's first audio track without converting\./);
+    assert.ok(note.includes('**Advanced → Apps → ' + label + '**. It is on by default.'), 'Name the switch and its default');
+    assert.match(note, /It has not been checked with the Jellyfin Android app, Jellyfin Desktop or other apps with their own player\./);
+    assert.ok(section(adminDoc, 'What each part of the administrator page does').includes('**' + label + '**'), 'The administrator guide names the switch');
+    assert.match(section(readme, 'App support'), /\[play without converting\]\(docs\/APPS\.md#tracks-the-app-can-play-without-converting\)/);
+    assert.match(section(settingsDoc, 'If the wrong track plays'), /If the track that plays differs from the one shown there, see \[Tracks the app can play without converting\]\(APPS\.md#tracks-the-app-can-play-without-converting\)/);
+    const current = section(changelog, releaseTag[1] + ' — Jellyfin settings left intact and a sturdier server hook');
+    assert.ok(current.includes('**Advanced → Apps → ' + label + '** turns it off; it is on by default.'), 'The release notes name the switch');
+    for (const notes of [current, release.changelog]) {
+        assert.match(notes, /When tracks match a person's preferences equally, Babelfin picks one the app can play without converting, judged from the device profile the app sends when playback starts/);
+    }
+    const api = read('docs/API.md');
+    assert.match(api, /`PreferPlayableTracks` \(default `true`\)/);
+    assert.match(api, /or else the profile the app registered with Jellyfin/);
+    assert.match(api, /Compatibility mode writes the device-free choice when playback starts; while the person's Jellyfin setting to remember tracks is on, Jellyfin then records the track the app plays\./);
+    assert.match(current, /or the one it registered with Jellyfin/);
+    assert.match(current, /A track changed by hand, a remembered change, the language order and avoided tracks are never overridden\./);
 });
 
 test('relative links and anchors in the README, CONTRIBUTING and the user documents resolve', () => {

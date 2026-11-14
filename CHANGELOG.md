@@ -2,6 +2,7 @@
 
 ## v0.21.0-beta.1 — Jellyfin settings left intact and a sturdier server hook
 
+- When tracks match a person's preferences equally, Babelfin picks one the app can play without converting, judged from the device profile the app sends when playback starts, or the one it registered with Jellyfin. For audio the choice stays within the same language and kind of track, and an equally preferred subtitle the app can show ranks above one it would have to burn in. A track changed by hand, a remembered change, the language order and avoided tracks are never overridden. **Advanced → Apps → Prefer tracks the app can play without converting** turns it off; it is on by default.
 - Turning Jellyfin's **Set audio track based on previous item** and **Set subtitle track based on previous item** off, and putting them back, starts from Jellyfin's own copy of the person's settings and changes nothing else. Putting them back never turns one of the two settings off. When Jellyfin cannot be updated, the save reports it.
 - Importing a backup to repair damaged settings keeps the record of the person's original Jellyfin settings, so they are still put back later.
 - A Jellyfin release that changes its media source interface no longer stops Babelfin from loading. At startup Babelfin checks for the Jellyfin features it relies on and lists any that are missing on its dashboard page. If Jellyfin cannot load Babelfin at all, `tools/restore_remember_flags.py` puts the two Jellyfin settings back.

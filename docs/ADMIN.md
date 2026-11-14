@@ -11,7 +11,7 @@ Open **Dashboard → Plugins → Babelfin**.
 | **Enabled** | Controls selection for the whole server. |
 | **Defaults for everyone** | Sets library and genre preferences. People's own choices take priority. |
 | **People** | Lets you review, edit or copy each person's settings. |
-| **Advanced → Apps** | Controls how reported apps' choices are handled, and whether choices made before playback can be remembered. |
+| **Advanced → Apps** | Controls how reported apps' choices are handled, and whether choices made before playback can be remembered. **Prefer tracks the app can play without converting** is here too; see [Tracks the app can play without converting](APPS.md#tracks-the-app-can-play-without-converting). |
 | **Advanced → New users** | Sets starting languages for new accounts. |
 | **Advanced → Track recognition** | Holds editable commentary, full and SDH words, and language-code aliases. |
 | **Troubleshooting → Check a title** | Explains a selection. |

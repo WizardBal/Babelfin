@@ -92,7 +92,7 @@ If a Jellyfin upgrade stops Babelfin from loading, see [If Babelfin cannot load 
 
 Steps 4 to 6 need an administrator. **Check a title** and **Activity** are under **Troubleshooting** in **Dashboard → Plugins → Babelfin**, the administrator page.
 
-4. In **Troubleshooting → Check a title**, select the same person and title, and open **Why**.
+4. In **Troubleshooting → Check a title**, select the same person and title, and open **Why**. If the track that plays differs from the one shown there, see [Tracks the app can play without converting](APPS.md#tracks-the-app-can-play-without-converting).
 5. Compare the available languages, full/partial/SDH classification, forced/default flags, format, and burned-in subtitle flags.
 6. Check **Activity** and [App support and limits](APPS.md).
 
