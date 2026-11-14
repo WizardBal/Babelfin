@@ -33,8 +33,20 @@ public sealed record ItemFacts(
 /// <summary>What the requesting app can do, from its device profile when present.</summary>
 /// <param name="SupportsTextSubtitles">Whether text subtitles can be shown without burning in; when false, text tracks rank last.</param>
 /// <param name="SupportsImageSubtitles">Whether image subtitles can be shown without burning in; when false, image tracks rank last.</param>
-/// <param name="CanDirectPlayAudio">Whether an audio track can be direct-played; null = unknown (the <see cref="TieBreak.DirectPlayable"/> tie-break then has no effect).</param>
-public sealed record DeviceCapabilities(bool SupportsTextSubtitles = true, bool SupportsImageSubtitles = true, Func<Track, bool>? CanDirectPlayAudio = null);
+/// <param name="CanDirectPlayAudio">Whether an audio track can be played without converting; null = unknown (the <see cref="TieBreak.DirectPlayable"/> tie-break then has no effect).</param>
+/// <param name="CanShowSubtitle">Whether a subtitle track can be shown without burning it in; when set it replaces the two booleans.</param>
+/// <param name="NotKnownYet">The app is not known here but will be checked when playback starts (device-free views with the server's
+/// PreferPlayableTracks on). Changes no choice; only adds the "checked when playback starts" trace line.</param>
+public sealed record DeviceCapabilities(
+    bool SupportsTextSubtitles = true,
+    bool SupportsImageSubtitles = true,
+    Func<Track, bool>? CanDirectPlayAudio = null,
+    Func<Track, bool>? CanShowSubtitle = null,
+    bool NotKnownYet = false)
+{
+    /// <summary>Gets the input for device-free views when the app is checked at playback.</summary>
+    public static DeviceCapabilities NotKnown { get; } = new(NotKnownYet: true);
+}
 
 /// <summary>A remembered manual track change, stored as descriptors rather than indices.</summary>
 /// <param name="Audio">The remembered audio track, or null when audio wasn't changed.</param>

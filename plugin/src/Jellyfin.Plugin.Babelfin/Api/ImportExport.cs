@@ -147,6 +147,7 @@ public static class ImportPlanner
         ("unknownAppMode", new[] { nameof(PluginConfiguration.UnknownAppMode) }),
         ("correctAfterStart", new[] { nameof(PluginConfiguration.CorrectAfterStart) }),
         ("compatibilityMode", new[] { nameof(PluginConfiguration.CompatibilityMode) }),
+        ("preferPlayableTracks", new[] { nameof(PluginConfiguration.PreferPlayableTracks) }),
         ("appModes", new[] { nameof(PluginConfiguration.AppModes) }),
         ("playbackTimings", new[] { nameof(PluginConfiguration.ManualChangeAfterSeconds), nameof(PluginConfiguration.ServedWindowMinutes), nameof(PluginConfiguration.AutoplayWindowSeconds) }),
         ("everyday", new[] { nameof(PluginConfiguration.Everyday) }),

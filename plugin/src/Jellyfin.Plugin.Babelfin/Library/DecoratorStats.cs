@@ -38,7 +38,12 @@ public enum DecisionOutcome
 /// <param name="PreviousServedAt">For a served record, when the same person, item, source, device and app were last served before this response within the 30-minute served window; otherwise null.</param>
 /// <param name="PreviousServedAudio">For a served record with <paramref name="PreviousServedAt"/>, the audio index that previous serve returned.</param>
 /// <param name="PreviousServedSubtitle">For a served record with <paramref name="PreviousServedAt"/>, the subtitle index that previous serve returned.</param>
-public sealed record DecisionRecord(DateTime At, int? JellyfinAudioIndex, int? JellyfinSubtitleIndex, TrackDecision? Decision, DecisionOutcome Outcome, DateTime? PreviousServedAt = null, int? PreviousServedAudio = null, int? PreviousServedSubtitle = null);
+public sealed record DecisionRecord(DateTime At, int? JellyfinAudioIndex, int? JellyfinSubtitleIndex, TrackDecision? Decision, DecisionOutcome Outcome, DateTime? PreviousServedAt = null, int? PreviousServedAudio = null, int? PreviousServedSubtitle = null)
+{
+    /// <summary>Gets the record as a device-free view shows it: with the decision made without the app's limits when they changed it.</summary>
+    /// <returns>A copy holding <see cref="TrackDecision.DeviceFree"/>, or this record when the app's limits changed nothing.</returns>
+    public DecisionRecord DeviceFreeView() => Decision?.DeviceFree is { } free ? this with { Decision = free } : this;
+}
 
 /// <summary>
 /// Counters and recent decisions of the <see cref="BabelfinMediaSourceProxy"/>, whether Jellyfin really uses it, and the Jellyfin
@@ -76,7 +81,7 @@ public sealed class DecoratorStats
     /// <summary>Initializes counters with a testable UTC clock.</summary>
     public DecoratorStats(Func<DateTime> clock) => _clock = clock ?? throw new ArgumentNullException(nameof(clock));
 
-    private sealed record SourceDecision(Guid UserId, Guid ItemId);
+    private sealed record SourceDecision(Guid UserId, Guid ItemId, DecisionRecord Record);
 
     private long _staticCalls;
     private long _playbackCalls;
@@ -323,7 +328,7 @@ public sealed class DecoratorStats
 
         if (source is not null)
         {
-            _sources.AddOrUpdate(source, new SourceDecision(userId, itemId));
+            _sources.AddOrUpdate(source, new SourceDecision(userId, itemId, record));
         }
     }
 
@@ -371,6 +376,14 @@ public sealed class DecoratorStats
     /// <returns>The decision, or null when none is recorded.</returns>
     public DecisionRecord? GetDecision(Guid userId, Guid itemId, string? sourceId)
         => _decisions.TryGetValue((userId, itemId, Normalize(sourceId)), out var record) ? record : null;
+
+    /// <summary>
+    /// Gets the decision recorded with this very media source object. Another request (another app's, say) may since have recorded a
+    /// decision for the same person, item and source id; this one stays the decision made for this object.
+    /// </summary>
+    /// <param name="source">The media source object passed to <see cref="Record"/>.</param>
+    /// <returns>The decision, or null when none was recorded with this object.</returns>
+    internal DecisionRecord? DecisionFor(MediaSourceInfo source) => _sources.TryGetValue(source, out var d) ? d.Record : null;
 
     /// <summary>Records only sources included in an actual successful response. Internal/simulator lookups alone never call this.
     /// Runs after every MVC action, so it never enumerates a lazily evaluated sequence (that would run the controller's projection a

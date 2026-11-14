@@ -320,6 +320,10 @@ public partial class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets a value indicating whether Babelfin also writes its choice into Jellyfin's remembered selection at playback start (recorded so it can be undone).</summary>
     public bool CompatibilityMode { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether, among tracks that match a person's preferences equally, Babelfin prefers one the
+    /// requesting app can play without converting, judged from the profile the app sends to PlaybackInfo. False: no device profile is used.</summary>
+    public bool PreferPlayableTracks { get; set; } = true;
+
     /// <summary>Gets or sets how many seconds after playback starts a track change in a progress report counts as a manual change.</summary>
     public int ManualChangeAfterSeconds { get; set; } = 5;
 
