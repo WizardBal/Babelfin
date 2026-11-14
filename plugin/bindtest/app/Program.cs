@@ -15,6 +15,7 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
@@ -272,6 +273,61 @@ static int Run(string[] args)
         }
 
         Console.WriteLine($"seeded {Path.GetFileName(personFile)} on first decision");
+    }
+
+    // The device capability probe calls Jellyfin's profile helpers (container, video and audio conditions, the subtitle delivery
+    // choice) and builds its transcoder stand-in at runtime: run it here, in the plugin's own context on this Jellyfin version, so a
+    // helper that changed fails here instead of quietly turning "prefer tracks the app can play" off on the server.
+    {
+        var probeType = pluginAssembly.GetType("Jellyfin.Plugin.Babelfin.Decisions.DeviceCapabilityProbe", true)!;
+        var limitsType = pluginAssembly.GetType("Jellyfin.Plugin.Babelfin.Decisions.PlaybackLimits", true)!;
+        var noLimits = limitsType.GetProperty("None", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null)
+            ?? throw new InvalidOperationException("PlaybackLimits.None not found");
+        var probeMethod = probeType.GetMethod("Probe", BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(DeviceProfile), typeof(MediaSourceInfo), limitsType })
+            ?? throw new InvalidOperationException("DeviceCapabilityProbe.Probe(DeviceProfile, MediaSourceInfo, PlaybackLimits) not found");
+        var deviceSource = new MediaSourceInfo
+        {
+            Id = "bind-device",
+            Path = "/media/bind/movie.mkv",
+            Protocol = MediaProtocol.File,
+            Container = "mkv",
+            Bitrate = 8_000_000,
+            SupportsDirectPlay = true,
+            VideoType = VideoType.VideoFile,
+            MediaStreams = new List<MediaStream>
+            {
+                new() { Index = 0, Type = MediaStreamType.Video, Codec = "h264", Profile = "High", Level = 41, Width = 1920, Height = 1080, BitDepth = 8, IsDefault = true },
+                new() { Index = 1, Type = MediaStreamType.Audio, Codec = "aac", Language = "eng", Channels = 2, SampleRate = 48000, IsDefault = true },
+                new() { Index = 2, Type = MediaStreamType.Audio, Codec = "truehd", Language = "eng", Channels = 8, SampleRate = 48000 },
+                new() { Index = 3, Type = MediaStreamType.Subtitle, Codec = "ass", Language = "eng" },
+                new() { Index = 4, Type = MediaStreamType.Subtitle, Codec = "pgssub", Language = "eng" },
+            },
+        };
+        var deviceProfile = new DeviceProfile
+        {
+            Name = "bind",
+            MaxStreamingBitrate = 120_000_000,
+            DirectPlayProfiles = new[] { new DirectPlayProfile { Container = "mkv", Type = DlnaProfileType.Video, VideoCodec = "h264", AudioCodec = "aac" } },
+            ContainerProfiles = new[] { new ContainerProfile { Type = DlnaProfileType.Video, Container = "mkv", Conditions = new[] { new ProfileCondition(ProfileConditionType.LessThanEqual, ProfileConditionValue.NumAudioStreams, "8") } } },
+            CodecProfiles = new[]
+            {
+                new CodecProfile { Type = CodecType.Video, Codec = "h264", Conditions = new[] { new ProfileCondition(ProfileConditionType.LessThanEqual, ProfileConditionValue.VideoLevel, "51") } },
+                new CodecProfile { Type = CodecType.VideoAudio, Codec = "aac", Conditions = new[] { new ProfileCondition(ProfileConditionType.LessThanEqual, ProfileConditionValue.AudioChannels, "6") } },
+            },
+            SubtitleProfiles = new[] { new SubtitleProfile { Format = "ass", Method = SubtitleDeliveryMethod.External } },
+        };
+
+        var verdicts = probeMethod.Invoke(null, new[] { deviceProfile, deviceSource, noLimits })
+            ?? throw new InvalidOperationException($"the device capability probe returned nothing for a profile and a source on Jellyfin {requested} types");
+        string Read(string property) => verdicts.GetType().GetProperty(property)!.GetValue(verdicts) is IEnumerable<int> set ? string.Join(",", set.Order()) : "neutral";
+        var failures = (IReadOnlyList<Exception>)verdicts.GetType().GetProperty("Failures")!.GetValue(verdicts)!;
+        var (playable, showable, burnIn) = (Read("PlayableAudio"), Read("ShowableSubtitles"), Read("BurnInSubtitles"));
+        Console.WriteLine($"device capability probe: playable audio {playable}, showable subtitles {showable}, burned-in subtitles {burnIn}, failures {failures.Count}");
+        if (playable != "1" || showable != "3" || burnIn != "4" || failures.Count != 0)
+        {
+            throw new InvalidOperationException($"the device capability probe gave playable audio {playable}, showable subtitles {showable}, burned-in subtitles {burnIn} "
+                + $"instead of 1, 3 and 4 with no failures on Jellyfin {requested} types:\n  " + string.Join("\n  ", failures.Select(f => f.ToString())));
+        }
     }
 
     // A current old configuration with the retired activity field must remain untouched on startup.
