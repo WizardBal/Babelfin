@@ -72,6 +72,7 @@ function oldConfig() {
         UnknownAppMode: 'Trust',
         CorrectAfterStart: 'On',
         CompatibilityMode: false,
+        PreferPlayableTracks: true,
         ManualChangeAfterSeconds: 5,
         ServedWindowMinutes: 30,
         AutoplayWindowSeconds: 120,
@@ -185,7 +186,7 @@ function shippedConfig() {
             { Client: 'Streamyfin', Mode: 'ReplaceUnlessManual', Seen: false, LastSeen: null },
             { Client: 'Swiftfin', Mode: 'Trust', Seen: false, LastSeen: null }
         ],
-        UnknownAppMode: 'Trust', CorrectAfterStart: 'Auto', CompatibilityMode: false,
+        UnknownAppMode: 'Trust', CorrectAfterStart: 'Auto', CompatibilityMode: false, PreferPlayableTracks: true,
         ManualChangeAfterSeconds: 5, ServedWindowMinutes: 30, AutoplayWindowSeconds: 120, ActivityRetentionDays: 90, SendImportantEventsToJellyfinActivity: null,
         Everyday: {}, Libraries: [], SmartRules: [], Titles: [], BurnedIn: [], NewUserTemplate: null,
         Starter: { Enabled: false, OriginalAudioLibraryWords: ['anime'], OriginalAudioGenres: ['Anime'], GenreSharePercent: 50, UsualOriginalLanguagePercent: 60, GenreRule: true, ForeignTitles: 'DubInMyLanguage' },
@@ -1875,6 +1876,7 @@ async function main() {
             c.UnknownAppMode = 'ReplaceUnlessManual';
             c.CorrectAfterStart = 'Off';
             c.CompatibilityMode = true;
+            c.PreferPlayableTracks = false;
             c.Keywords = { PartialWords: ['signs'], SdhWords: ['sdh', 'hoh'], FullWords: ['full'], CommentaryWords: ['commentary', 'director'], AudioDescriptionWords: ['ad'] };
             c.LanguageAliases = [{ Raw: 'jap', Code: 'ja' }, { Raw: 'eng', Code: 'en' }];
             c.Everyday.UnlabelledAudio = 'SpecificLanguage';
@@ -1904,7 +1906,7 @@ async function main() {
         });
         const KEYWORDS = ['PartialWords', 'SdhWords', 'FullWords', 'CommentaryWords', 'AudioDescriptionWords'];
         const loaded = shownNow();
-        eq(loaded, { apps: ['Trust', 'ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust'], unknown: 'ReplaceUnlessManual', checks: [true, false, false, false, false, true], words: ['signs', 'sdh\nhoh', 'full', 'commentary\ndirector', 'ad'], codes: 2, unlabelled: 'lang:de' }, 'the stored values show');
+        eq(loaded, { apps: ['Trust', 'ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust'], unknown: 'ReplaceUnlessManual', checks: [true, false, false, false, false, false, true], words: ['signs', 'sdh\nhoh', 'full', 'commentary\ndirector', 'ad'], codes: 2, unlabelled: 'lang:de' }, 'the stored values show');
         const before = clone(e.server.state.config);
         const button = e.page.querySelector('#bfRestoreDefaults');
         ok(!!button && button.textContent === 'Restore defaults', 'the button');
@@ -1917,18 +1919,18 @@ async function main() {
         await dialogAnswer(e, true);
         await settle(20);
         eq(shownNow(), {
-            apps: ['ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust', 'Trust'], unknown: 'Trust', checks: [true, false, false, false, true, false],
+            apps: ['ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust', 'Trust'], unknown: 'Trust', checks: [true, false, false, false, true, true, false],
             words: KEYWORDS.map((k) => shipped.Keywords[k].join('\n')), codes: 0, unlabelled: 'OriginalWhenOnlyTrack'
         }, 'the shipped values show: listed apps from the shipped list, VLC (seen only) on the shipped "Apps not listed" mode');
         ok(!saveBarHidden(e), 'the page is marked changed');
         eq(e.server.state.puts.length, 0, 'nothing is sent before Save');
         eq(e.server.state.shippedCalls, 1, 'GET Admin/Defaults was read once, when the page was shown');
         const body = await save(e);
-        const allowed = ['AppModes[0].Mode', 'AppModes[1].Mode', 'AppModes[2].Mode', 'AppModes[0].SeenOnly', 'AppModes[1].SeenOnly', 'AppModes[2].SeenOnly', 'AppModes[0].RememberPrePlayChoices', 'AppModes[1].RememberPrePlayChoices', 'AppModes[2].RememberPrePlayChoices', 'AppModes[3].RememberPrePlayChoices', 'UnknownAppMode', 'CorrectAfterStart', 'CompatibilityMode', 'Keywords.', 'LanguageAliases', 'Everyday.UnlabelledAudio', 'Everyday.UnlabelledAudioLanguage'];
+        const allowed = ['AppModes[0].Mode', 'AppModes[1].Mode', 'AppModes[2].Mode', 'AppModes[0].SeenOnly', 'AppModes[1].SeenOnly', 'AppModes[2].SeenOnly', 'AppModes[0].RememberPrePlayChoices', 'AppModes[1].RememberPrePlayChoices', 'AppModes[2].RememberPrePlayChoices', 'AppModes[3].RememberPrePlayChoices', 'UnknownAppMode', 'CorrectAfterStart', 'CompatibilityMode', 'PreferPlayableTracks', 'Keywords.', 'LanguageAliases', 'Everyday.UnlabelledAudio', 'Everyday.UnlabelledAudioLanguage'];
         const changed = diff(before, body);
         eq(changed.filter((p) => !allowed.some((a) => p === a || p.indexOf(a) === 0)), [], 'the save changes only the restored fields', changed);
-        eq([body.AppModes.map((a) => [a.Client, a.Mode, a.Seen, a.LastSeen]), body.UnknownAppMode, body.CorrectAfterStart, body.CompatibilityMode, body.Keywords, body.LanguageAliases, nz(body.Everyday.UnlabelledAudio), nz(body.Everyday.UnlabelledAudioLanguage)],
-            [[['Jellyfin Web', 'ReplaceOnAutoplay', true, SEEN], ['Android TV', 'ReplaceUnlessManual', true, SEEN], ['VLC', 'Trust', true, SEEN], ['Swiftfin', 'Trust', false, null]], 'Trust', 'Auto', false, shipped.Keywords, [], null, null],
+        eq([body.AppModes.map((a) => [a.Client, a.Mode, a.Seen, a.LastSeen]), body.UnknownAppMode, body.CorrectAfterStart, body.CompatibilityMode, body.PreferPlayableTracks, body.Keywords, body.LanguageAliases, nz(body.Everyday.UnlabelledAudio), nz(body.Everyday.UnlabelledAudioLanguage)],
+            [[['Jellyfin Web', 'ReplaceOnAutoplay', true, SEEN], ['Android TV', 'ReplaceUnlessManual', true, SEEN], ['VLC', 'Trust', true, SEEN], ['Swiftfin', 'Trust', false, null]], 'Trust', 'Auto', false, true, shipped.Keywords, [], null, null],
             'the shipped values are saved (the apps keep their seen dates)');
         eq([body.Everyday.AudioChain, body.PerLibraryDefaults, body.Libraries, body.NewUserTemplate, body.Enabled], [before.Everyday.AudioChain, false, before.Libraries, before.NewUserTemplate, true], 'Defaults for everyone, New users and Enabled are untouched');
         eq(untouched(before, body), [], 'the fields the page no longer edits are untouched');
@@ -1990,6 +1992,24 @@ async function main() {
         eq(u5().value, 'OriginalLanguage', 'Restore defaults selects the shipped rule');
         b5 = await save(e5);
         eq([b5.Everyday.UnlabelledAudio, nz(b5.Everyday.UnlabelledAudioLanguage)], ['OriginalLanguage', null], 'and saves what the shipped settings store');
+        // PreferPlayableTracks missing from a response counts as on (the shipped value), both when loaded and when restored.
+        const noPrefer = (make) => () => { const c = make(); delete c.PreferPlayableTracks; return c; };
+        const preferBox = (env) => agroup(env, 'apps').body.querySelectorAll('input[type="checkbox"]').find((i) => i.parentNode.textContent === en['option.preferPlayable']);
+        const e6 = await boot({ config: noPrefer(custom), storage: store });
+        await waitFor(() => e6.page.querySelector('.bf-apps-table'), 'apps table 6');
+        await settle(20);
+        ok(!('PreferPlayableTracks' in e6.server.state.config), 'the stored settings have no PreferPlayableTracks');
+        eq([preferBox(e6).checked, saveBarHidden(e6)], [true, true], 'no PreferPlayableTracks stored: the box is ticked and nothing is marked changed');
+        const e7 = await boot({ config: custom, storage: store, shipped: noPrefer(shippedConfig) });
+        await waitFor(() => e7.page.querySelector('.bf-apps-table'), 'apps table 7');
+        await settle(20);
+        eq(preferBox(e7).checked, false, 'stored as false: the box is not ticked');
+        e7.page.querySelector('#bfRestoreDefaults').click();
+        await dialogAnswer(e7, true);
+        await settle(20);
+        eq([preferBox(e7).checked, saveBarHidden(e7)], [true, false], 'shipped settings without PreferPlayableTracks: Restore defaults ticks the box');
+        const b7 = await save(e7);
+        eq(b7.PreferPlayableTracks, true, 'and saves it as on');
     }
 
     // 20. Plain menus: every section and group open, the editor open: no "Default (" option, no label twice outside the
@@ -2050,7 +2070,7 @@ async function main() {
 
     // ----- -----
 
-    // 22. infoTips: Enabled, the "Defaults for everyone" title, the Apps table's mode header, "Apps not listed", both Apps checkboxes, "New
+    // 22. infoTips: Enabled, the "Defaults for everyone" title, the Apps table's mode header, "Apps not listed", the three Apps checkboxes, "New
     // users start with" and "Audio tracks with no language". A row's label keeps only its text, the tip beside it in .bf-row-head; one tip
     // each, also after the page draws itself again; the tips behave as on the person page.
     section('22 infoTips');
@@ -2106,9 +2126,9 @@ async function main() {
         const notListed = apps.querySelectorAll('.bf-row').find((r) => r.querySelector('select') && plainText(r).indexOf(en['apps.notListed']) === 0);
         rowShape(en['apps.notListed'], notListed, notListed.querySelector('select'));
         expectTip(en['apps.notListed'], notListed, en['apps.notListed'], 'apps.notListed.info', notListed.querySelector('select'));
-        // Both checkboxes.
+        // The three checkboxes.
         const checkInput = (key) => apps.querySelectorAll('input[type="checkbox"]').find((i) => i.parentNode.textContent === en[key]);
-        for (const key of ['option.correctAfterStart', 'option.compatibility']) {
+        for (const key of ['option.correctAfterStart', 'option.preferPlayable', 'option.compatibility']) {
             const input = checkInput(key);
             ok(!!input, en[key] + ': the checkbox, its label holding only its text');
             if (!input) { continue; }
@@ -2128,8 +2148,8 @@ async function main() {
         expectTip(en['field.UnlabelledAudio'], unl, en['field.UnlabelledAudio'], 'field.UnlabelledAudio.info', unl.querySelector('select'));
         // In all.
         const buttons = p.querySelectorAll('.bfui-info').filter((button) => !button.closest('.bfui-table-cell, section.bfui-genres'));
-        eq(buttons.length, 9, 'nine infoTips on the page');
-        eq(new Set(buttons.map((b) => b.getAttribute('aria-describedby'))).size, 9, 'each with its own tip');
+        eq(buttons.length, 10, 'ten infoTips on the page');
+        eq(new Set(buttons.map((b) => b.getAttribute('aria-describedby'))).size, 10, 'each with its own tip');
         eq(p.querySelectorAll('.bf-row-label').filter((l) => l.querySelector('.bfui-info-wrap, .bfui-info, .bfui-tip')).length, 0, 'no .bf-row-label on the page holds a tip');
         eq(p.querySelectorAll('.bf-row').filter((r) => r.querySelector('.bfui-info-wrap') && !r.querySelector('.bf-row-head')).length, 0, 'every row with a tip has a .bf-row-head');
         // Help lines in Track recognition.
@@ -2187,7 +2207,7 @@ async function main() {
         await waitFor(() => p.querySelector('.bf-apps-table'), 'Advanced again');
         await settle(20);
         eq(once(), [1, 1, 1, 1], 'after the page is shown again: still one each');
-        eq(p.querySelectorAll('.bfui-info').filter(button => !button.closest('.bfui-table-cell, section.bfui-genres')).length, 9, 'and nine unchanged admin tips outside table choices');
+        eq(p.querySelectorAll('.bfui-info').filter(button => !button.closest('.bfui-table-cell, section.bfui-genres')).length, 10, 'and ten unchanged admin tips outside table choices');
         eq(e.consoleErrors, [], 'no console errors');
     }
 

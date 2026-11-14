@@ -1323,8 +1323,8 @@ test('an underscore language code becomes a tag the browser accepts, and a bad o
 const LAYER_FIELDS = ['understood', 'reads', 'usesAudioDescription', 'prefersSdh', 'audioChain', 'foreignTitles', 'avoidCommentary', 'tieBreaks',
     'unlabelledAudio', 'unlabelledAudioLanguage', 'originalSource', 'whenAudioUnderstood', 'whenAudioNotUnderstood', 'unknownAudioCountsAsUnderstood',
     'subtitleLanguages', 'sdh', 'format', 'embedded', 'ifNothingMatches', 'memory'];
-const SERVER_TOP = ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'appModes',
-    'manualChangeAfterSeconds', 'servedWindowMinutes', 'autoplayWindowSeconds', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn',
+const SERVER_TOP = ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'preferPlayableTracks',
+    'appModes', 'manualChangeAfterSeconds', 'servedWindowMinutes', 'autoplayWindowSeconds', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn',
     'newUserTemplate', 'starter', 'keywords', 'languageAliases', 'libraryFactsRefreshDays'];
 const PERSON_TOP = ['enabled', 'useEverydayEverywhere', 'perLibrary', 'handleNextEpisode', 'libraries', 'smartRules', 'collectionOrder'];
 const STARTER_FIELDS = ['enabled', 'originalAudioLibraryWords', 'originalAudioGenres', 'genreSharePercent', 'usualOriginalLanguagePercent', 'genreRule', 'foreignTitles'];
@@ -1358,6 +1358,7 @@ test('every field path the dashboard and the person page send is one the server 
         // Server settings: one edit of each kind the page makes.
         const server = copy(r.server.state.config), edited = copy(server);
         edited.Enabled = !server.Enabled; edited.DryRun = !server.DryRun; edited.ManualChangeAfterSeconds = 25;
+        edited.PreferPlayableTracks = !server.PreferPlayableTracks;
         edited.Everyday = Object.assign({}, server.Everyday, { AudioChain: [{ Kind: 'OriginalLanguage' }], WhenAudioUnderstood: 'Off', Understood: ['fr'] });
         edited.Keywords = Object.assign({}, server.Keywords, { SdhWords: ['sdh', 'hoh'] });
         edited.Starter = Object.assign({}, server.Starter, { GenreSharePercent: 40 });

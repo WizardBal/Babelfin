@@ -28,8 +28,8 @@ const dyn = {
     'backup.matched.': ['id', 'name'],
     'backup.action.': ['create', 'update', 'skip'],
     // The import preview's changed sections (ImportPlanner.Sections in Api/ImportExport.cs).
-    'backup.section.': ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'appModes',
-        'playbackTimings', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn', 'newUserTemplate', 'starter', 'keywords',
+    'backup.section.': ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'preferPlayableTracks',
+        'appModes', 'playbackTimings', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn', 'newUserTemplate', 'starter', 'keywords',
         'languageAliases', 'libraryFactsRefreshDays', 'retired'],
     // A person save's warnings (the X-Babelfin-Warning codes).
     'warning.': require('../shared/warning-codes').slice()

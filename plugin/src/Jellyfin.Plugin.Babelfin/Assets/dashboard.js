@@ -2220,7 +2220,7 @@
         return enumName('AppModeKind', row ? row.Mode : shipped.UnknownAppMode) || 'Trust';
     }
 
-    /** The per-app table, "Apps not listed", and the two playback switches. */
+    /** The per-app table, "Apps not listed", and the three playback switches. */
     function appsGroup(host) {
         const state = S, revision = S.revision;
         const cfg = S.config;
@@ -2318,12 +2318,16 @@
             correct.input.checked = correctValue !== 'Off';
             correctChanged();
         });
+        // A response without the field counts as on (the shipped value).
+        const prefer = checkRow(t('option.preferPlayable'), cfg.PreferPlayableTracks !== false, 'PreferPlayableTracks', function (fresh, v) { fresh.PreferPlayableTracks = v; }, t('option.preferPlayable.info'));
+        S.restorers.push(function (shipped) { prefer.set(shipped.PreferPlayableTracks !== false); });
         const compat = checkRow(t('option.compatibility'), cfg.CompatibilityMode, 'CompatibilityMode', function (fresh, v) { fresh.CompatibilityMode = v; }, t('option.compatibility.info'));
         S.restorers.push(function (shipped) { compat.set(!!shipped.CompatibilityMode); });
         append(host, [
             list,
             unknownRow,
             correct.node,
+            prefer.node,
             compat.node
         ]);
     }

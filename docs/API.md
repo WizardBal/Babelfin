@@ -101,6 +101,8 @@ Burned-in flags are separate from track overrides: `POST Me/BurnedIn/{itemId}?sc
 | `GET Admin/Migrations` | Settings changes made by an upgrade that await acknowledgement: one entry for the server (`UserId` null) and one per person, each with `Name` and the list of `Changes`. |
 | `POST Admin/Migrations/Acknowledge` | Clear those notes for the server and every person. Returns `204`. |
 
+`PreferPlayableTracks` (default `true`) is a server setting of `GET`/`PUT Admin/Settings`, with the edited-field path `preferPlayableTracks`. While it is `true`, a `POST Items/{itemId}/PlaybackInfo` request uses the device profile in its body, or else the profile the app registered with Jellyfin, to prefer, among tracks that match the person's preferences equally, one the app can play without converting, and a request naming Babelfin's device-free choice is changed to that track. A track picked by hand, a remembered change, avoided tracks, the language order and the subtitle kind are never overridden, and item pages, `Me/Explain`, `Me/Choice`, Check a title and compatibility mode use the device-free choice.
+
 ## Partial backups, reset and maintenance
 
 Import files use the export JSON contract independently of the host's request naming policy: both camelCase exports and PascalCase documents are accepted, including compact and hyphenated GUIDs. Downloaded exports retain their existing format. Empty or unrelated JSON objects are rejected instead of being reported as applied. Preview the file before applying it.
