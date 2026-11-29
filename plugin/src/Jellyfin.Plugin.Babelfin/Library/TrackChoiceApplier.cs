@@ -1,15 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.Babelfin.Decisions;
 using MediaBrowser.Controller.Entities;
-using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LiveTv;
-using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.MediaInfo;
@@ -18,9 +14,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Babelfin.Library;
 
 /// <summary>
-/// Wraps Jellyfin's <see cref="IMediaSourceManager"/>. Every member is forwarded unchanged; when media
-/// sources are fetched for a person, Babelfin's choice is written into each source afterwards. If anything
-/// goes wrong the source stays exactly as Jellyfin made it.
+/// Writes Babelfin's choice into media sources Jellyfin made for a person. Used by <see cref="BabelfinMediaSourceProxy"/>; if
+/// anything goes wrong the source stays exactly as Jellyfin made it.
 /// </summary>
 /// <remarks>
 /// What is written for each track Babelfin chooses (a track left to the video keeps everything Jellyfin set):
@@ -41,7 +36,7 @@ namespace Jellyfin.Plugin.Babelfin.Library;
 /// <item>On an error, both indices, the flag and every changed score go back to Jellyfin's values.</item>
 /// </list>
 /// </remarks>
-public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposable
+internal sealed class TrackChoiceApplier
 {
     private static readonly long ErrorLogInterval = TimeSpan.FromMinutes(1).Ticks;
 
@@ -51,137 +46,31 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
     private long _lastErrorLogTicks;
 
     /// <summary>
-    /// Initializes a new instance of the <see cref="BabelfinMediaSourceManager"/> class.
+    /// Initializes a new instance of the <see cref="TrackChoiceApplier"/> class.
     /// </summary>
-    /// <param name="inner">Jellyfin's own media source manager.</param>
     /// <param name="decider">Chooses the tracks.</param>
     /// <param name="stats">Counters and recent decisions.</param>
     /// <param name="logger">Logger.</param>
-    public BabelfinMediaSourceManager(IMediaSourceManager inner, ITrackDecider decider, DecoratorStats stats, ILogger logger)
+    internal TrackChoiceApplier(ITrackDecider decider, DecoratorStats stats, ILogger logger)
     {
-        Inner = inner ?? throw new ArgumentNullException(nameof(inner));
         _decider = decider;
         _stats = stats;
         _logger = logger;
     }
 
-    /// <summary>Gets the wrapped media source manager.</summary>
-    public IMediaSourceManager Inner { get; }
-
-    /// <inheritdoc />
-    public void AddParts(IEnumerable<IMediaSourceProvider> providers) => Inner.AddParts(providers);
-
-    /// <inheritdoc />
-    public IReadOnlyList<MediaStream> GetMediaStreams(Guid itemId) => Inner.GetMediaStreams(itemId);
-
-    /// <inheritdoc />
-    public IReadOnlyList<MediaStream> GetMediaStreams(MediaStreamQuery query) => Inner.GetMediaStreams(query);
-
-    /// <inheritdoc />
-    public IReadOnlyList<MediaAttachment> GetMediaAttachments(Guid itemId) => Inner.GetMediaAttachments(itemId);
-
-    /// <inheritdoc />
-    public IReadOnlyList<MediaAttachment> GetMediaAttachments(MediaAttachmentQuery query) => Inner.GetMediaAttachments(query);
-
-    /// <inheritdoc />
-    public async Task<IReadOnlyList<MediaSourceInfo>> GetPlaybackMediaSources(BaseItem item, User user, bool allowMediaProbe, bool enablePathSubstitution, CancellationToken cancellationToken)
-    {
-        var sources = await Inner.GetPlaybackMediaSources(item, user, allowMediaProbe, enablePathSubstitution, cancellationToken).ConfigureAwait(false);
-        if (user is not null)
-        {
-            // The inner manager already applied Jellyfin's defaults; applying Babelfin's again is idempotent.
-            _stats.CountPlayback();
-            ApplyAll(item, sources, user);
-        }
-
-        return sources;
-    }
-
-    /// <inheritdoc />
-    public IReadOnlyList<MediaSourceInfo> GetStaticMediaSources(BaseItem item, bool enablePathSubstitution, User? user = null)
-    {
-        var sources = Inner.GetStaticMediaSources(item, enablePathSubstitution, user);
-        if (user is not null)
-        {
-            _stats.CountStatic();
-            ApplyAll(item, sources, user);
-        }
-
-        return sources;
-    }
-
-    /// <inheritdoc />
-    public Task<MediaSourceInfo> GetMediaSource(BaseItem item, string mediaSourceId, string liveStreamId, bool enablePathSubstitution, CancellationToken cancellationToken)
-        => Inner.GetMediaSource(item, mediaSourceId, liveStreamId, enablePathSubstitution, cancellationToken);
-
-    /// <inheritdoc />
-    public Task<LiveStreamResponse> OpenLiveStream(LiveStreamRequest request, CancellationToken cancellationToken)
-        => Inner.OpenLiveStream(request, cancellationToken);
-
-    /// <inheritdoc />
-    public Task<Tuple<LiveStreamResponse, IDirectStreamProvider>> OpenLiveStreamInternal(LiveStreamRequest request, CancellationToken cancellationToken)
-        => Inner.OpenLiveStreamInternal(request, cancellationToken);
-
-    /// <inheritdoc />
-    public Task<MediaSourceInfo> GetLiveStream(string id, CancellationToken cancellationToken)
-        => Inner.GetLiveStream(id, cancellationToken);
-
-    /// <inheritdoc />
-    public Task<Tuple<MediaSourceInfo, IDirectStreamProvider>> GetLiveStreamWithDirectStreamProvider(string id, CancellationToken cancellationToken)
-        => Inner.GetLiveStreamWithDirectStreamProvider(id, cancellationToken);
-
-    /// <inheritdoc />
-    public ILiveStream GetLiveStreamInfo(string id) => Inner.GetLiveStreamInfo(id);
-
-    /// <inheritdoc />
-    public ILiveStream GetLiveStreamInfoByUniqueId(string uniqueId) => Inner.GetLiveStreamInfoByUniqueId(uniqueId);
-
-    /// <inheritdoc />
-    public Task<IReadOnlyList<MediaSourceInfo>> GetRecordingStreamMediaSources(ActiveRecordingInfo info, CancellationToken cancellationToken)
-        => Inner.GetRecordingStreamMediaSources(info, cancellationToken);
-
-    /// <inheritdoc />
-    public Task CloseLiveStream(string id) => Inner.CloseLiveStream(id);
-
-    /// <inheritdoc />
-    public Task<MediaSourceInfo> GetLiveStreamMediaInfo(string id, CancellationToken cancellationToken)
-        => Inner.GetLiveStreamMediaInfo(id, cancellationToken);
-
-    /// <inheritdoc />
-    public bool SupportsDirectStream(string path, MediaProtocol protocol) => Inner.SupportsDirectStream(path, protocol);
-
-    /// <inheritdoc />
-    public MediaProtocol GetPathProtocol(string path) => Inner.GetPathProtocol(path);
-
-    /// <inheritdoc />
-    public void SetDefaultAudioAndSubtitleStreamIndices(BaseItem item, MediaSourceInfo source, User user)
-    {
-        Inner.SetDefaultAudioAndSubtitleStreamIndices(item, source, user);
-        if (user is not null)
-        {
-            _stats.CountSetDefaults();
-            Apply(item, source, user);
-        }
-    }
-
-    /// <inheritdoc />
-    public Task AddMediaInfoWithProbe(MediaSourceInfo mediaSource, bool isAudio, string cacheKey, bool addProbeDelay, bool isLiveStream, CancellationToken cancellationToken)
-        => Inner.AddMediaInfoWithProbe(mediaSource, isAudio, cacheKey, addProbeDelay, isLiveStream, cancellationToken);
-
-    /// <inheritdoc />
-    public void Dispose()
-    {
-        if (Inner is IDisposable disposable)
-        {
-            disposable.Dispose();
-        }
-    }
-
-    /// <summary>Only library videos are eligible. Live TV channels, programs and active recording streams pass through.</summary>
+    /// <summary>Only library videos are eligible. Live TV channels, programs and active recording streams pass through, and so do
+    /// theme videos (a muted background video on an item page, never a play whose tracks anyone picks).</summary>
+    /// <param name="item">The item.</param>
+    /// <returns>True when Babelfin may choose tracks for the item.</returns>
     public static bool CanChooseTracks(BaseItem? item)
-        => item is not null && item.MediaType == MediaType.Video && item is not LiveTvChannel && item is not LiveTvProgram;
+        => item is not null && item.MediaType == MediaType.Video && item is not LiveTvChannel && item is not LiveTvProgram
+            && item.ExtraType != ExtraType.ThemeVideo;
 
-    private void ApplyAll(BaseItem item, IReadOnlyList<MediaSourceInfo>? sources, User user)
+    /// <summary>Writes Babelfin's choice into each media source. Never throws.</summary>
+    /// <param name="item">The item the sources belong to.</param>
+    /// <param name="sources">The sources, or null.</param>
+    /// <param name="user">The person.</param>
+    internal void ApplyAll(BaseItem? item, IReadOnlyList<MediaSourceInfo>? sources, User user)
     {
         if (sources is null)
         {
@@ -197,7 +86,10 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
     /// <summary>
     /// Writes Babelfin's choice into one media source. Never throws.
     /// </summary>
-    private void Apply(BaseItem? item, MediaSourceInfo? source, User user)
+    /// <param name="item">The item the source belongs to.</param>
+    /// <param name="source">The source.</param>
+    /// <param name="user">The person.</param>
+    internal void Apply(BaseItem? item, MediaSourceInfo? source, User user)
     {
         if (source is null)
         {
@@ -225,15 +117,34 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
 
             if (Plugin.Instance?.Configuration.DryRun == true)
             {
-                _logger.LogInformation(
-                    "[Babelfin] Dry run for {Item} ({SourceId}): audio {OldAudio} -> {NewAudio}, subtitles {OldSubtitle} -> {NewSubtitle}. {Trace}",
-                    item.Name,
-                    source.Id,
-                    jellyfinAudio,
-                    decision.AudioIndex ?? jellyfinAudio,
-                    jellyfinSubtitle,
-                    decision.SubtitleIndex ?? jellyfinSubtitle,
-                    string.Join(" ", decision.Trace));
+                if (decision.DeviceFree is { } free)
+                {
+                    // The app's limits changed the choice: both are logged, the trace is the one for the app.
+                    _logger.LogInformation(
+                        "[Babelfin] Dry run for {Item} ({SourceId}): audio {OldAudio} -> {NewAudio}, subtitles {OldSubtitle} -> {NewSubtitle}; without the app's limits {FreeAudio}/{FreeSubtitle}. {Trace}",
+                        item.Name,
+                        source.Id,
+                        jellyfinAudio,
+                        decision.AudioIndex ?? jellyfinAudio,
+                        jellyfinSubtitle,
+                        decision.SubtitleIndex ?? jellyfinSubtitle,
+                        free.AudioIndex ?? jellyfinAudio,
+                        free.SubtitleIndex ?? jellyfinSubtitle,
+                        string.Join(" ", decision.Trace));
+                }
+                else
+                {
+                    _logger.LogInformation(
+                        "[Babelfin] Dry run for {Item} ({SourceId}): audio {OldAudio} -> {NewAudio}, subtitles {OldSubtitle} -> {NewSubtitle}. {Trace}",
+                        item.Name,
+                        source.Id,
+                        jellyfinAudio,
+                        decision.AudioIndex ?? jellyfinAudio,
+                        jellyfinSubtitle,
+                        decision.SubtitleIndex ?? jellyfinSubtitle,
+                        string.Join(" ", decision.Trace));
+                }
+
                 _stats.Record(user.Id, item.Id, source.Id, new DecisionRecord(DateTime.UtcNow, jellyfinAudio, jellyfinSubtitle, decision, DecisionOutcome.DryRun), source);
                 return;
             }
@@ -268,13 +179,21 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
                 _stats.Record(user.Id, item.Id, source.Id, new DecisionRecord(DateTime.UtcNow, jellyfinAudio, jellyfinSubtitle, null, DecisionOutcome.PassedThrough), source);
             }
 
-            _stats.CountError();
-            var now = DateTime.UtcNow.Ticks;
-            var last = Interlocked.Read(ref _lastErrorLogTicks);
-            if (now - last >= ErrorLogInterval && Interlocked.CompareExchange(ref _lastErrorLogTicks, now, last) == last)
-            {
-                _logger.LogError(ex, "[Babelfin] Couldn't choose tracks for {Item}; Jellyfin's choice kept (further errors are logged at most once a minute)", item?.Name);
-            }
+            ReportError(ex, item?.Name);
+        }
+    }
+
+    /// <summary>Counts an error and logs it, at most once a minute (Jellyfin's choice is kept wherever this is called).</summary>
+    /// <param name="ex">The error.</param>
+    /// <param name="itemName">The item's name, when known.</param>
+    internal void ReportError(Exception ex, string? itemName)
+    {
+        _stats.CountError();
+        var now = DateTime.UtcNow.Ticks;
+        var last = Interlocked.Read(ref _lastErrorLogTicks);
+        if (now - last >= ErrorLogInterval && Interlocked.CompareExchange(ref _lastErrorLogTicks, now, last) == last)
+        {
+            _logger.LogError(ex, "[Babelfin] Couldn't choose tracks for {Item}; Jellyfin's choice kept (further errors are logged at most once a minute)", itemName);
         }
     }
 
@@ -350,12 +269,6 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
         }
     }
 
-    private static void SetScore(MediaStream stream, int score, ref List<(MediaStream Stream, int? Score)>? changed)
-    {
-        (changed ??= new List<(MediaStream Stream, int? Score)>(1)).Add((stream, stream.Score));
-        stream.Score = score;
-    }
-
     /// <summary>Puts back the scores <see cref="SettleSubtitleScores"/> changed, newest first.</summary>
     /// <param name="changed">The changed streams with their previous scores, or null when none changed.</param>
     internal static void RestoreScores(List<(MediaStream Stream, int? Score)>? changed)
@@ -369,5 +282,11 @@ public sealed class BabelfinMediaSourceManager : IMediaSourceManager, IDisposabl
         {
             changed[i].Stream.Score = changed[i].Score;
         }
+    }
+
+    private static void SetScore(MediaStream stream, int score, ref List<(MediaStream Stream, int? Score)>? changed)
+    {
+        (changed ??= new List<(MediaStream Stream, int? Score)>(1)).Add((stream, stream.Score));
+        stream.Score = score;
     }
 }

@@ -28,12 +28,12 @@ namespace Babelfin.Engine.Tests.Regression;
 /// <summary>
 /// The StreamBuilder round trip of <see cref="StreamBuilderSelectionTests"/> across languages, varieties, file orders and settings.
 /// Babelfin's real <see cref="EngineTrackDecider"/> (only the profile resolver is faked, so the scenario's <see cref="ResolvedProfile"/>
-/// is the person's settings) decides from Jellyfin's state, <see cref="BabelfinMediaSourceManager"/> writes the choice, and Jellyfin's
+/// is the person's settings) decides from Jellyfin's state, <see cref="BabelfinMediaSourceProxy"/> writes the choice, and Jellyfin's
 /// real StreamBuilder is asked without request indices, as the Android app's native player does. Nothing in the flag or the scores
 /// depends on a language; these scenarios show that across languages. Each scenario also states what StreamBuilder plays when only
 /// the indices are written, so every one of them guards the flag, the scores, or both.
 /// </summary>
-[Collection("StreamBuilder selection globals")]
+[Collection("Babelfin process globals")]
 public sealed class StreamBuilderLanguageMatrixTests : IDisposable
 {
     /// <summary>Jellyfin's score for subtitles in the person's Jellyfin subtitle language; same-language tracks tie.</summary>
@@ -490,7 +490,7 @@ public sealed class StreamBuilderLanguageMatrixTests : IDisposable
             ? Task.FromResult<IReadOnlyList<MediaSourceInfo>>(new[] { source })
             : null).Proxy;
         var stats = new DecoratorStats();
-        var manager = new BabelfinMediaSourceManager(inner, new EngineTrackDecider(resolver, NullLogger<EngineTrackDecider>.Instance), stats, NullLogger.Instance);
+        var manager = BabelfinMediaSourceProxy.Create(inner, new EngineTrackDecider(resolver, NullLogger<EngineTrackDecider>.Instance), stats, NullLogger.Instance);
         var user = new User("Test", "Default", "Default") { Id = Guid.NewGuid() };
         var item = new Episode { Id = Guid.NewGuid() };
 

@@ -26,7 +26,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class StorageApiSafetyTests
 {
     [Fact]

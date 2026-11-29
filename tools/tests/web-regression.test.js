@@ -24,7 +24,7 @@ function fixtures(file, end, exports) {
 const rig = fixtures('web-lifecycle.test.js', 'for (const [embedded, staleParent]', 'environment, appBrowser, retry, settle, translator');
 const admin = fixtures('ui-smoke/admin/test.js', 'async function main()', 'boot, openFold, openGroup, dialogAnswer, Event, settle');
 function instrument(name, hook) { return source(name).replace(/\}\)\(\);\s*$/, hook + '\n})();'); }
-function client() {
+function client(extra = '') {
     const r = rig.environment();
     r.window.getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
     const create = r.document.createElement.bind(r.document);
@@ -42,7 +42,7 @@ function client() {
     r.document.currentScript = { src: 'https://media.example/jf/Babelfin/client.js' };
     r.window.location.hash = '#/home';
     vm.runInContext(source('ui.js'), r.context);
-    vm.runInContext(instrument('client.js', 'window.clientFixture = { state: state, panel: panel, apply: apply, renderDialog: renderDialog, applyUserMenu: applyUserMenu, applyMenu: applyMenu, showFailure: showFailure, showPanel: showPanel };'), r.context);
+    vm.runInContext(instrument('client.js', 'window.clientFixture = { state: state, panel: panel, apply: apply, renderDialog: renderDialog, applyUserMenu: applyUserMenu, applyMenu: applyMenu, showFailure: showFailure, showPanel: showPanel' + extra + ' };'), r.context);
     r.api = r.window.clientFixture; r.api.state.t = rig.translator();
     return r;
 }
@@ -560,7 +560,11 @@ function localeValidation(mutate) {
         const changed = JSON.stringify(table); return encoding ? changed : Buffer.from(changed);
     } });
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'ui-smoke/person/validate-i18n.js'), 'utf8'), {
-        require(name) { return name === 'fs' ? fake : name === '../shared/target' ? { getAssetsPath: () => assets + path.sep } : require(name); },
+        require(name) {
+            if (name === 'fs') return fake;
+            if (name === '../shared/target') return { getAssetsPath: () => assets + path.sep };
+            return name.startsWith('../') ? require(path.join(__dirname, 'ui-smoke/person', name)) : require(name);
+        },
         console: { log: (...args) => messages.push(args.join(' ')) }, process: { exit(value) { code = value; } }
     });
     return { code, messages: messages.join('\n') };
@@ -1134,3 +1138,421 @@ test('all stable action-specific problem codes have person and admin translation
         for (const code of codes) assert.ok(words['api.' + code], folder + '/' + file + ': ' + code);
     }
 });
+
+test('removing the last item of an ordered list moves focus to its add control, else to its empty line', () => {
+    const r = rig.environment(); vm.runInContext(source('ui.js'), r.context);
+    const UI = r.window.BabelfinUI, t = rig.translator();
+    const add = r.document.createElement('input');
+    const withAdd = UI.orderedList(r.document.body, ['a'], { t, addControl: add });
+    let remove = withAdd.element.querySelector('.bfui-remove'); remove.focus(); remove.click();
+    assert.ok(r.document.activeElement === add, 'the add control takes focus');
+    const plain = UI.orderedList(r.document.body, ['a', 'b'], { t });
+    remove = plain.element.querySelectorAll('.bfui-remove')[1]; remove.focus(); remove.click();
+    assert.ok(r.document.activeElement === plain.element.querySelector('.bfui-remove'), 'one item left: its Remove');
+    plain.element.querySelector('.bfui-remove').click();
+    const empty = plain.element.querySelector('.bfui-empty');
+    assert.equal(empty.hidden, false); assert.equal(empty.getAttribute('tabindex'), '-1');
+    assert.ok(r.document.activeElement === empty, 'no add control: the empty line takes focus, not the body');
+});
+
+// A script element client.js appended to <head> for one of its assets (the fake DOM never loads it: the test answers onload/onerror).
+function assetScripts(r, name) { return r.document.head.querySelectorAll('script').filter(s => String(s.src).includes('/Babelfin/assets/' + name)); }
+function avatarMenu(r) {
+    const menu = node(r, 'div', { id: 'app-user-menu' });
+    node(r, 'a', { href: '#/mypreferencesmenu', role: 'menuitem' }, menu);
+    return menu;
+}
+function runFrames(r, rounds = 5) { for (let i = 0; i < rounds; i++) r.frames.splice(0).forEach(fn => fn()); }
+
+test('a failed ui.js load is not kept: the next item menu asks for it again', async () => {
+    // Deleted inside the context: ui.js defined it there, and a delete on the sandbox object alone leaves the context's copy in place.
+    const r = client(', startUi: startUi'); vm.runInContext('delete window.BabelfinUI', r.context);
+    const first = r.api.startUi(); assert.equal(assetScripts(r, 'ui.js').length, 1);
+    assert.equal(r.api.startUi(), first, 'one request while it is loading');
+    assetScripts(r, 'ui.js')[0].onerror(); assert.equal(await first, null);
+    assert.equal(assetScripts(r, 'ui.js').length, 0, 'the failed script element is removed');
+    const second = r.api.startUi(); assert.notEqual(second, first);
+    assert.equal(assetScripts(r, 'ui.js').length, 1, 'the next attempt asks the server again');
+    const ui = { tableChoice() {} }; r.window.BabelfinUI = ui;
+    assetScripts(r, 'ui.js')[0].onload(); assert.equal(await second, ui);
+    assert.equal(r.api.startUi(), second, 'a loaded ui.js is kept');
+    assert.equal(assetScripts(r, 'ui.js').length, 1);
+});
+
+test('a failed i18n.js load adds the avatar entry from the defaults without a frame loop, and a later load relabels it', async () => {
+    const r = client(); const user = 'a'.repeat(32);
+    r.window.ApiClient = { getUrl: p => p, getCurrentUserId: () => user };
+    delete r.window.BabelfinI18n; r.api.state.t = null;
+    const menu = avatarMenu(r);
+    r.api.applyUserMenu();
+    assert.equal(menu.querySelector('.bfMenuItem'), null, 'the entry waits for the translations');
+    assert.equal(assetScripts(r, 'i18n.js').length, 1);
+    assetScripts(r, 'i18n.js')[0].onerror(); await rig.settle(); runFrames(r);
+    const item = menu.querySelector('.bfMenuItem');
+    assert.ok(item, 'a failed load does not hold the entry back'); assert.equal(item.textContent, 'Babelfin Settings');
+    assert.equal(assetScripts(r, 'i18n.js').length, 0, 'the failed script element is removed');
+    runFrames(r); assert.equal(r.frames.length, 0, 'no pass is queued frame after frame');
+    assert.equal(assetScripts(r, 'i18n.js').length, 0, 'no new request without a trigger');
+    // The next navigation tries again; a successful load relabels the entry that is already there.
+    r.window.listeners.hashchange.forEach(fn => fn());
+    assert.equal(assetScripts(r, 'i18n.js').length, 1, 'a navigation asks for the translations again');
+    r.window.BabelfinI18n = { detectLanguage: () => 'de', load: async () => rig.translator({ 'client.languages': 'Babelfin-Einstellungen' }) };
+    assetScripts(r, 'i18n.js')[0].onload(); await rig.settle(); runFrames(r);
+    assert.ok(menu.querySelector('.bfMenuItem') === item); assert.equal(item.textContent, 'Babelfin-Einstellungen');
+    r.window.listeners.hashchange.forEach(fn => fn()); runFrames(r);
+    assert.equal(assetScripts(r, 'i18n.js').length, 1, 'a working load is not asked for again');
+    assert.equal(r.frames.length, 0);
+});
+
+test('another person signing in without a reload relabels the avatar entry in their language', async () => {
+    const r = client(); const anna = 'a'.repeat(32), ben = 'b'.repeat(32); let user = anna;
+    assert.equal('userId' in r.window.Babelfin, false); assert.equal('hasToken' in r.window.Babelfin, false);
+    r.window.ApiClient = { getUrl: p => p, getCurrentUserId: () => user };
+    const tables = { de: { 'client.languages': 'Babelfin-Einstellungen' }, fr: { 'client.languages': 'Paramètres Babelfin' } };
+    const asked = [];
+    r.window.BabelfinI18n = { detectLanguage: id => { asked.push(id); return id === anna ? 'de' : 'fr'; }, load: async (base, lang) => rig.translator(tables[lang]) };
+    r.api.state.t = null;
+    const menu = avatarMenu(r);
+    r.api.applyUserMenu(); await rig.settle(); runFrames(r);
+    const item = menu.querySelector('.bfMenuItem'); assert.equal(item.textContent, 'Babelfin-Einstellungen');
+    user = ben; runFrames(r); r.api.applyUserMenu(); await rig.settle(); runFrames(r);
+    assert.ok(menu.querySelector('.bfMenuItem') === item, 'the kept-mounted entry is relabelled, not rebuilt');
+    assert.equal(item.textContent, 'Paramètres Babelfin');
+    assert.ok(asked.includes(ben), 'the language is detected for the person signed in now');
+    const lookups = asked.length; runFrames(r); r.api.applyUserMenu(); runFrames(r);
+    assert.equal(asked.length, lookups, 'the same person does not re-detect on every pass'); assert.equal(r.frames.length, 0);
+});
+
+// ----- An item page Jellyfin Web restores from its cache: its track dropdowns follow Babelfin's current choice -----
+
+function itemPage(r, item) {
+    const page = node(r, 'div', { id: 'itemDetailPage', class: 'page' });
+    const audio = node(r, 'select', { class: 'selectAudio' }, page);
+    for (const value of ['1', '2']) node(r, 'option', { value }, audio);
+    const subtitles = node(r, 'select', { class: 'selectSubtitles' }, page);
+    for (const value of ['-1', '3']) node(r, 'option', { value }, subtitles);
+    audio.value = '1'; subtitles.value = '3';
+    r.window.location.hash = '#/details?id=' + item + '&serverId=s';
+    return { page, audio, subtitles };
+}
+function choiceClient(r, item, requests) {
+    r.window.ApiClient = {
+        getUrl: (route, query) => route + (query ? '?' + new URLSearchParams(query) : ''),
+        getCurrentUserId: () => 'person',
+        getJSON: async url => { requests.push(url); return [{ ForItemId: item, Outcome: 'Manual', AudioIndex: 2, SubtitleIndex: null }]; }
+    };
+}
+
+test('a restored item page whose choice changed meanwhile gets its track dropdowns updated', async () => {
+    const r = client(), item = 'c'.repeat(32), requests = [];
+    choiceClient(r, item, requests);
+    const { page, audio, subtitles } = itemPage(r, item);
+    let changes = 0; audio.addEventListener('change', () => changes++);
+    page.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: true } })); await rig.settle();
+    assert.deepEqual(requests, ['Babelfin/Me/Choice?itemId=' + item], 'the current choice is asked for once');
+    assert.equal(audio.value, '2', 'the audio dropdown shows the current choice');
+    assert.equal(subtitles.value, '-1', 'the subtitle dropdown shows the current choice (off)');
+    assert.equal(changes, 1, 'Jellyfin Web hears the change, as after the dialog');
+});
+
+test('a fresh item page, and a restored page that is not an item page, ask for nothing', async () => {
+    const r = client(), item = 'd'.repeat(32), requests = [];
+    choiceClient(r, item, requests);
+    const { page, audio } = itemPage(r, item);
+    page.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: false } })); await rig.settle();
+    page.dispatchEvent(new Event('viewshow', { bubbles: true })); await rig.settle();
+    const home = node(r, 'div', { id: 'indexPage', class: 'page' });
+    home.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: true } })); await rig.settle();
+    assert.deepEqual(requests, [], 'no request');
+    assert.equal(audio.value, '1', 'the dropdowns are left as they are');
+    r.window.ApiClient.getJSON = () => { throw new Error('host client failed'); };
+    assert.doesNotThrow(() => page.dispatchEvent(new Event('viewshow', { bubbles: true, detail: { isRestored: true } })), 'a failing host client never throws into the page');
+    await rig.settle(); assert.equal(audio.value, '1');
+});
+
+// ----- The translation loader: no Intl.Locale, a file that failed to load, underscore language codes -----
+
+test('without Intl.Locale, Chinese for Taiwan, Hong Kong and Macao still gets Traditional Chinese', () => {
+    const context = vm.createContext({ console });
+    context.window = context;
+    vm.runInContext('delete Intl.Locale;', context);
+    assert.equal(vm.runInContext('typeof Intl.Locale', context), 'undefined');
+    vm.runInContext(source('i18n.js'), context);
+    for (const tag of ['zh-TW', 'zh-HK', 'zh-MO', 'zh_TW', 'zh-tw']) assert.deepEqual(copy(context.BabelfinI18n.candidates(tag)), ['zh-Hant', 'zh', 'en'], tag);
+    assert.deepEqual(copy(context.BabelfinI18n.candidates('zh-CN')), ['zh', 'en']);
+    assert.deepEqual(copy(context.BabelfinI18n.candidates('pt-BR')), ['pt-BR', 'pt', 'en']);
+});
+
+test('a translation file that failed to load is not kept: the next load asks for it again', async () => {
+    let japanese = 0;
+    const fetch = async url => {
+        if (/\/ja\.json/.test(url)) {
+            japanese++;
+            if (japanese === 1) throw new Error('offline');
+            return { ok: true, json: async () => ({ k: 'ja text' }) };
+        }
+        return { ok: true, json: async () => ({ k: 'en text' }) };
+    };
+    const context = vm.createContext({ console, fetch });
+    context.window = context;
+    vm.runInContext(source('i18n.js'), context);
+    const first = await context.BabelfinI18n.load('http://srv', 'ja', 'i18n', 'v');
+    assert.equal(first('k'), 'en text'); assert.equal(first.language, 'ja'); assert.equal(first.served, 'en');
+    const second = await context.BabelfinI18n.load('http://srv', 'ja', 'i18n', 'v');
+    assert.equal(japanese, 2, 'the failed file is asked for again');
+    assert.equal(second('k'), 'ja text'); assert.equal(second.served, 'ja');
+    const third = await context.BabelfinI18n.load('http://srv', 'ja', 'i18n', 'v');
+    assert.equal(third, second, 'a complete result is kept'); assert.equal(japanese, 2);
+});
+
+test('an underscore language code becomes a tag the browser accepts, and a bad one falls back to the served language', () => {
+    const context = vm.createContext({ console });
+    context.window = context;
+    vm.runInContext(source('i18n.js'), context);
+    const I18n = context.BabelfinI18n;
+    assert.deepEqual([I18n.uiLocale('es_419', 'es'), I18n.uiLocale('es_DO', 'es'), I18n.uiLocale('bn_BD', 'en'), I18n.uiLocale('ur_PK', 'en')], ['es-419', 'es-DO', 'bn-BD', 'ur-PK']);
+    assert.equal(I18n.uiLocale('not a tag!', 'de'), 'de');
+    assert.equal(I18n.uiLocale('', ''), 'en');
+    assert.doesNotThrow(() => 'a'.localeCompare('b', I18n.uiLocale('es_419', 'es')));
+});
+
+// ----- Both pages' "which fields changed" against the server's field grammar -----
+
+// Copied from Api/SettingsIntent.cs (SettingsIntent.TryParse and its Allowed): the field paths a save may name. Keep it in step with that
+// file (the layer leaves are SettingsLayer's properties, the server's top level is ImportPlanner.Sections' properties without Retired).
+const LAYER_FIELDS = ['understood', 'reads', 'usesAudioDescription', 'prefersSdh', 'audioChain', 'foreignTitles', 'avoidCommentary', 'tieBreaks',
+    'unlabelledAudio', 'unlabelledAudioLanguage', 'originalSource', 'whenAudioUnderstood', 'whenAudioNotUnderstood', 'unknownAudioCountsAsUnderstood',
+    'subtitleLanguages', 'sdh', 'format', 'embedded', 'ifNothingMatches', 'memory'];
+const SERVER_TOP = ['enabled', 'dryRun', 'perLibraryDefaults', 'unknownAppMode', 'correctAfterStart', 'compatibilityMode', 'preferPlayableTracks',
+    'appModes', 'manualChangeAfterSeconds', 'servedWindowMinutes', 'autoplayWindowSeconds', 'everyday', 'libraries', 'smartRules', 'titles', 'burnedIn',
+    'newUserTemplate', 'starter', 'keywords', 'languageAliases', 'libraryFactsRefreshDays'];
+const PERSON_TOP = ['enabled', 'useEverydayEverywhere', 'perLibrary', 'handleNextEpisode', 'libraries', 'smartRules', 'collectionOrder'];
+const STARTER_FIELDS = ['enabled', 'originalAudioLibraryWords', 'originalAudioGenres', 'genreSharePercent', 'usualOriginalLanguagePercent', 'genreRule', 'foreignTitles'];
+const KEYWORD_FIELDS = ['partialWords', 'sdhWords', 'fullWords', 'commentaryWords', 'audioDescriptionWords'];
+function fieldAllowed(field, admin, server) {
+    const path = field.split('.');
+    if (server && field === 'newUserTemplate.everyday.understood') return true;
+    if (path[0] === 'libraries' && path.length > 1) {
+        const id = path[1].replace(/-/g, '').toLowerCase();
+        if (!/^[0-9a-f]{32}$/.test(id) || /^0+$/.test(id)) return false;
+        return (path.length === 4 && path[2] === 'settings' && LAYER_FIELDS.includes(path[3])) || (server && path.length === 3 && path[2] === 'originalAudio');
+    }
+    if (path.length === 1) return (server ? SERVER_TOP : PERSON_TOP).includes(path[0]) && path[0] !== 'everyday';
+    if (path.length !== 2) return false;
+    if (path[0] === 'everyday' || (!server && admin && path[0] === 'locks')) return LAYER_FIELDS.includes(path[1]);
+    if (!server && path[0] === 'seed') return path[1] === 'confirmed';
+    const type = path[0] === 'starter' ? STARTER_FIELDS : path[0] === 'keywords' ? KEYWORD_FIELDS : null;
+    return server && !!type && type.includes(path[1]);
+}
+function grammarProblems(fields, admin, server) {
+    const bad = fields.filter(field => !fieldAllowed(field, admin, server)).map(field => 'not allowed: ' + field);
+    fields.forEach(a => fields.forEach(b => { if (a !== b && b.indexOf(a + '.') === 0) bad.push(a + ' contains ' + b); }));
+    if (new Set(fields).size !== fields.length) bad.push('a path twice');
+    return bad;
+}
+
+test('every field path the dashboard and the person page send is one the server accepts', async () => {
+    const r = await admin.boot({ patchScript: (name, text) => name === 'dashboard.js' ? text.replace(/\}\)\(\);\s*$/, 'window.adminFields = editedFields;\n})();') : text });
+    try {
+        const fields = (before, after) => copy(r.ctx.adminFields(before, after));
+        // Server settings: one edit of each kind the page makes.
+        const server = copy(r.server.state.config), edited = copy(server);
+        edited.Enabled = !server.Enabled; edited.DryRun = !server.DryRun; edited.ManualChangeAfterSeconds = 25;
+        edited.PreferPlayableTracks = !server.PreferPlayableTracks;
+        edited.Everyday = Object.assign({}, server.Everyday, { AudioChain: [{ Kind: 'OriginalLanguage' }], WhenAudioUnderstood: 'Off', Understood: ['fr'] });
+        edited.Keywords = Object.assign({}, server.Keywords, { SdhWords: ['sdh', 'hoh'] });
+        edited.Starter = Object.assign({}, server.Starter, { GenreSharePercent: 40 });
+        edited.NewUserTemplate = Object.assign({}, server.NewUserTemplate, { Everyday: { Understood: ['fr', 'en'] } });
+        edited.AppModes = [{ Client: 'Example App', Mode: 'Trust' }];
+        edited.Libraries = copy(server.Libraries || []);
+        assert.ok(edited.Libraries.length > 0, 'the fixture has library rows');
+        edited.Libraries[0].Settings = Object.assign({}, edited.Libraries[0].Settings, { WhenAudioUnderstood: 'Full', SubtitleLanguages: ['en'] });
+        edited.Libraries[0].OriginalAudio = 'Yes';
+        edited.Libraries.push({ LibraryId: 'f'.repeat(32), Name: 'New', Settings: { AudioChain: [{ Kind: 'VideoDefault' }] } });
+        const serverFields = fields(server, edited);
+        assert.ok(serverFields.length >= 10, JSON.stringify(serverFields));
+        assert.deepEqual(grammarProblems(serverFields, true, true), [], JSON.stringify(serverFields));
+        // A person edited by an admin (locks are allowed here).
+        const person = copy(Object.values(r.server.state.docs)[0]), changed = copy(person);
+        changed.Enabled = !person.Enabled; changed.PerLibrary = true; changed.HandleNextEpisode = !person.HandleNextEpisode;
+        changed.Everyday = Object.assign({}, person.Everyday, { WhenAudioUnderstood: 'Off', Understood: ['de'] });
+        changed.Locks = Object.assign({}, person.Locks, { WhenAudioNotUnderstood: 'Off', AudioChain: [{ Kind: 'MyLanguages' }] });
+        changed.Seed = Object.assign({}, person.Seed, { Confirmed: true });
+        changed.SmartRules = [{ Conditions: [{ Field: 'Genre', Values: ['Anime'] }], Settings: { AudioChain: [{ Kind: 'OriginalLanguage' }] } }];
+        changed.Libraries = copy(person.Libraries || []).concat([{ LibraryId: 'e'.repeat(32), Settings: { SubtitleLanguages: ['de'] } }]);
+        const personFields = fields(person, changed);
+        assert.ok(personFields.length >= 8, JSON.stringify(personFields));
+        assert.deepEqual(grammarProblems(personFields, true, false), [], JSON.stringify(personFields));
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+    // A person editing their own settings on the person page (no locks; seed.confirmed only).
+    const p = await rig.appBrowser();
+    assert.equal(typeof p.app.changedFields, 'function');
+    const base = copy(p.app.state.base), work = copy(base);
+    work.Enabled = !base.Enabled; work.HandleNextEpisode = !base.HandleNextEpisode; work.PerLibrary = true; work.UseEverydayEverywhere = true;
+    work.Everyday = Object.assign({}, base.Everyday, { Understood: ['en', 'fr'], WhenAudioUnderstood: 'Off', Memory: 'Season' });
+    work.Libraries = [{ LibraryId: 'a'.repeat(32), Settings: { WhenAudioUnderstood: 'Off', AudioChain: [{ Kind: 'MyLanguages' }] } }];
+    work.Seed = { Confirmed: true }; work.SmartRules = [{ Conditions: [], Settings: {} }]; work.CollectionOrder = ['b'.repeat(32)];
+    const own = copy(p.app.changedFields(base, work));
+    assert.ok(own.length >= 8, JSON.stringify(own));
+    assert.deepEqual(grammarProblems(own, false, false), [], JSON.stringify(own));
+});
+
+test('ui.js overlays and toasts sit above Jellyfin dialogs and describeItem tolerates special ProductionYear', () => {
+    const r = rig.environment(); vm.runInContext(source('ui.js'), r.context);
+    const UI = r.window.BabelfinUI, t = rig.translator();
+    UI.injectStyles();
+    const cssText = r.document.getElementById('bfui-styles').textContent;
+    assert.match(cssText, /\.bfui-overlay\{[^}]*z-index:1000002/);
+    assert.match(cssText, /\.bfui-toasts\{[^}]*z-index:1000003/);
+    assert.equal(UI.describeItem({ Name: 'Film', Type: 'Movie', ProductionYear: '(2024)[1]' }, t), 'Film ((2024)[1])');
+});
+
+test('app.js Restore defaults includes everyday.unlabelledAudioLanguage for legacy stranded values', async () => {
+    const r = await rig.appBrowser();
+    r.app.state.base.Everyday.UnlabelledAudio = null;
+    r.app.state.doc.Everyday.UnlabelledAudio = null;
+    r.app.state.base.Everyday.UnlabelledAudioLanguage = 'fr';
+    r.app.state.doc.Everyday.UnlabelledAudioLanguage = 'fr';
+    r.app.renderPage();
+    r.document.getElementById('bf-restore-defaults').click();
+    await rig.settle();
+    const confirmBtn = r.document.querySelector('.bfui-dialog .bfui-btn-primary');
+    assert.ok(confirmBtn);
+    confirmBtn.click();
+    await rig.settle();
+    assert.ok(r.app.changedFields(r.app.state.base, r.app.state.doc).includes('everyday.unlabelledAudioLanguage'));
+    r.allowSave();
+    await r.app.save();
+    await rig.settle();
+    const put = r.calls.filter(c => c.method === 'PUT' && c.route === '/Babelfin/Me/Settings').at(-1);
+    assert.ok(put && String(put.query.fields).split(',').includes('everyday.unlabelledAudioLanguage'));
+});
+
+test('app.js in-flight genre edit during Save retains server-assigned rule Id', async () => {
+    const r = await rig.appBrowser();
+    const deferPut = () => { let resolve; const promise = new Promise(res => { resolve = res; }); return { promise, resolve }; };
+    const held = deferPut();
+    const newRule = { Enabled: true, Match: 'All', Conditions: [{ Kind: 'Genre', Values: ['Comedy'] }], Settings: { WhenAudioUnderstood: 'Full' } };
+    r.app.state.doc.SmartRules = [newRule];
+    const origFetch = r.window.fetch;
+    r.window.fetch = async (url, init = {}) => {
+        if ((init.method || 'GET') === 'PUT' && String(url).includes('/Babelfin/Me/Settings')) {
+            return held.promise;
+        }
+        return origFetch(url, init);
+    };
+    const saving = r.app.save();
+    await rig.settle();
+    // In-flight edit to the same newly added genre rule before the server response lands.
+    r.app.state.doc.SmartRules[0].Settings.WhenAudioUnderstood = 'Off';
+    const savedDoc = copy(r.app.state.base);
+    savedDoc.SmartRules = [{ Id: 'rule-comedy-1', Enabled: true, Match: 'All', Conditions: [{ Kind: 'Genre', Values: ['Comedy'] }], Settings: { WhenAudioUnderstood: 'Full' } }];
+    const body = { Settings: savedDoc, Inherited: r.app.state.inherited, Libraries: [], Assumed: [] };
+    held.resolve({ status: 200, ok: true, text: async () => JSON.stringify(body), json: async () => copy(body) });
+    await saving;
+    await rig.settle();
+    assert.equal(r.app.state.doc.SmartRules[0].Id, 'rule-comedy-1');
+    assert.equal(r.app.state.doc.SmartRules[0].Settings.WhenAudioUnderstood, 'Off');
+});
+
+test('app.js Start over and language confirm respect in-flight saving and resetting guards', async () => {
+    const r = await rig.appBrowser();
+    r.app.state.base.Seed = { Assumed: [{ Field: 'Understood', Language: 'en', From: 'server' }], Confirmed: false };
+    r.app.state.doc.Seed = { Assumed: [{ Field: 'Understood', Language: 'en', From: 'server' }], Confirmed: false };
+    r.app.state.assumed = r.app.state.doc.Seed.Assumed;
+    r.app.renderPage();
+    let resolvePut, resolveReset, resetCalls = 0;
+    const origFetch = r.window.fetch;
+    r.window.fetch = async (url, init = {}) => {
+        const method = init.method || 'GET';
+        if (method === 'PUT' && String(url).includes('/Babelfin/Me/Settings')) {
+            return new Promise(res => { resolvePut = res; });
+        }
+        if (method === 'POST' && String(url).includes('/Babelfin/Me/Reset')) {
+            resetCalls++;
+            return new Promise(res => { resolveReset = res; });
+        }
+        return origFetch(url, init);
+    };
+    // Make a small edit so Save stays active, then start saving.
+    r.app.state.doc.Enabled = false;
+    const pendingSave = r.app.save();
+    await rig.settle();
+    assert.equal(r.app.state.saving, true);
+    const confirmSeedBtn = r.document.querySelector('#bf-detected button');
+    assert.ok(confirmSeedBtn);
+    confirmSeedBtn.click();
+    assert.equal(r.app.state.doc.Seed.Confirmed, false, 'confirm click ignored while saving');
+    const resetBtn = r.document.querySelector('#bf-group-reset .bfui-btn-danger');
+    resetBtn.click();
+    await rig.settle();
+    assert.equal(r.document.querySelector('.bfui-dialog'), null, 'Start over does not open confirm while saving');
+    assert.equal(resetCalls, 0);
+
+    const savedPayload = { Settings: copy(r.app.state.doc), Inherited: r.app.state.inherited, Libraries: [], Assumed: [] };
+    resolvePut({ status: 200, ok: true, text: async () => JSON.stringify(savedPayload), json: async () => copy(savedPayload) });
+    await pendingSave;
+    await rig.settle();
+
+    const resetBtn2 = r.document.querySelector('#bf-group-reset .bfui-btn-danger');
+    resetBtn2.click();
+    await rig.settle();
+    const okBtn = r.document.querySelector('.bfui-dialog .bfui-btn-danger');
+    assert.ok(okBtn);
+    okBtn.click();
+    await rig.settle();
+    assert.equal(resetCalls, 1);
+    assert.equal(resetBtn2.disabled, true);
+    resetBtn2.click();
+    assert.equal(resetCalls, 1, 'duplicate click ignored while resetting');
+    resolveReset({ status: 200, ok: true, text: async () => '{}', json: async () => ({}) });
+    await rig.settle();
+    assert.equal(r.app.state.resetting, false);
+});
+
+test('client.js MutationObserver skips scans during video playback until overlays or route exit', () => {
+    const r = rig.environment();
+    r.window.getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
+    r.window.BabelfinI18n = { detectLanguage: () => 'en', load: async () => rig.translator() };
+    r.document.currentScript = { src: 'https://media.example/jf/Babelfin/client.js' };
+    r.window.location.hash = '#/home';
+    const bodyObservers = [];
+    const BaseObserver = r.window.MutationObserver;
+    r.window.MutationObserver = class extends BaseObserver {
+        constructor(fn) { super(fn); this.fn = fn; }
+        observe(node, options) { super.observe(node, options); if (node === r.document.body) bodyObservers.push(this); }
+    };
+    vm.runInContext(source('ui.js'), r.context);
+    vm.runInContext(instrument('client.js', 'window.clientFixture = { state: state };'), r.context);
+
+    assert.equal(bodyObservers.length, 1);
+    const bodyObserver = bodyObservers[0];
+    // Drain boot frame so r.frames starts clean.
+    r.frames.splice(0, r.frames.length);
+    r.window.clientFixture.state.queued = false;
+
+    r.window.location.hash = '#/video?id=123';
+    bodyObserver.fn([]);
+    assert.equal(r.frames.length, 0, 'body mutations during #/video playback do not schedule DOM scans');
+
+    const osd = node(r, 'div', { id: 'videoOsdPage' });
+    r.window.location.hash = '#/home';
+    bodyObserver.fn([]);
+    assert.equal(r.frames.length, 0, 'visible #videoOsdPage pauses body mutation scans');
+
+    const sheet = node(r, 'div', { class: 'actionSheet opened' });
+    bodyObserver.fn([]);
+    assert.equal(r.frames.length, 1, 'an open action sheet resumes scanning even during playback');
+
+    sheet.remove();
+    r.frames.splice(0, r.frames.length);
+    r.window.clientFixture.state.queued = false;
+
+    osd.classList.add('hide');
+    for (const listener of r.window.listeners.hashchange || []) {
+        listener(new Event('hashchange'));
+    }
+    assert.equal(r.frames.length, 1, 'leaving playback via hashchange schedules a scan immediately');
+});
+
+

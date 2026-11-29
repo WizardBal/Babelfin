@@ -22,7 +22,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class CompatibilityShutdownRegressionTests
 {
     private static readonly TimeSpan Watchdog = TimeSpan.FromSeconds(5);
@@ -97,10 +97,9 @@ public sealed class CompatibilityShutdownRegressionTests
     }
 
     [Fact]
-    public async Task CancellationBoundsShutdownWhileARealWriteHoldsTheLedgerLock()
+    public async Task TheRestorationLimitBoundsShutdownWhileARealWriteHoldsTheLedgerLock()
     {
         using var fixture = new WriterFixture();
-        using var stopping = new CancellationTokenSource();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var flagsEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -115,13 +114,13 @@ public sealed class CompatibilityShutdownRegressionTests
         try
         {
             await entered.Task.WaitAsync(Watchdog);
-            shutdown = fixture.ShutdownAsync(stopping.Token, () =>
+            // Babelfin's own limit (not the host's stop token) ends the undo that waits for the ledger lock.
+            shutdown = fixture.ShutdownAsync(restoreFlags: () =>
             {
                 flagsEntered.SetResult();
                 return Task.CompletedTask;
-            });
+            }, limit: TimeSpan.FromMilliseconds(300));
             await flagsEntered.Task.WaitAsync(Watchdog);
-            stopping.Cancel();
             await shutdown.WaitAsync(Watchdog);
             Assert.False(write.IsCompleted);
             Assert.Contains(fixture.Logger.Entries, e => e.Error is OperationCanceledException);
@@ -143,16 +142,19 @@ public sealed class CompatibilityShutdownRegressionTests
     }
 
     [Fact]
-    public async Task AlreadyCancelledShutdownStillPermanentlyStopsWrites()
+    public async Task AlreadyCancelledHostStopStillRestoresAndPermanentlyStopsWrites()
     {
         using var fixture = new WriterFixture();
         await fixture.Writer.WriteAsync(fixture.User, fixture.Item, 2, 4, CancellationToken.None);
-        var original = File.ReadAllBytes(fixture.Writer.FilePath);
+        // The host's stop token may already be cancelled once the web server has drained; the restoration has its own limit and still runs.
         await fixture.ShutdownAsync(new CancellationToken(canceled: true)).WaitAsync(Watchdog);
+        Assert.Equal((1, 3), fixture.Indices);
+        Assert.Equal(0, fixture.Writer.LedgerCount);
+        var restored = File.ReadAllBytes(fixture.Writer.FilePath);
         await fixture.Writer.WriteAsync(fixture.User, fixture.Item, 5, 6, CancellationToken.None);
-        Assert.Equal(1, fixture.Saves);
-        Assert.Equal((2, 4), fixture.Indices);
-        Assert.Equal(original, File.ReadAllBytes(fixture.Writer.FilePath));
+        Assert.Equal(2, fixture.Saves);
+        Assert.Equal((1, 3), fixture.Indices);
+        Assert.Equal(restored, File.ReadAllBytes(fixture.Writer.FilePath));
     }
 
     [Theory]
@@ -298,7 +300,7 @@ public sealed class CompatibilityShutdownRegressionTests
                 new ListActivityLog(), NullLogger<CompatibilityWriter>.Instance);
         }
 
-        internal async Task ShutdownAsync(CancellationToken stopping = default, Func<Task>? restoreFlags = null)
+        internal async Task ShutdownAsync(CancellationToken stopping = default, Func<Task>? restoreFlags = null, TimeSpan? limit = null)
         {
             var flags = CallProxy.Create<IRememberFlags>((method, _) =>
                 method.Name == nameof(IRememberFlags.RestoreAllAsync) ? restoreFlags?.Invoke() : null).Proxy;
@@ -310,7 +312,10 @@ public sealed class CompatibilityShutdownRegressionTests
             var local = new LocalPlugin(_host.Folder, true, manifest);
             var plugins = CallProxy.Create<IPluginManager>((method, _) =>
                 method.Name == nameof(IPluginManager.GetPlugin) ? local : null).Proxy;
-            await new PluginDisableCleanup(plugins, services, Logger).StopAsync(stopping).ConfigureAwait(false);
+            var cleanup = new PluginDisableCleanup(plugins, services, Logger) { Limit = limit ?? TimeSpan.FromSeconds(10) };
+            await cleanup.StoppingAsync(stopping).ConfigureAwait(false);
+            // The host's later StopAsync must not run the restoration again.
+            await cleanup.StopAsync(stopping).ConfigureAwait(false);
         }
 
         public void Dispose() => _host.Dispose();

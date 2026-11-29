@@ -2,7 +2,11 @@ using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.Babelfin.Engine.Selection;
 
-/// <summary>The fixed set of <see cref="TraceLine.Code"/> values (stable keys for translation).</summary>
+/// <summary>
+/// The fixed set of <see cref="TraceLine.Code"/> values: stable keys for what kind of line it is, which <see cref="Decision.Explain"/> and the
+/// admin tools match on. A code with its arguments isn't enough to rebuild or translate every sentence: several lines carry reasons only in
+/// their English text, and many argument values are English words.
+/// </summary>
 public static class TraceCodes
 {
     /// <summary>A language string in the profile or item facts isn't recognised and was ignored.</summary>
@@ -47,6 +51,13 @@ public static class TraceCodes
     /// <summary>The chosen audio's language is unknown.</summary>
     public const string AudioUnknown = "audio.unknown";
 
+    /// <summary>Among audio tracks that match the person's preferences equally, the app's limits chose one it can play without converting.</summary>
+    public const string AudioTieBreakDevice = "audio.tiebreak.device";
+
+    /// <summary>Audio tracks match the person's preferences equally, so the app's limits could decide between them; which of them the app
+    /// can play without converting is checked when playback starts.</summary>
+    public const string AudioTieBreakDeviceUnchecked = "audio.tiebreak.deviceunchecked";
+
     /// <summary>Which subtitles are wanted, and why.</summary>
     public const string SubsWant = "subs.want";
 
@@ -70,6 +81,9 @@ public static class TraceCodes
 
     /// <summary>A subtitle track with no language was ignored.</summary>
     public const string SubsUnlabelledIgnored = "subs.unlabelled.ignored";
+
+    /// <summary>Full subtitles were wanted, no labelled track matched and some subtitle tracks have no language, so the subtitles are left to Jellyfin.</summary>
+    public const string SubsUnlabelledLeftToVideo = "subs.unlabelled.videodefault";
 
     /// <summary>A subtitle track matched.</summary>
     public const string SubsMatched = "subs.matched";
@@ -95,12 +109,16 @@ public static class TraceCodes
     /// <summary>A fallback subtitle track was shown.</summary>
     public const string SubsFallback = "subs.fallback";
 
+    /// <summary>Among subtitle tracks that match the person's preferences equally, the app's limits chose one it can show without burning it in.</summary>
+    public const string SubsDevice = "subs.device";
+
     /// <summary>Gets every code.</summary>
     public static IReadOnlyList<string> All { get; } = new[]
     {
         ProfileLanguageUnknown, OriginalKnown, AudioNone, AudioUnlabelledAssumed, AudioUnlabelledUnknown, AudioManual, AudioManualNoMatch,
         AudioStepMatched, AudioStepSkipped, AudioFallback, AudioVideoDefault, AudioUnderstood, AudioNotUnderstood, AudioUnknown,
-        SubsWant, SubsOff, SubsVideoDefault, SubsBurnedIn, SubsManual, SubsManualOff, SubsManualNoMatch, SubsUnlabelledIgnored, SubsMatched,
-        SubsSkippedPartial, SubsSkippedFull, SubsSkippedSdh, SubsSkippedImage, SubsSkippedLanguage, SubsNothing, SubsFallback,
+        AudioTieBreakDevice, AudioTieBreakDeviceUnchecked,
+        SubsWant, SubsOff, SubsVideoDefault, SubsBurnedIn, SubsManual, SubsManualOff, SubsManualNoMatch, SubsUnlabelledIgnored, SubsUnlabelledLeftToVideo, SubsMatched,
+        SubsSkippedPartial, SubsSkippedFull, SubsSkippedSdh, SubsSkippedImage, SubsSkippedLanguage, SubsNothing, SubsFallback, SubsDevice,
     };
 }

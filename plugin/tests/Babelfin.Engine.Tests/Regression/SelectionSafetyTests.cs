@@ -198,9 +198,9 @@ public class SelectionSafetyTests
         Assert.True(TraceCodes.All.All(seen.Contains) && violations.Count == 0, "Covered " + seen.Count + "/" + TraceCodes.All.Count + ". Unexercised: " + string.Join(", ", TraceCodes.All.Except(seen)) + ". Banned wording: " + string.Join(Environment.NewLine, violations));
     }
 
-    internal static IEnumerable<Decision> TraceCorpus(bool includeTrace = true)
+    // Every corpus fixture, profile, item and manual change, in the corpus order.
+    internal static IEnumerable<(IReadOnlyList<Track> Tracks, ItemFacts Item, ResolvedProfile Profile, ManualOverride? Manual)> TraceCorpusInputs()
     {
-        var services = new EngineServices(null);
         var fixtures = new[]
         {
             Array.Empty<Track>(), new[] { Audio(1, "und") }, new[] { Audio(1, "eng") }, new[] { Audio(1, "jpn") },
@@ -208,6 +208,7 @@ public class SelectionSafetyTests
             new[] { Audio(1, "jpn"), Sub(2, "eng", "Signs & Songs", isForced: true) },
             new[] { Audio(1, "eng"), Sub(2, "eng") },
             new[] { Audio(1, "jpn"), Sub(2, "ita") },
+            new[] { Audio(1, "jpn"), Sub(2, null), Sub(3, "ita") },
             new[] { Audio(1, "jpn"), Sub(2, null), Sub(3, "eng", format: SubtitleFormat.Image), Sub(4, "eng", hi: true), Sub(5, "eng"), Sub(6, "eng", "Signs & Songs", isForced: true) },
             Slv(),
         };
@@ -230,6 +231,34 @@ public class SelectionSafetyTests
         foreach (var profile in profiles)
         foreach (var item in facts)
         foreach (var manual in manuals)
+            yield return (tracks, item, profile, manual);
+    }
+
+    // The corpus inputs decided without an app, then the app's limits and the view that checks the app when playback starts.
+    internal static IEnumerable<Decision> TraceCorpus(bool includeTrace = true)
+    {
+        var services = new EngineServices(null);
+        foreach (var (tracks, item, profile, manual) in TraceCorpusInputs())
             yield return services.Selector.Decide(tracks, item, profile, manual: manual, includeTrace: includeTrace);
+
+        var a = new[] { Audio(1, "eng", codec: "aac", channels: 2), Audio(2, "eng", isDefault: true, codec: "truehd", channels: 8),
+                        Sub(3, "eng", format: SubtitleFormat.Image, codec: "pgssub"), Sub(4, "eng", format: SubtitleFormat.Text, codec: "subrip") };
+        var b = new[] { Audio(1, "spa", isDefault: true, codec: "aac", channels: 2), Audio(2, "eng", isDefault: true, codec: "truehd", channels: 6) };
+        var c = new[] { Audio(1, "jpn", codec: "ac3", channels: 6), Audio(2, "jpn", isDefault: true, codec: "dts", channels: 6),
+                        Sub(3, "eng", "SDH", hi: true, format: SubtitleFormat.Image, codec: "pgssub"), Sub(4, "eng", format: SubtitleFormat.Text, codec: "ass") };
+        var basic = Starter("en");
+        var full = basic with { Format = FormatPreference.Neutral, WhenAudioUnderstood = SubtitleWant.Full };
+        var neutral = basic with { Format = FormatPreference.Neutral };
+        var preferSdh = basic with { Format = FormatPreference.Neutral, Sdh = Preference.Prefer };
+        DeviceCapabilities audio1 = new(CanDirectPlayAudio: t => t.Index == 1), sub3 = new(CanShowSubtitle: t => t.Index == 3),
+            sub4 = new(CanShowSubtitle: t => t.Index == 4), both = new(CanDirectPlayAudio: t => t.Index == 1, CanShowSubtitle: t => t.Index == 4);
+        var device = new (Track[] Tracks, ResolvedProfile Profile, DeviceCapabilities Device)[]
+        {
+            (a, basic, DeviceCapabilities.NotKnown), (a, basic, audio1), (a, full, DeviceCapabilities.NotKnown), (a, full, audio1),
+            (a, full, sub4), (a, full, both), (b, OriginalAudio("en"), DeviceCapabilities.NotKnown), (b, OriginalAudio("en"), audio1),
+            (c, neutral, sub3), (c, preferSdh, sub4), (c, basic, sub3),
+        };
+        foreach (var (tracks, profile, caps) in device)
+            yield return services.Selector.Decide(tracks, Item("ja"), profile, caps, null, includeTrace);
     }
 }

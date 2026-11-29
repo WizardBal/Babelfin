@@ -69,6 +69,33 @@ public interface IPersonStoreSafety
 
     /// <summary>Gets an actionable storage conflict, or null when the requested access is supported.</summary>
     string? Conflict(Guid userId, bool writing);
+
+    /// <summary>Gets the same conflict as <see cref="Conflict"/> with its machine-readable code, or null when the requested access is supported.</summary>
+    PersonStoreConflict? DescribeConflict(Guid userId, bool writing);
+}
+
+/// <summary>A person-storage conflict: the stable code API clients receive and the actionable message.</summary>
+/// <param name="Code">One of the <c>const</c> codes of this type.</param>
+/// <param name="Message">The actionable message.</param>
+public readonly record struct PersonStoreConflict(string Code, string Message)
+{
+    /// <summary>The settings were written by a newer Babelfin.</summary>
+    public const string NewerFormat = "newer-format";
+
+    /// <summary>The account was deleted and its settings archived.</summary>
+    public const string AccountArchived = "account-archived";
+
+    /// <summary>The settings file was damaged; the original bytes were kept.</summary>
+    public const string DamagedSettings = "damaged-settings";
+
+    /// <summary>The settings exist but can't be read right now.</summary>
+    public const string StorageUnavailable = "storage-unavailable";
+
+    /// <summary>
+    /// Gets a value indicating whether the damaged file was set aside in a recovery archive and no settings file exists, so writing a complete
+    /// valid document (an admin import) repairs the account without touching the archive.
+    /// </summary>
+    public bool RepairableByImport { get; init; }
 }
 
 /// <summary>
@@ -131,7 +158,46 @@ public sealed record ResolvedProfileResult(
     string? LibraryUsualOriginalLanguage,
     IReadOnlyList<string> BurnedInLanguages,
     ManualOverride? Manual,
-    ItemContext Context);
+    ItemContext Context)
+{
+    /// <summary>Gets which kind of layer supplied each field, keyed like <see cref="Sources"/>. Code reads this; the labels in
+    /// <see cref="Sources"/> are text for people. Empty for a result not built by the resolver.</summary>
+    public IReadOnlyDictionary<string, SettingsOrigin> Origins { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<string, SettingsOrigin>.Empty;
+
+    /// <summary>Gets the resolved memory scope supplied by <see cref="SettingsFields.Memory"/> (defaults to <see cref="MemoryScope.RestOfShow"/>).</summary>
+    public MemoryScope MemoryScope { get; init; } = MemoryScope.RestOfShow;
+}
+
+/// <summary>The kind of settings layer that supplied a resolved field (the structured counterpart of its provenance label).</summary>
+public enum SettingsOrigin
+{
+    /// <summary>Not recorded.</summary>
+    Unknown = 0,
+
+    /// <summary>An admin lock.</summary>
+    AdminLock,
+
+    /// <summary>The person's everyday settings.</summary>
+    PersonEveryday,
+
+    /// <summary>The admin's everyday defaults.</summary>
+    AdminEveryday,
+
+    /// <summary>The smart starter rule for original-audio libraries.</summary>
+    StarterLibraryRule,
+
+    /// <summary>The smart starter rule for original-audio genres.</summary>
+    StarterGenreRule,
+
+    /// <summary>Babelfin's defaults.</summary>
+    BabelfinDefaults,
+
+    /// <summary>Another of the person's layers: a title, season, show, collection, library, every-library or genre layer.</summary>
+    PersonOther,
+
+    /// <summary>Another of the admin's layers: a title, season, show, collection, library or genre layer.</summary>
+    AdminOther,
+}
 
 /// <summary>
 /// Turns a person's layers and the admin's into one <see cref="ResolvedProfile"/> for an item, with a compiled-profile
@@ -238,14 +304,16 @@ public interface IRememberFlags
     /// <summary>Turns the person's remember flags off, keeping the old values in their document.</summary>
     /// <param name="user">The person.</param>
     /// <param name="cancellationToken">Cancellation.</param>
-    /// <returns>A task.</returns>
-    Task ApplyAsync(User user, CancellationToken cancellationToken);
+    /// <returns>True when Jellyfin now holds what Babelfin intends or nothing was needed; false when Jellyfin's update failed (logged),
+    /// writes are stopped, or the call was cancelled.</returns>
+    Task<bool> ApplyAsync(User user, CancellationToken cancellationToken);
 
-    /// <summary>Restores the person's remember flags from their document, if Babelfin changed them.</summary>
+    /// <summary>Restores the person's remember flags from their document, if Babelfin changed them. A restore only ever turns a flag on.</summary>
     /// <param name="user">The person.</param>
     /// <param name="cancellationToken">Cancellation.</param>
-    /// <returns>A task.</returns>
-    Task RestoreAsync(User user, CancellationToken cancellationToken);
+    /// <returns>True when the flags were restored or nothing was recorded; false when Jellyfin's update failed (the record is kept) or the call
+    /// was cancelled.</returns>
+    Task<bool> RestoreAsync(User user, CancellationToken cancellationToken);
 
     /// <summary>Stops accepting changes to Jellyfin's remember flags for this service instance.</summary>
     void StopWrites();

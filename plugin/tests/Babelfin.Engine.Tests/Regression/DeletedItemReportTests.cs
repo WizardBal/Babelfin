@@ -22,7 +22,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class DeletedItemReportTests
 {
     internal static ILibraryManager ReadyLibrary(Guid present, Func<InternalItemsQuery, IReadOnlyList<BaseItem>>? query = null) => CallProxy.Create<ILibraryManager>((method, args) => method.Name switch
@@ -53,7 +53,7 @@ public sealed class DeletedItemReportTests
             Assert.Null(query.User);
             return new BaseItem[] { new Movie { Id = hidden } };
         });
-        var report = OverridePruner.Prune(store, library, user.Id, null);
+        var report = MissingItemReporter.Report(store, library, user.Id, null);
         Assert.Equal(original, File.ReadAllBytes(store.FilePath(user.Id)));
         Assert.Equal(0, changes);
         Assert.Equal(0, report.RemovedOverrides); Assert.Equal(0, report.RemovedBurnedIn); Assert.Null(report.BackupFile);

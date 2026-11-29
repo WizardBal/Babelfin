@@ -11,7 +11,7 @@ body:
     id: jellyfin_version
     attributes:
       label: Jellyfin server version
-      placeholder: "For example, 12.2.0"
+      placeholder: "For example, 12.4.0"
     validations:
       required: true
   - type: input
@@ -19,7 +19,7 @@ body:
     attributes:
       label: Babelfin version
       description: Copy the installed version from Dashboard → Plugins.
-      placeholder: "For example, 0.20.0.0 beta"
+      placeholder: "For example, 0.21.0.0 beta"
     validations:
       required: true
   - type: dropdown
@@ -70,7 +70,7 @@ body:
     id: sanitized_logs
     attributes:
       label: Sanitized logs and explanation
-      description: Paste a short relevant Jellyfin/Babelfin log excerpt and, if available, Troubleshooting → Check a title → Why. If unavailable, say so. Remove credentials, account IDs, server addresses and media paths first.
+      description: Paste a short relevant Jellyfin/Babelfin log excerpt and, if available, Troubleshooting → Diagnostic summary or Check a title → Why. If unavailable, say so. Remove credentials, account IDs, server addresses and media paths first.
       render: text
     validations:
       required: true

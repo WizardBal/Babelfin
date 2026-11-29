@@ -14,6 +14,7 @@ public sealed record MigrationNotice(Guid? UserId, string Name, IReadOnlyList<st
 [ApiController]
 [Route("Babelfin/Admin/Migrations")]
 [Authorize(Policy = Policies.RequiresElevation)]
+[StorageApiErrors]
 public sealed class MigrationController : ControllerBase
 {
     private readonly IPersonStore _store;
@@ -23,9 +24,16 @@ public sealed class MigrationController : ControllerBase
     public ActionResult<IReadOnlyList<MigrationNotice>> Get()
     {
         var notices = new List<MigrationNotice>();
-        var config = Plugin.Instance?.Configuration;
-        if (config is { ConfigVersion: <= Configuration.PluginConfiguration.CurrentVersion } && !string.IsNullOrWhiteSpace(config.LastUpgradeNote))
-            notices.Add(new(null, "Babelfin", config.LastUpgradeNote.Split('\n')));
+        var plugin = Plugin.Instance;
+        if (plugin is not null)
+        {
+            lock (plugin.ConfigLock)
+            {
+                var config = plugin.Configuration;
+                if (config is { ConfigVersion: <= Configuration.PluginConfiguration.CurrentVersion } && !string.IsNullOrWhiteSpace(config.LastUpgradeNote))
+                    notices.Add(new(null, "Babelfin", config.LastUpgradeNote.Split('\n')));
+            }
+        }
         foreach (var id in _store.UserIds())
         {
             var person = _store.TryGet(id);
@@ -47,12 +55,16 @@ public sealed class MigrationController : ControllerBase
                 return copy;
             });
         var plugin = Plugin.Instance;
-        if (plugin is not null && plugin.Configuration.ConfigVersion <= Configuration.PluginConfiguration.CurrentVersion && !string.IsNullOrEmpty(plugin.Configuration.LastUpgradeNote))
+        if (plugin is not null)
         {
-            lock (plugin)
+            lock (plugin.ConfigLock)
             {
-                plugin.Configuration.LastUpgradeNote = string.Empty;
-                plugin.UpdateConfiguration(plugin.Configuration);
+                if (plugin.Configuration.ConfigVersion <= Configuration.PluginConfiguration.CurrentVersion && !string.IsNullOrEmpty(plugin.Configuration.LastUpgradeNote))
+                {
+                    var next = ImportPlanner.CloneAdmin(plugin.Configuration);
+                    next.LastUpgradeNote = string.Empty;
+                    plugin.UpdateConfiguration(next);
+                }
             }
         }
         return NoContent();

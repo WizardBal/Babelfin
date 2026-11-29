@@ -17,6 +17,8 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Babelfin.Library;
 
 /// <summary>Visible, daily report of missing item references. Settings and recovery files are never changed. Never runs on startup or while the library database appears empty or is being scanned.</summary>
+/// <remarks>The type keeps its old name although it removes nothing: Jellyfin derives the scheduled task's id (its saved triggers, last result and
+/// <c>/ScheduledTasks/{id}</c>) from the type's full name, and the log category comes from it too. The work is done by <see cref="MissingItemReporter"/>.</remarks>
 public sealed class OverridePruneTask : IScheduledTask
 {
     private readonly IPersonStore _store;
@@ -46,7 +48,7 @@ public sealed class OverridePruneTask : IScheduledTask
     };
 
     // Resolve task-manager state only at execution time; task discovery must not introduce a startup cycle.
-    private bool LibraryReady() => OverridePruner.Readiness(_library, _services) is null;
+    private bool LibraryReady() => MissingItemReporter.Readiness(_library, _services) is null;
 
     /// <inheritdoc />
     public Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
@@ -87,7 +89,7 @@ public sealed class OverridePruneTask : IScheduledTask
                         stopped = true;
                         break;
                     }
-                    var report = OverridePruner.Prune(_store, _library, id, after, cancellationToken, services: _services);
+                    var report = MissingItemReporter.Report(_store, _library, id, after, cancellationToken, services: _services);
                     if (report.AccountSkipped)
                     {
                         _logger.LogInformation("[Babelfin] Missing-item report skipped {User}: {Reason}", name, report.SkippedReason);
@@ -109,7 +111,7 @@ public sealed class OverridePruneTask : IScheduledTask
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (PersonStorageConflictException ex)
             {
-                _logger.LogInformation("[Babelfin] Missing-item report skipped {User}: {Reason}", name, ex.Message);
+                _logger.LogInformation(ex, "[Babelfin] Missing-item report skipped {User}: {Reason}", name, ex.Message);
             }
             catch (Exception ex)
             {

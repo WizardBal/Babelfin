@@ -1,7 +1,9 @@
-// Simulates Jellyfin 12.2: the server assemblies (12.2.0.0, from NuGet) live in the default context; the plugin
-// (compiled against the 12.0.0 packages) is loaded through a copy of Jellyfin's PluginLoadContext, validated with
-// GetTypes(), instantiated, asked to register its services, and every method is JIT-compiled so any member that
-// doesn't exist in 12.2 fails here instead of on the server. Usage: dotnet run -c Release -- <plugin output folder>
+// Simulates a Jellyfin server (12.2 by default): the server assemblies (from the NuGet packages of the requested version) live in
+// the default context; the plugin (compiled against the 12.0.0 packages) is loaded through a copy of Jellyfin's PluginLoadContext,
+// validated with GetTypes(), checked for Jellyfin interface members it leaves to a default body and for any type implementing
+// IMediaSourceManager (the wrapper must be built at runtime), instantiated, asked to register its services, its runtime-built media
+// source manager wrapper is exercised, and every method is JIT-compiled so any member that doesn't exist in that version fails here
+// instead of on the server. Usage: dotnet run -c Release [-p:JellyfinVersion=12.4.0] -- <plugin output folder>
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
@@ -13,8 +15,10 @@ using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.MediaInfo;
 using MediaBrowser.Model.Serialization;
 
 try
@@ -32,6 +36,16 @@ static int Run(string[] args)
     var pluginDir = Path.GetFullPath(args.Length > 0 ? args[0] : Path.Combine(AppContext.BaseDirectory, "../../../../../src/Jellyfin.Plugin.Babelfin/bin/Release/net10.0"));
     var dll = Path.Combine(pluginDir, "Jellyfin.Plugin.Babelfin.dll");
     if (!File.Exists(dll)) throw new FileNotFoundException("Build the plugin first (Release)", dll);
+
+    // The Jellyfin version this app was built against (App.csproj's JellyfinVersion, recorded as assembly metadata).
+    var requested = RequestedJellyfinVersion();
+    Console.WriteLine($"requested Jellyfin {requested}");
+    // CI also names the version in BABELFIN_BINDTEST_JELLYFIN, so a build property that didn't reach the build can't pass as 12.2.
+    var expected = Environment.GetEnvironmentVariable("BABELFIN_BINDTEST_JELLYFIN");
+    if (!string.IsNullOrWhiteSpace(expected) && AssemblyVersionOf(expected) != requested)
+    {
+        throw new InvalidOperationException($"built against Jellyfin {requested}, but BABELFIN_BINDTEST_JELLYFIN asks for {expected}; pass --property:JellyfinVersion={expected}");
+    }
 
     // The server's own assemblies, loaded in the default context like Jellyfin does.
     var server = new[] { typeof(BasePlugin).Assembly, typeof(IMediaSourceManager).Assembly, typeof(MediaStream).Assembly, typeof(Jellyfin.Data.Enums.MediaType).Assembly, typeof(User).Assembly };
@@ -61,7 +75,7 @@ static int Run(string[] args)
         var context = AssemblyLoadContext.GetLoadContext(loaded) == AssemblyLoadContext.Default ? "default" : "plugin";
         Console.WriteLine($"  plugin references {r.Name} {r.Version} -> loaded {loaded.GetName().Version} ({context} context)");
         if (r.Version != new Version(12, 0, 0, 0)) badRefs.Add($"{r.Name} referenced as {r.Version}, expected 12.0.0.0");
-        if (loaded.GetName().Version != new Version(12, 2, 0, 0)) badRefs.Add($"{r.Name} loaded as {loaded.GetName().Version}, expected 12.2.0.0");
+        if (loaded.GetName().Version != requested) badRefs.Add($"{r.Name} loaded as {loaded.GetName().Version}, expected {requested}");
         if (context != "default") badRefs.Add($"{r.Name} was loaded into the plugin context; Jellyfin's types would not match");
     }
 
@@ -78,6 +92,29 @@ static int Run(string[] args)
     }
 
     Console.WriteLine($"GetTypes OK: {types.Length} types");
+
+    // Jellyfin's loader rejects the whole plugin when a type no longer matches a Jellyfin interface it implements. The media source
+    // manager wrapper is therefore built at runtime (DispatchProxy) against the server's interface: no plugin type may implement it.
+    var implementing = types.Where(t => typeof(IMediaSourceManager).IsAssignableFrom(t)).Select(t => t.FullName).ToList();
+    if (implementing.Count > 0)
+    {
+        throw new InvalidOperationException("plugin types implement IMediaSourceManager; a change to that interface would make Jellyfin reject the plugin: " + string.Join(", ", implementing));
+    }
+
+    Console.WriteLine("no plugin type implements IMediaSourceManager");
+
+    // GetTypes() accepts a Jellyfin interface member that Babelfin doesn't implement when the interface supplies a default body;
+    // calls through Babelfin would then run that default instead of Jellyfin's real implementation. Fail on every such member.
+    // Read in Jellyfin's source at v12.2 and v12.4, none of the interfaces Babelfin implements has a default member: IScheduledTask,
+    // IEventConsumer<T>, IPluginServiceRegistrator, IHasWebPages, and through BasePlugin IPlugin, IHasPluginConfiguration and
+    // IPluginAssembly. ASSUMPTION: the compiled 12.2.0 and 12.4.0 packages match that source.
+    var unmapped = UnmappedJellyfinMembers(types);
+    if (unmapped.Count > 0)
+    {
+        throw new InvalidOperationException($"Jellyfin {requested} interface members not implemented by Babelfin (the interface's default body would run):\n  " + string.Join("\n  ", unmapped));
+    }
+
+    Console.WriteLine("interface maps OK: every Jellyfin interface member is implemented");
     var pluginType = types.Single(t => typeof(IPlugin).IsAssignableFrom(t) && !t.IsAbstract);
     var regType = types.Single(t => typeof(IPluginServiceRegistrator).IsAssignableFrom(t) && !t.IsAbstract);
     Console.WriteLine($"plugin type {pluginType.FullName}, base {pluginType.BaseType} from the {(AssemblyLoadContext.GetLoadContext(pluginType.BaseType!.Assembly) == AssemblyLoadContext.Default ? "default" : "plugin")} context");
@@ -163,7 +200,7 @@ static int Run(string[] args)
     var services = new ServiceCollection();
     services.AddLogging();
     services.AddSingleton<IMediaSourceManager>(_ => core.Create());
-    // The server services Babelfin's resolver asks for (12.2 types from the default context), reduced to what a decision needs.
+    // The server services Babelfin's resolver asks for (Jellyfin types from the default context), reduced to what a decision needs.
     services.AddSingleton<ILibraryManager>(DispatchProxy.Create<ILibraryManager, EmptyLibraryManager>());
     services.AddSingleton<ICollectionManager>(DispatchProxy.Create<ICollectionManager, EmptyCollectionManager>());
     ((IPluginServiceRegistrator)Activator.CreateInstance(regType)!).RegisterServices(services, null!);
@@ -172,18 +209,61 @@ static int Run(string[] args)
     if (msmDescriptors != 1) throw new InvalidOperationException($"expected exactly one IMediaSourceManager descriptor, found {msmDescriptors}");
     if (services[0].ServiceType.Name != "IStartupFilter") throw new InvalidOperationException("Babelfin's startup filter is not at index 0");
 
-    // Resolve the decorator across the context boundary and let the engine decide with the admin everyday default above:
+    // Resolve the wrapper across the context boundary and let the engine decide with the admin everyday default above:
     // the person "bind" has no Jellyfin preferences, so Japanese isn't understood and full English subtitles (#4, not the forced #3) are wanted.
     using (var sp = services.BuildServiceProvider())
     {
         var msm = sp.GetRequiredService<IMediaSourceManager>();
         var user = new User("bind", "Default", "Default") { Id = Guid.NewGuid() };
         var item = new Episode { Id = Guid.NewGuid(), Name = "Bind test episode" };
+
+        // The app has no compile-time reference to the plugin: ask the plugin's own type whether this is its wrapper. DispatchProxy
+        // builds the wrapper's type at runtime, here in the collectible plugin context as on the server.
+        var proxyType = pluginAssembly.GetType("Jellyfin.Plugin.Babelfin.Library.BabelfinMediaSourceProxy", true)!;
+        var isBabelfin = (bool)proxyType.GetMethod("IsBabelfin", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, new object?[] { msm })!;
         var source = msm.GetStaticMediaSources(item, true, user)[0];
-        Console.WriteLine($"resolved {msm.GetType().FullName} (from the {(AssemblyLoadContext.GetLoadContext(msm.GetType().Assembly) == alc ? "plugin" : "default")} context); admin default jpn / full eng chose {source.DefaultAudioStreamIndex}/{source.DefaultSubtitleStreamIndex}");
-        if (msm.GetType().Name != "BabelfinMediaSourceManager" || source.DefaultAudioStreamIndex != 2 || source.DefaultSubtitleStreamIndex != 4)
+        Console.WriteLine($"resolved {msm.GetType().FullName} from {msm.GetType().Assembly.GetName().Name} (dynamic: {msm.GetType().Assembly.IsDynamic}, {(AssemblyLoadContext.GetLoadContext(msm.GetType().Assembly) == alc ? "plugin" : "other")} context), Babelfin's wrapper: {isBabelfin}; admin default jpn / full eng chose {source.DefaultAudioStreamIndex}/{source.DefaultSubtitleStreamIndex}");
+        if (!isBabelfin)
         {
-            throw new InvalidOperationException("the decorator did not apply the engine's choice 2/4 on Jellyfin 12.2 types");
+            throw new InvalidOperationException($"the resolved IMediaSourceManager ({msm.GetType().FullName}) is not Babelfin's wrapper on Jellyfin {requested} types");
+        }
+
+        if (source.DefaultAudioStreamIndex != 2 || source.DefaultSubtitleStreamIndex != 4)
+        {
+            throw new InvalidOperationException($"the wrapper did not apply the engine's choice 2/4 on Jellyfin {requested} types");
+        }
+
+        // A member Babelfin doesn't act on reaches the inner manager and its answer comes back.
+        var protocol = msm.GetPathProtocol("http://bind.example/episode.mkv");
+        Console.WriteLine($"forwarded GetPathProtocol to the inner manager: {protocol} (calls seen by the inner manager: {DummyMediaSourceManager.PathProtocolCalls})");
+        if (protocol != MediaProtocol.Http || DummyMediaSourceManager.PathProtocolCalls != 1)
+        {
+            throw new InvalidOperationException($"GetPathProtocol was not forwarded to the inner manager on Jellyfin {requested} types (returned {protocol}, inner calls {DummyMediaSourceManager.PathProtocolCalls})");
+        }
+
+        // An exception from a forwarded member arrives as the inner manager threw it, never wrapped by reflection.
+        Exception? thrown = null;
+        try
+        {
+            msm.GetLiveStreamInfo("bind");
+        }
+        catch (Exception ex)
+        {
+            thrown = ex;
+        }
+
+        Console.WriteLine($"forwarded GetLiveStreamInfo threw {thrown?.GetType().FullName ?? "nothing"}");
+        if (!ReferenceEquals(thrown, DummyMediaSourceManager.LiveStreamError))
+        {
+            throw new InvalidOperationException($"the inner manager's ArgumentException arrived as {thrown?.GetType().FullName ?? "nothing"} on Jellyfin {requested} types");
+        }
+
+        // The async path applies the choice too.
+        var playback = msm.GetPlaybackMediaSources(item, user, false, true, CancellationToken.None).GetAwaiter().GetResult()[0];
+        Console.WriteLine($"GetPlaybackMediaSources chose {playback.DefaultAudioStreamIndex}/{playback.DefaultSubtitleStreamIndex}");
+        if (playback.DefaultAudioStreamIndex != 2 || playback.DefaultSubtitleStreamIndex != 4)
+        {
+            throw new InvalidOperationException($"the wrapper did not apply the engine's choice 2/4 to GetPlaybackMediaSources on Jellyfin {requested} types");
         }
 
         var personFile = Directory.GetFiles(Path.Combine(tmp, "babelfin", "users"), "*.json").SingleOrDefault();
@@ -193,6 +273,61 @@ static int Run(string[] args)
         }
 
         Console.WriteLine($"seeded {Path.GetFileName(personFile)} on first decision");
+    }
+
+    // The device capability probe calls Jellyfin's profile helpers (container, video and audio conditions, the subtitle delivery
+    // choice) and builds its transcoder stand-in at runtime: run it here, in the plugin's own context on this Jellyfin version, so a
+    // helper that changed fails here instead of quietly turning "prefer tracks the app can play" off on the server.
+    {
+        var probeType = pluginAssembly.GetType("Jellyfin.Plugin.Babelfin.Decisions.DeviceCapabilityProbe", true)!;
+        var limitsType = pluginAssembly.GetType("Jellyfin.Plugin.Babelfin.Decisions.PlaybackLimits", true)!;
+        var noLimits = limitsType.GetProperty("None", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null)
+            ?? throw new InvalidOperationException("PlaybackLimits.None not found");
+        var probeMethod = probeType.GetMethod("Probe", BindingFlags.NonPublic | BindingFlags.Static, new[] { typeof(DeviceProfile), typeof(MediaSourceInfo), limitsType })
+            ?? throw new InvalidOperationException("DeviceCapabilityProbe.Probe(DeviceProfile, MediaSourceInfo, PlaybackLimits) not found");
+        var deviceSource = new MediaSourceInfo
+        {
+            Id = "bind-device",
+            Path = "/media/bind/movie.mkv",
+            Protocol = MediaProtocol.File,
+            Container = "mkv",
+            Bitrate = 8_000_000,
+            SupportsDirectPlay = true,
+            VideoType = VideoType.VideoFile,
+            MediaStreams = new List<MediaStream>
+            {
+                new() { Index = 0, Type = MediaStreamType.Video, Codec = "h264", Profile = "High", Level = 41, Width = 1920, Height = 1080, BitDepth = 8, IsDefault = true },
+                new() { Index = 1, Type = MediaStreamType.Audio, Codec = "aac", Language = "eng", Channels = 2, SampleRate = 48000, IsDefault = true },
+                new() { Index = 2, Type = MediaStreamType.Audio, Codec = "truehd", Language = "eng", Channels = 8, SampleRate = 48000 },
+                new() { Index = 3, Type = MediaStreamType.Subtitle, Codec = "ass", Language = "eng" },
+                new() { Index = 4, Type = MediaStreamType.Subtitle, Codec = "pgssub", Language = "eng" },
+            },
+        };
+        var deviceProfile = new DeviceProfile
+        {
+            Name = "bind",
+            MaxStreamingBitrate = 120_000_000,
+            DirectPlayProfiles = new[] { new DirectPlayProfile { Container = "mkv", Type = DlnaProfileType.Video, VideoCodec = "h264", AudioCodec = "aac" } },
+            ContainerProfiles = new[] { new ContainerProfile { Type = DlnaProfileType.Video, Container = "mkv", Conditions = new[] { new ProfileCondition(ProfileConditionType.LessThanEqual, ProfileConditionValue.NumAudioStreams, "8") } } },
+            CodecProfiles = new[]
+            {
+                new CodecProfile { Type = CodecType.Video, Codec = "h264", Conditions = new[] { new ProfileCondition(ProfileConditionType.LessThanEqual, ProfileConditionValue.VideoLevel, "51") } },
+                new CodecProfile { Type = CodecType.VideoAudio, Codec = "aac", Conditions = new[] { new ProfileCondition(ProfileConditionType.LessThanEqual, ProfileConditionValue.AudioChannels, "6") } },
+            },
+            SubtitleProfiles = new[] { new SubtitleProfile { Format = "ass", Method = SubtitleDeliveryMethod.External } },
+        };
+
+        var verdicts = probeMethod.Invoke(null, new[] { deviceProfile, deviceSource, noLimits })
+            ?? throw new InvalidOperationException($"the device capability probe returned nothing for a profile and a source on Jellyfin {requested} types");
+        string Read(string property) => verdicts.GetType().GetProperty(property)!.GetValue(verdicts) is IEnumerable<int> set ? string.Join(",", set.Order()) : "neutral";
+        var failures = (IReadOnlyList<Exception>)verdicts.GetType().GetProperty("Failures")!.GetValue(verdicts)!;
+        var (playable, showable, burnIn) = (Read("PlayableAudio"), Read("ShowableSubtitles"), Read("BurnInSubtitles"));
+        Console.WriteLine($"device capability probe: playable audio {playable}, showable subtitles {showable}, burned-in subtitles {burnIn}, failures {failures.Count}");
+        if (playable != "1" || showable != "3" || burnIn != "4" || failures.Count != 0)
+        {
+            throw new InvalidOperationException($"the device capability probe gave playable audio {playable}, showable subtitles {showable}, burned-in subtitles {burnIn} "
+                + $"instead of 1, 3 and 4 with no failures on Jellyfin {requested} types:\n  " + string.Join("\n  ", failures.Select(f => f.ToString())));
+        }
     }
 
     // A current old configuration with the retired activity field must remain untouched on startup.
@@ -227,7 +362,7 @@ static int Run(string[] args)
         throw new InvalidOperationException("explicit save lost the preserved newer-format XML");
     Console.WriteLine("PASS: newer configuration retained byte-for-byte on startup; explicit save preserves an original backup");
 
-    // JIT every method so any member reference that doesn't exist in Jellyfin 12.2 fails here, not on the server.
+    // JIT every method so any member reference that doesn't exist in the requested Jellyfin fails here, not on the server.
     var jitted = 0;
     var jitFailures = new List<string>();
     foreach (var t in types.Where(t => !t.ContainsGenericParameters))
@@ -249,10 +384,54 @@ static int Run(string[] args)
         }
     }
 
-    if (jitFailures.Count > 0) throw new InvalidOperationException("JIT failed (member missing in Jellyfin 12.2?):\n  " + string.Join("\n  ", jitFailures));
+    if (jitFailures.Count > 0) throw new InvalidOperationException($"JIT failed (member missing in Jellyfin {requested}?):\n  " + string.Join("\n  ", jitFailures));
     Console.WriteLine($"JIT of every plugin method OK ({jitted} methods and constructors)");
     Console.WriteLine("BIND TEST PASS");
     return 0;
+}
+
+// The version App.csproj restored the Jellyfin packages at, as a four-part assembly version (12.2.0 -> 12.2.0.0).
+static Version RequestedJellyfinVersion()
+{
+    var text = typeof(PluginLoadContext).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().SingleOrDefault(a => a.Key == "JellyfinVersion")?.Value
+        ?? throw new InvalidOperationException("App.csproj did not record JellyfinVersion");
+    return AssemblyVersionOf(text);
+}
+
+// A package version as Jellyfin's assembly version: 12.4.0 -> 12.4.0.0; a prerelease suffix (12.5.0-rc1) is not part of it.
+static Version AssemblyVersionOf(string packageVersion)
+{
+    var parsed = Version.Parse(packageVersion.Trim().Split('-', '+')[0]);
+    return new Version(parsed.Major, parsed.Minor, Math.Max(parsed.Build, 0), Math.Max(parsed.Revision, 0));
+}
+
+// Every member of a Jellyfin interface that a Babelfin type gets from the interface's default body instead of implementing it.
+static List<string> UnmappedJellyfinMembers(Type[] types)
+{
+    var unmapped = new List<string>();
+    foreach (var type in types.Where(t => !t.IsInterface && !t.ContainsGenericParameters))
+    {
+        foreach (var iface in type.GetInterfaces())
+        {
+            var host = iface.Assembly.GetName().Name ?? string.Empty;
+            if (!host.StartsWith("MediaBrowser", StringComparison.Ordinal) && !host.StartsWith("Jellyfin", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var map = type.GetInterfaceMap(iface);
+            for (var i = 0; i < map.InterfaceMethods.Length; i++)
+            {
+                var target = map.TargetMethods[i];
+                if (target is null || target.DeclaringType is null || target.DeclaringType.IsInterface)
+                {
+                    unmapped.Add($"{type.FullName} leaves {iface.FullName}.{map.InterfaceMethods[i].Name} unmapped");
+                }
+            }
+        }
+    }
+
+    return unmapped;
 }
 
 // Adapted from Jellyfin Project contributors' PluginLoadContext.cs; loader body retained.
@@ -311,7 +490,8 @@ public class EmptyCollectionManager : DispatchProxy
     }
 }
 
-/// <summary>Jellyfin's media source manager reduced to one call: a dual-audio source with defaults 1/3.</summary>
+/// <summary>Jellyfin's media source manager reduced to a few calls: a dual-audio source with defaults 1/3 (static and playback),
+/// a path protocol, and a live stream lookup that throws.</summary>
 sealed class DummyMediaSourceManagerFactory
 {
     public IMediaSourceManager Create() => DispatchProxy.Create<IMediaSourceManager, DummyMediaSourceManager>();
@@ -319,11 +499,36 @@ sealed class DummyMediaSourceManagerFactory
 
 public class DummyMediaSourceManager : DispatchProxy
 {
+    /// <summary>What GetLiveStreamInfo throws; it must reach the caller as this very exception.</summary>
+    public static readonly ArgumentException LiveStreamError = new("bind test: no such live stream");
+
+    private static int _pathProtocolCalls;
+
+    /// <summary>Gets how often GetPathProtocol reached this manager.</summary>
+    public static int PathProtocolCalls => Volatile.Read(ref _pathProtocolCalls);
+
     protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
     {
-        if (targetMethod!.Name != nameof(IMediaSourceManager.GetStaticMediaSources)) throw new NotSupportedException(targetMethod.Name);
+        switch (targetMethod!.Name)
+        {
+            case nameof(IMediaSourceManager.GetStaticMediaSources):
+                return (IReadOnlyList<MediaSourceInfo>)new List<MediaSourceInfo> { Source() };
+            case nameof(IMediaSourceManager.GetPlaybackMediaSources):
+                return Task.FromResult<IReadOnlyList<MediaSourceInfo>>(new List<MediaSourceInfo> { Source() });
+            case nameof(IMediaSourceManager.GetPathProtocol):
+                Interlocked.Increment(ref _pathProtocolCalls);
+                return args?[0] is string path && path.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? MediaProtocol.Http : MediaProtocol.File;
+            case nameof(IMediaSourceManager.GetLiveStreamInfo):
+                throw LiveStreamError;
+            default:
+                throw new NotSupportedException(targetMethod.Name);
+        }
+    }
+
+    private static MediaSourceInfo Source()
+    {
         MediaStream S(int i, MediaStreamType type, string lang, bool isDefault, bool forced = false) => new() { Index = i, Type = type, Language = lang, IsDefault = isDefault, IsForced = forced };
-        var source = new MediaSourceInfo
+        return new MediaSourceInfo
         {
             Id = "bind",
             DefaultAudioStreamIndex = 1,
@@ -334,7 +539,6 @@ public class DummyMediaSourceManager : DispatchProxy
                 S(3, MediaStreamType.Subtitle, "eng", true, true), S(4, MediaStreamType.Subtitle, "eng", false),
             },
         };
-        return (IReadOnlyList<MediaSourceInfo>)new List<MediaSourceInfo> { source };
     }
 }
 

@@ -156,8 +156,34 @@
         defaultT = typeof t === 'function' ? t : null;
     }
 
+    /**
+     * The language the pieces name things in, as a tag the browser's Intl accepts: Jellyfin Web stores some languages with an underscore
+     * ("es_419"), which Intl refuses (localeCompare and Collator throw). BabelfinI18n.uiLocale canonicalises; without it (an older
+     * i18n.js) the same steps run here. A tag that still isn't valid falls back to the translation file's language, else English.
+     */
     function uiLanguage(o) {
-        return (o && (o.uiLanguage || (o.t && o.t.language))) || (typeof navigator !== 'undefined' && navigator.language) || 'en';
+        const raw = (o && (o.uiLanguage || (o.t && o.t.language))) || (typeof navigator !== 'undefined' && navigator.language) || 'en';
+        const served = (o && o.t && o.t.language) || 'en';
+        const I18n = global.BabelfinI18n;
+        if (I18n && typeof I18n.uiLocale === 'function') {
+            return I18n.uiLocale(raw, served);
+        }
+        return validLocale(raw) || validLocale(served) || 'en';
+    }
+
+    function validLocale(value) {
+        const tag = String(value || '').replace(/_/g, '-').trim();
+        if (!tag) {
+            return null;
+        }
+        try {
+            if (typeof Intl !== 'undefined' && typeof Intl.getCanonicalLocales === 'function') {
+                return Intl.getCanonicalLocales(tag)[0] || null;
+            }
+        } catch (e) {
+            return null;
+        }
+        return /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag) ? tag : null;
     }
 
     /**
@@ -387,9 +413,33 @@
         return translated && translated !== key ? translated : body && (body.Message || body.message || body.Title || body.title) || fallback || '';
     }
 
+    // ----- Field-intent saves (the person page, the dashboard's server settings and its People editor) -----
+
+    /** The body a field-intent save sends: with the baseline's values of the named fields (ExpectedValues), or as it is when force is true ("Keep mine"). */
+    function intentPayload(body, original, fields, force) {
+        return force === true ? body : withExpected(body, original, fields);
+    }
+
+    /** Whether a failed save is the field-conflict answer: 409 with Code "field-conflict" (someone else changed a field this save names). */
+    function isFieldConflict(status, body) {
+        return status === 409 && !!body && (body.Code || body.code) === 'field-conflict';
+    }
+
+    /** The field paths a field-conflict answer names. */
+    function conflictPaths(problem) {
+        return problem.ConflictingPaths || problem.conflictingPaths || [];
+    }
+
+    /** "Reload": takes each conflicting path's value from the server's fresh document into every given document (the draft and its baseline), in order. */
+    function rebaseFields(fresh, paths, docs) {
+        paths.forEach(function (path) {
+            docs.forEach(function (doc) { setFieldValue(doc, path, fieldValue(fresh, path)); });
+        });
+    }
+
     function conflictPanel(options) {
         const o = options, p = o.problem, t = o.t;
-        const paths = p.ConflictingPaths || p.conflictingPaths || [];
+        const paths = conflictPaths(p);
         const actor = p.LastChangedBy || p.lastChangedBy;
         const name = p.LastChangedByName || p.lastChangedByName || o.actor || (actor === 'admin' ? t('conflict.admin') : t('conflict.someone'));
         const panel = h('div', { class: 'bfui bf-conflict', role: 'alert', tabindex: '-1' },
@@ -648,6 +698,8 @@
         const t = o.t;
         const locale = uiLanguage(o);
         const index = languageIndex(o.languages, locale);
+        // The guarded comparison: a tag the browser refuses never throws out of a search.
+        const compareNames = compareText(locale);
         const listId = uid('bfui-langs');
         let exclude = new Set((o.exclude || []).map(function (c) { return String(c).toLowerCase(); }));
         let shown = [];
@@ -684,7 +736,7 @@
                 }
                 scored.push({ entry: entry, score: score });
             });
-            scored.sort(function (a, b) { return a.score - b.score || a.entry.name.localeCompare(b.entry.name, locale); });
+            scored.sort(function (a, b) { return a.score - b.score || compareNames(a.entry.name, b.entry.name); });
             const groups = new Map();
             scored.slice(0, o.limit).forEach(function (s) {
                 const base = s.entry.base.toLowerCase();
@@ -923,6 +975,27 @@
             list.splice(i, 1);
             changed();
             render(list.length ? Math.min(i, list.length - 1) : undefined);
+            if (!list.length) {
+                focusEmpty();
+            }
+        }
+
+        // The last item is gone with its Remove button: focus goes to the add control, else to the "empty" line (unless onChange has
+        // already put it on a live control).
+        function focusEmpty() {
+            const active = document.activeElement;
+            if (!element.isConnected || (active && active !== document.body && active.isConnected)) {
+                return;
+            }
+            let target = element.querySelector('.bfui-list-add input:not([disabled]), .bfui-list-add select:not([disabled]), .bfui-list-add button:not([disabled])');
+            if (target && target.closest('[hidden]')) {
+                target = null;
+            }
+            if (!target) {
+                target = empty;
+                target.setAttribute('tabindex', '-1');
+            }
+            target.focus();
         }
 
         render();
@@ -2427,6 +2500,58 @@
     }
 
     /**
+     * overridesActions(options): the section glue around overridesTable, shared by the person page and the admin People editor. The page
+     * keeps its requests, its copy of the list and its repainting; this keeps the order of the steps and the stale-answer guard.
+     * options: { load() → Promise (the list), loaded(rows) (an array), failed(error) (optional), beforeReload() (optional),
+     *   beforeRemove() (optional), remove(row) → Promise (DELETE one; refuse a row without a real id by rejecting), removed(row),
+     *   removeAll() → Promise, removedAll() }.
+     * Returns { reload(), remove(row), removeAll() }:
+     * - reload() asks for the list again; only the answer to the latest call is used (Save doesn't wait for its reload, so a removal right
+     *   after it can overlap: an earlier answer arriving later is stale). It never rejects for a failed request (failed(error) is told).
+     * - remove(row) treats an override already gone (404, removed meanwhile) as removed; then removed(row) and reload().
+     * - removeAll() then removedAll() and reload(). A failed DELETE rejects before either.
+     */
+    function overridesActions(options) {
+        const o = options;
+        let revision = 0;
+
+        function reload() {
+            if (o.beforeReload) { o.beforeReload(); }
+            const token = ++revision;
+            return Promise.resolve(o.load()).then(function (list) {
+                if (token !== revision) { return; }
+                o.loaded(Array.isArray(list) ? list : []);
+            }, function (err) {
+                if (token !== revision) { return; }
+                if (o.failed) { o.failed(err); }
+            });
+        }
+
+        function remove(row) {
+            if (o.beforeRemove) { o.beforeRemove(); }
+            return Promise.resolve(o.remove(row)).then(null, function (err) {
+                if (err && err.status === 404) {
+                    return null;
+                }
+                throw err;
+            }).then(function () {
+                o.removed(row);
+                return reload();
+            });
+        }
+
+        function removeAll() {
+            if (o.beforeRemove) { o.beforeRemove(); }
+            return Promise.resolve(o.removeAll()).then(function () {
+                o.removedAll();
+                return reload();
+            });
+        }
+
+        return { reload: reload, remove: remove, removeAll: removeAll };
+    }
+
+    /**
      * overridesTable(container, options): a person's show and movie overrides as a table, for the person page and the admin
      * People editor: Show or movie | Library | Audio | Subtitles | Remove, sorted by library then name (a show's seasons after the show; rows
      * in no library last).
@@ -2790,11 +2915,13 @@
                 return tr(t, 'ui.item.episode', { series: item.SeriesName || '', season: number(item.ParentIndexNumber), episode: number(item.IndexNumber), name: name });
             case 'Season':
                 return tr(t, 'ui.item.season', { series: item.SeriesName || '', name: name });
-            default:
+            default: {
                 // A name that already ends in its year (taken from the file name or the file's own title) doesn't get it twice.
-                return item.ProductionYear && !new RegExp('[(\\[]' + item.ProductionYear + '[)\\]]\\s*$').test(name)
+                const yearText = item.ProductionYear ? String(item.ProductionYear).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+                return item.ProductionYear && !new RegExp('[(\\[]' + yearText + '[)\\]]\\s*$').test(name)
                     ? tr(t, 'ui.item.withYear', { name: name, year: item.ProductionYear })
                     : name;
+            }
         }
     }
 
@@ -2961,7 +3088,7 @@
 
     const CSS = [
         '.bfui{--bfx-text:var(--bf-text,var(--jf-palette-text-primary,#eee));--bfx-dim:var(--bf-dim,var(--jf-palette-text-secondary,rgba(255,255,255,.66)));',
-        '--bfx-accent:var(--bf-accent,var(--jf-palette-primary-main,#00a4dc));--bfx-surface:var(--bf-surface,rgba(255,255,255,.04));--bfx-surface2:var(--bf-surface-2,rgba(255,255,255,.08));',
+        '--bfx-accent:var(--bf-accent,var(--jf-palette-primary-main,#00a4dc));--bfx-accent-fill:var(--bf-accent-fill,#0076a3);--bfx-surface:var(--bf-surface,rgba(255,255,255,.04));--bfx-surface2:var(--bf-surface-2,rgba(255,255,255,.08));',
         '--bfx-border:var(--bf-border,rgba(255,255,255,.14));--bfx-danger:var(--bf-danger,#ff6b6b);--bfx-warn:var(--bf-warn,#f0b400);--bfx-radius:var(--bf-radius,8px);',
         '--bfx-panel:var(--bf-panel,var(--jf-palette-background-paper,#1c1c1c));color:var(--bfx-text);line-height:1.4;box-sizing:border-box}',
         '.bfui *,.bfui *::before,.bfui *::after{box-sizing:border-box}',
@@ -2987,7 +3114,7 @@
         '.bfui-select,.bfui-input{font:inherit;color:var(--bfx-text);background:var(--bfx-surface2);border:1px solid var(--bfx-border);border-radius:calc(var(--bfx-radius)*.75);padding:.45em .6em;min-height:2.4em;max-width:100%}',
         '.bfui-select option,.bfui-select optgroup{background:var(--bfx-panel);color:var(--bfx-text)}.bfui-select optgroup{color:var(--bfx-dim)}.bfui-input{width:100%}',
         '.bfui-btn{font:inherit;color:var(--bfx-text);background:var(--bfx-surface2);border:1px solid var(--bfx-border);border-radius:calc(var(--bfx-radius)*.75);padding:.45em .9em;min-height:2.4em;cursor:pointer}',
-        '.bfui-btn:hover:not([disabled]){background:rgba(255,255,255,.14)}.bfui-btn-primary,.bfui-btn-primary:hover:not([disabled]){background:var(--bfx-accent);border-color:transparent;color:#fff}',
+        '.bfui-btn:hover:not([disabled]){background:rgba(255,255,255,.14)}.bfui-btn-primary,.bfui-btn-primary:hover:not([disabled]){background:var(--bfx-accent-fill);border-color:transparent;color:#fff}',
         '.bfui-btn-danger,.bfui-btn-danger:hover:not([disabled]){background:var(--bfx-danger);border-color:transparent;color:#111}.bfui-btn[disabled],.bfui-icon-btn[disabled]{opacity:.4;cursor:default}',
         '.bfui-icon-btn{font:inherit;color:var(--bfx-text);background:transparent;border:1px solid transparent;border-radius:6px;min-width:2.2em;min-height:2.2em;cursor:pointer}',
         '.bfui-icon-btn:hover:not([disabled]){background:var(--bfx-surface2)}',
@@ -3023,16 +3150,16 @@
         '.bfui-results{list-style:none;padding:0;margin:.3em 0}',
         '.bfui-result{display:flex;width:100%;gap:.6em;justify-content:space-between;align-items:center;text-align:start;font:inherit;color:var(--bfx-text);background:var(--bfx-surface);border:1px solid var(--bfx-border);border-radius:var(--bfx-radius);padding:.55em .7em;margin:.2em 0;cursor:pointer}',
         '.bfui-result:hover{background:var(--bfx-surface2)}.bfui-result-name{min-width:0;overflow-wrap:anywhere}',
-        '.bfui-overlay{position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
+        '.bfui-overlay{position:fixed;inset:0;z-index:1000002;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1em}',
         '.bfui-dialog{background:var(--bfx-panel);color:var(--bfx-text);border:1px solid var(--bfx-border);border-radius:calc(var(--bfx-radius)*1.5);padding:1.2em 1.3em;max-width:30em;width:100%;box-shadow:0 20px 50px rgba(0,0,0,.6)}',
         '.bfui-dialog-title{margin:0 0 .5em;font-size:1.2em}.bfui-dialog-message{margin:0 0 1.2em;white-space:pre-line}.bfui-dialog-actions{display:flex;justify-content:flex-end;gap:.6em;flex-wrap:wrap}',
-        '.bfui-toasts{position:fixed;z-index:100001;left:50%;bottom:1.2em;transform:translateX(-50%);display:flex;flex-direction:column;gap:.5em;align-items:center;pointer-events:none;width:max-content;max-width:calc(100vw - 2em)}',
+        '.bfui-toasts{position:fixed;z-index:1000003;left:50%;bottom:1.2em;transform:translateX(-50%);display:flex;flex-direction:column;gap:.5em;align-items:center;pointer-events:none;width:max-content;max-width:calc(100vw - 2em)}',
         '.bfui-toast{pointer-events:auto;background:var(--bfx-panel);color:var(--bfx-text);border:1px solid var(--bfx-border);border-left:4px solid var(--bfx-accent);border-radius:var(--bfx-radius);padding:.6em 1em;box-shadow:0 8px 24px rgba(0,0,0,.5)}',
         '.bfui-toast-error{border-left-color:var(--bfx-danger)}',
         '.bfui-mode{display:flex;width:100%;max-width:36em;margin:0 0 .8em;padding:.25em;gap:.25em;background:var(--bfx-surface2);border:1px solid var(--bfx-border);border-radius:calc(var(--bfx-radius)*1.25)}',
         '.bfui-mode-option{flex:1 1 0;min-width:0;min-height:max(2.75em,44px);margin:0;padding:.45em .7em;font:inherit;font-weight:600;line-height:1.25;color:var(--bfx-dim);background:transparent;border:1px solid transparent;border-radius:var(--bfx-radius);cursor:pointer;text-align:center;overflow-wrap:anywhere}',
         '.bfui-mode-option:hover:not([aria-checked="true"]){background:rgba(255,255,255,.06);color:var(--bfx-text)}',
-        '.bfui-mode-option[aria-checked="true"]{background:var(--bfx-accent);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}',
+        '.bfui-mode-option[aria-checked="true"]{background:var(--bfx-accent-fill);color:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35)}',
         '.bfui .bfui-mode-option:focus-visible{outline:2px solid var(--bfx-text);outline-offset:2px}',
         '@media (forced-colors:active){.bfui-mode-option[aria-checked="true"]{border-color:Highlight;outline:2px solid Highlight}}',
         '.bfui-table-none{margin:.4em 0}',
@@ -3075,14 +3202,21 @@
         };
     }
 
+    // Version 3 adds apiError, intentPayload, isFieldConflict, conflictPaths, rebaseFields, overridesActions, deepCopy and compactId. The
+    // first copy loaded into a window stays, so a page may meet an older one: check a member before calling it.
     global.BabelfinUI = Object.freeze({
-        version: 2,
+        version: 3,
         ENUMS: ENUMS,
         FIELDS: FIELDS,
         api: api,
         problemErrors: problemErrors,
+        apiError: apiError,
         fieldValue: fieldValue, setFieldValue: setFieldValue, withExpected: withExpected,
         expectedHeaders: expectedHeaders, problemMessage: problemMessage, conflictPanel: conflictPanel,
+        intentPayload: intentPayload, isFieldConflict: isFieldConflict, conflictPaths: conflictPaths, rebaseFields: rebaseFields,
+        overridesActions: overridesActions,
+        deepCopy: deepCopy,
+        compactId: compactId,
         h: h,
         clear: clear,
         uid: uid,

@@ -22,6 +22,13 @@
     const ACTIVITY_MAX = 5000;
     const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
     const PICK = '__pick';
+    // Without the Navigation API: how long a step back to this page may take before the question is asked where the browser is, and how
+    // many such steps one leave may take.
+    const ROLLBACK_WAIT_MS = 1500;
+    const ROLLBACK_STEPS = 3;
+    // Request deadlines: a read, and a save (imports, resets and the backup download have none).
+    const READ_TIMEOUT_MS = 30000;
+    const SAVE_TIMEOUT_MS = 60000;
     const FOLD_KEY = 'babelfin.admin.open.';
     const KEYWORD_LISTS = ['PartialWords', 'SdhWords', 'FullWords', 'CommentaryWords', 'AudioDescriptionWords'];
     const APP_MODES = ['Trust', 'ReplaceOnAutoplay', 'ReplaceUnlessManual'];
@@ -45,6 +52,28 @@
 
     function ui() {
         return window.BabelfinUI || null;
+    }
+
+    /**
+     * The UI language as a tag the browser's Intl accepts (Jellyfin Web stores some languages as "es_419", which Intl refuses):
+     * BabelfinI18n.uiLocale, or the same steps here with an older i18n.js. A tag that is still not valid gives the served file's language.
+     */
+    function uiLocale(raw, served) {
+        const I18n = window.BabelfinI18n;
+        if (I18n && typeof I18n.uiLocale === 'function') {
+            return I18n.uiLocale(raw, served);
+        }
+        const valid = function (value) {
+            const tag = String(value || '').replace(/_/g, '-').trim();
+            if (!tag) { return null; }
+            try {
+                if (typeof Intl !== 'undefined' && typeof Intl.getCanonicalLocales === 'function') { return Intl.getCanonicalLocales(tag)[0] || null; }
+            } catch (e) {
+                return null;
+            }
+            return /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag) ? tag : null;
+        };
+        return valid(raw) || valid(served) || 'en';
     }
 
     function identityT() {
@@ -200,7 +229,7 @@
             } else if (key === 'Libraries') {
                 const rows = function (list, baseline) {
                     const byId = {};
-                    (list || []).forEach(function (row, index) {
+                    (list || []).forEach(function (row) {
                         const id = row && normId(row.LibraryId);
                         const duplicate = id && (list || []).filter(function (entry) { return entry && normId(entry.LibraryId) === id; }).length > 1;
                         if (!row || typeof row.LibraryId !== 'string' || !/^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(row.LibraryId) || /^0+$/.test(id) || duplicate) {
@@ -268,7 +297,7 @@
     // Genre controls close over their rule object. Keep surviving objects, even when the response assigns a new row its id.
     function retainGenreRules(previous, incoming) {
         const UI = ui(), before = previous || [], used = new Set();
-        if (!UI || typeof UI.isGenreRow !== 'function') { return { rows: incoming || [], redraw: true }; }
+        if (!UI) { return { rows: incoming || [], redraw: true }; }
         const genre = function (rule) { return UI.isGenreRow(rule) ? rule.Conditions[0].Values[0].trim().toLowerCase() : null; };
         const visible = before.filter(UI.isGenreRow);
         const displayed = function (list) { return list.map(function (rule) { return { name: rule.Conditions[0].Values[0], fields: tableFields(rule.Settings) }; }); };
@@ -325,7 +354,7 @@
             return t('common.unknownLanguage');
         }
         const UI = ui();
-        if (UI && typeof UI.languageName === 'function') {
+        if (UI) {
             try {
                 const name = UI.languageName(code, { languages: S.languageList || [], uiLanguage: S.lang });
                 if (name && name.name) {
@@ -367,7 +396,7 @@
 
     function toast(message, kind) {
         const UI = ui();
-        if (UI && typeof UI.toast === 'function') {
+        if (UI) {
             try {
                 UI.toast(message, { kind: kind || 'info' });
                 return;
@@ -387,7 +416,7 @@
     function confirmAsync(message, options) {
         const o = options || {};
         const UI = ui();
-        if (UI && typeof UI.confirm === 'function') {
+        if (UI) {
             try {
                 const state = S;
                 const previousDialogs = Array.from(document.querySelectorAll('.bfui-dialog'));
@@ -501,16 +530,56 @@
         return plain ? plain[1] : fallback;
     }
 
+    /** The warning codes of an answer's X-Babelfin-Warning header (a save that succeeded with something to say). */
+    function warningCodes(response) {
+        let header;
+        try {
+            header = response.headers && typeof response.headers.get === 'function' ? response.headers.get('X-Babelfin-Warning') : null;
+        } catch (e) {
+            header = null;
+        }
+        return String(header || '').split(',').map(function (code) { return code.trim(); }).filter(Boolean);
+    }
+
+    /**
+     * The page's own request helper. It is deliberately not ui.js's BabelfinUI.api (tools/tests/admin-regression.test.js pins the
+     * differences), because:
+     * - the first ui.js loaded into a window is the one that stays, and this page must still work with an older or missing one;
+     * - URLs and queries go through ApiClient.getUrl (the server address Jellyfin Web uses, and its query encoding: dryRun=false must stay
+     *   in the query, the server's default is a preview);
+     * - the auth headers are Jellyfin Web's own (ApiClient.setRequestHeaders), with the token as the fallback;
+     * - no body is sent when options.body is undefined (ui.js's putJSON and postJSON send "null");
+     * - options.blob reads a file and its name from Content-Disposition (the backup download);
+     * - a failure is an Error with .status and .problem (the parsed problem body, or null), which problemOf and the conflict handling read;
+     * - options.timeoutMs gives up after that long (the network-error message, status 0), so a stalled server can't keep the page frozen;
+     * - options.onWarning(codes) gets the X-Babelfin-Warning codes of a successful answer.
+     */
     function request(method, path, options) {
         options = options || {};
         const hasBody = options.body !== undefined;
         const url = ApiClient.getUrl(path, cleanQuery(options.query));
-        return fetch(url, {
+        const init = {
             method: method,
             headers: Object.assign(authHeaders(hasBody), options.headers),
             body: hasBody ? JSON.stringify(options.body) : undefined,
             credentials: 'same-origin'
-        }).then(function (response) {
+        };
+        let controller = null;
+        if (options.timeoutMs && typeof AbortController === 'function') {
+            try {
+                controller = new AbortController();
+                init.signal = controller.signal;
+            } catch (e) {
+                controller = null;
+            }
+        }
+        const sent = fetch(url, init).then(function (response) {
+            if (response.ok && typeof options.onWarning === 'function') {
+                const codes = warningCodes(response);
+                if (codes.length) {
+                    try { options.onWarning(codes); } catch (e) { console.warn('[Babelfin] a save warning could not be shown', e); }
+                }
+            }
             if (options.blob && response.ok) {
                 return response.blob().then(function (blob) {
                     return { blob: blob, name: fileNameOf(response, options.fileName) };
@@ -534,13 +603,48 @@
                 return data;
             });
         });
+        if (!options.timeoutMs) {
+            return sent;
+        }
+        // The deadline races the request (an engine without AbortController, or a fetch that ignores the signal, is covered too).
+        return new Promise(function (resolve, reject) {
+            let timedOut = false;
+            const timer = setTimeout(function () {
+                timedOut = true;
+                if (controller) {
+                    try { controller.abort(); } catch (e) { /* already settled */ }
+                }
+                reject(timeoutError());
+            }, options.timeoutMs);
+            sent.then(function (value) {
+                clearTimeout(timer);
+                if (!timedOut) { resolve(value); }
+            }, function (err) {
+                clearTimeout(timer);
+                if (!timedOut) { reject(err); }
+            });
+        });
     }
 
+    function timeoutError() {
+        const err = userError(t('common.networkError'));
+        err.status = 0;
+        err.timedOut = true;
+        return err;
+    }
+
+    // Saves get a deadline too, except an import and a reset, which can take long on a big server.
+    const UNTIMED_POSTS = ['Babelfin/Admin/Import', 'Babelfin/Admin/ResetAll'];
+
     const api = {
-        get: function (path, query) { return request('GET', path, { query: query }); },
-        put: function (path, body, query, headers) { return request('PUT', path, { body: body, query: query, headers: headers }); },
-        post: function (path, body, query) { return request('POST', path, { body: body, query: query }); },
-        del: function (path, query) { return request('DELETE', path, { query: query }); },
+        get: function (path, query) { return request('GET', path, { query: query, timeoutMs: READ_TIMEOUT_MS }); },
+        put: function (path, body, query, headers, extra) {
+            return request('PUT', path, { body: body, query: query, headers: headers, timeoutMs: SAVE_TIMEOUT_MS, onWarning: extra && extra.onWarning });
+        },
+        post: function (path, body, query) {
+            return request('POST', path, { body: body, query: query, timeoutMs: UNTIMED_POSTS.indexOf(path) >= 0 ? 0 : SAVE_TIMEOUT_MS });
+        },
+        del: function (path, query) { return request('DELETE', path, { query: query, timeoutMs: SAVE_TIMEOUT_MS }); },
         blob: function (path, query, fileName) { return request('GET', path, { query: query, blob: true, fileName: fileName }); }
     };
 
@@ -638,7 +742,7 @@
         box.textContent = box.textContent ? box.textContent + ' · ' + message : message;
         box.classList.remove('hide');
         const UI = ui();
-        if (UI && typeof UI.reveal === 'function') {
+        if (UI) {
             UI.reveal(node);
         }
     }
@@ -895,7 +999,7 @@
             const intended = clone(original);
             mutate(intended);
             const fields = editedFields(original, intended);
-            return fields.length ? api.put('Babelfin/Admin/Settings', force === true ? changed : ui().withExpected(changed, original, fields), { fields: fields.join(',') }) : fresh;
+            return fields.length ? api.put('Babelfin/Admin/Settings', intentBodyFor(changed, original, fields, force), { fields: fields.join(',') }) : fresh;
         }).then(function (saved) {
             if (!current(state, revision)) { return; }
             state.config = saved;
@@ -906,12 +1010,41 @@
         }, function (err) {
             if (current(state, revision)) {
                 finish();
-                if (err.status === 409 && err.problem && (err.problem.Code || err.problem.code) === 'field-conflict') {
+                if (fieldConflict(err)) {
                     serverConflict(err.problem, box);
                 } else { showErrors(err, box, state.claims); }
             }
             throw err;
         }).finally(finish);
+    }
+
+    /**
+     * The body of a field-intent save: BabelfinUI.intentPayload when this window's ui.js has it. The first ui.js loaded into a window is the
+     * one that stays (Jellyfin Web's tab may hold an earlier release's copy, BabelfinUI version 2, after an upgrade without a reload), so an older
+     * one sends the same request through withExpected, as that release did; with neither, the page says its files are out of date.
+     */
+    function intentBodyFor(body, original, fields, force) {
+        const UI = ui();
+        if (UI && typeof UI.intentPayload === 'function') {
+            return UI.intentPayload(body, original, fields, force);
+        }
+        if (force === true) {
+            return body;
+        }
+        if (UI && typeof UI.withExpected === 'function') {
+            return UI.withExpected(body, original, fields);
+        }
+        throw userError(t('people.needsUpdate'));
+    }
+
+    /**
+     * Whether a failed save is the field-conflict answer (BabelfinUI.isFieldConflict; never with no ui.js to draw the conflict panel, nor with
+     * an older one that lacks the conflict helpers: the answer then shows as a plain error).
+     */
+    function fieldConflict(err) {
+        const UI = ui();
+        return !!UI && typeof UI.isFieldConflict === 'function' && typeof UI.conflictPaths === 'function' && typeof UI.rebaseFields === 'function'
+            && typeof UI.conflictPanel === 'function' && UI.isFieldConflict(err.status, err.problem);
     }
 
     function conflictActor(problem) {
@@ -930,17 +1063,14 @@
 
     function serverConflict(problem, box) {
         const state = S, revision = state.revision, UI = ui();
-        const paths = problem.ConflictingPaths || problem.conflictingPaths || [];
+        const paths = UI.conflictPaths(problem);
         const panel = UI.conflictPanel({ t: t, problem: problem, actor: conflictActor(problem), label: conflictLabel,
             reload: function () {
                 return api.get('Babelfin/Admin/Settings').then(function (fresh) {
                     if (!current(state, revision)) { if (panel.parentNode) { panel.parentNode.removeChild(panel); } return; }
                     const baseline = clone(state.expectedBase || state.config), draft = clone(state.config);
                     Object.keys(state.pending).forEach(function (key) { state.pending[key](draft); });
-                    paths.forEach(function (path) {
-                        UI.setFieldValue(baseline, path, UI.fieldValue(fresh, path));
-                        UI.setFieldValue(draft, path, UI.fieldValue(fresh, path));
-                    });
+                    UI.rebaseFields(fresh, paths, [baseline, draft]);
                     const remaining = editedFields(baseline, draft);
                     state.config = draft; state.expectedBase = baseline;
                     state.pending = remaining.length ? { retained: function (target) { applyEditedFields(target, draft, remaining); } } : {};
@@ -1013,7 +1143,7 @@
     /** An "i" button explaining a setting (BabelfinUI.infoTip), or null before the shared components load. Returns { element, tipId }. */
     function info(label, text) {
         const UI = ui();
-        return UI && typeof UI.infoTip === 'function' && text ? UI.infoTip({ t: S.uiT || t, label: label, text: text }) : null;
+        return UI && text ? UI.infoTip({ t: S.uiT || t, label: label, text: text }) : null;
     }
 
     /** Adds the tip's text to a control's accessible description. */
@@ -1226,7 +1356,7 @@
         const priorStatus = q('#bfChoiceStatus');
         if (priorStatus && priorStatus.parentNode) { priorStatus.parentNode.removeChild(priorStatus); }
         const UI = ui();
-        if (UI && typeof UI.choiceStatus === 'function') {
+        if (UI) {
             S.choiceStatus = UI.choiceStatus({
                 className: 'bf-hint', text: t('page.noChoices'),
                 load: function () { return api.get('Babelfin/Admin/ChoiceStatus'); }
@@ -1426,6 +1556,14 @@
         return S.uiT(key);
     }
 
+    /** Shows the warnings a successful save came back with (X-Babelfin-Warning codes), each in its own toast; an unknown code as itself. */
+    function showSaveWarnings(codes) {
+        (codes || []).forEach(function (code) {
+            const key = 'warning.' + code;
+            toast(S.uiT.has(key) ? S.uiT(key) : String(code), 'warning');
+        });
+    }
+
     /**
      * What a People row shows in its Audio or Subtitles column, from the GET Admin/Users row: "Default" without a Babelfin
      * file or without a choice, "Set per library" when the person chooses per library, else the "every library" choice in words through
@@ -1441,7 +1579,7 @@
         }
         const UI = ui();
         const layer = u.Table && typeof u.Table === 'object' ? u.Table : null;
-        if (!UI || typeof UI.tableAudioValue !== 'function' || typeof UI.tableSubtitleValue !== 'function') {
+        if (!UI) {
             return layer ? uiWord('ui.table.custom') : uiWord('ui.default');
         }
         const value = kind === 'audio' ? UI.tableAudioValue(layer, []) : UI.tableSubtitleValue(layer, []);
@@ -1474,7 +1612,7 @@
     function tableNames(list) {
         const UI = ui();
         const names = new Map();
-        if (!UI || typeof UI.tableLanguages !== 'function') {
+        if (!UI) {
             return names;
         }
         const codes = [];
@@ -1711,7 +1849,7 @@
         claims.push({ path: 'everyday.understood', node: langRow });
         const UI = ui();
         const codes = (work.Everyday.Understood || []).slice();
-        if (UI && typeof UI.languageList === 'function') {
+        if (UI) {
             UI.languageList(langHost, codes, {
                 t: S.uiT,
                 languages: S.languageList || [],
@@ -1750,20 +1888,22 @@
             }
             const toName = target.options[target.selectedIndex].text;
             confirmAsync(t('people.copyConfirm', { from: name, to: toName })).then(function (ok) {
-                if (!ok) {
+                if (!ok || !current(state, revision) || state.person !== editor) {
                     return;
                 }
                 clearProblem(box);
                 busy(copyGo, true);
                 api.post('Babelfin/Admin/Users/' + encodeURIComponent(u.UserId) + '/CopyTo/' + encodeURIComponent(to)).then(function (result) {
                     busy(copyGo, false);
-                    const skipped = (result && (result.SkippedItemIds || result.skippedItemIds)) || [];
-                    toast(skipped.length ? t('people.copiedSkipped', { count: skipped.length }) : t('people.copied'));
                     invalidate('users');
                     if (S.choiceStatus) { S.choiceStatus.refresh(); }
+                    if (!current(state, revision)) { return; }
+                    const skipped = (result && (result.SkippedItemIds || result.skippedItemIds)) || [];
+                    toast(skipped.length ? t('people.copiedSkipped', { count: skipped.length }) : t('people.copied'));
                     renderPeople(u.UserId);
                 }, function (err) {
                     busy(copyGo, false);
+                    if (!current(state, revision) || state.person !== editor) { return; }
                     showErrors(err, box, []);
                 });
             });
@@ -1794,34 +1934,37 @@
             return Array.isArray(own) ? own : ((row && Array.isArray(row[field]) && row[field]) || []);
         }
 
-        // The list again from the server (after a removal, so an override added meanwhile shows too); a failure keeps what is shown.
-        function reloadOverrides() {
-            if (S.choiceStatus) { S.choiceStatus.refresh(); }
-            return api.get(overridesPath(u.UserId)).then(function (list) {
-                overrideRows = Array.isArray(list) ? list : [];
+        // The section's steps and its stale-answer guard come from ui.js (shared with the person page); the requests and the repainting are
+        // this editor's. Without them (an older ui.js) the section says the files are out of date, like it does without ui.js.
+        const overrideActions = UI && typeof UI.overridesActions === 'function' ? UI.overridesActions({
+            beforeReload: function () { if (S.choiceStatus) { S.choiceStatus.refresh(); } },
+            // The list again from the server (after a removal, so an override added meanwhile shows too); a failure keeps what is shown.
+            // Only the answer to the latest request is shown: an earlier one that arrives after it is stale.
+            load: function () { return api.get(overridesPath(u.UserId)); },
+            loaded: function (rows) {
+                if (!current(state, revision) || state.person !== editor) { return; }
+                overrideRows = rows;
                 overridesError = null;
                 paintOverridesTitle();
                 if (overridesView) {
                     overridesView.refresh(overrideRows);
                 }
-            }, function (err) {
+            },
+            failed: function (err) {
+                if (!current(state, revision) || state.person !== editor) { return; }
                 overridesError = err;
-            });
-        }
-
-        // DELETE Admin/Users/{id}/Overrides/{itemId}?scope=…: the explicit settings and the remembered track change go together.
-        function removeOverride(row) {
-            clearProblem(box);
-            // Inside a promise, so a row overridesPath refuses (no real id) comes back as a rejection and nothing is sent.
-            return Promise.resolve().then(function () {
-                return api.del(overridesPath(u.UserId, row), { scope: row.Scope });
-            }).then(null, function (err) {
-                // Gone already (removed meanwhile): the list is brought up to date below all the same.
-                if (err && err.status === 404) {
-                    return null;
-                }
-                throw err;
-            }).then(function () {
+            },
+            beforeRemove: function () { clearProblem(box); },
+            // DELETE Admin/Users/{id}/Overrides/{itemId}?scope=…: the explicit settings and the remembered track change go together.
+            // Inside a promise, so a row overridesPath refuses (no real id) comes back as a rejection and nothing is sent. One gone
+            // already (removed meanwhile) counts as removed: the list is brought up to date all the same.
+            remove: function (row) {
+                return Promise.resolve().then(function () {
+                    return api.del(overridesPath(u.UserId, row), { scope: row.Scope });
+                });
+            },
+            removed: function (row) {
+                if (!current(state, revision) || state.person !== editor) { return; }
                 [work, original].forEach(function (each) {
                     if (Array.isArray(each.Overrides)) {
                         each.Overrides = each.Overrides.filter(function (o) { return !sameOverride(o, row); });
@@ -1831,21 +1974,29 @@
                 paintOverridesTitle();
                 toast(uiWord('overrides.removed'));
                 changed();
-                return reloadOverrides();
-            });
-        }
-
-        function removeAllOverrides() {
-            clearProblem(box);
-            return api.del(overridesPath(u.UserId) + '/All').then(function () {
+            },
+            removeAll: function () { return api.del(overridesPath(u.UserId) + '/All'); },
+            removedAll: function () {
+                if (!current(state, revision) || state.person !== editor) { return; }
                 work.Overrides = [];
                 original.Overrides = [];
                 overrideRows = [];
                 paintOverridesTitle();
                 toast(uiWord('overrides.removeAll.done'));
                 changed();
-                return reloadOverrides();
-            });
+            }
+        }) : null;
+
+        function reloadOverrides() {
+            return overrideActions.reload();
+        }
+
+        function removeOverride(row) {
+            return overrideActions.remove(row);
+        }
+
+        function removeAllOverrides() {
+            return overrideActions.removeAll();
         }
 
         // The section's body: the help line, then the table (or a message and "Refresh" when the list couldn't be loaded).
@@ -1854,14 +2005,17 @@
             const listHost = h('div', { class: 'bf-person-overrides-list' });
             overridesView = null;
             append(clear(body), [hint(uiWord('overrides.helpAdmin')), listHost]);
-            if (!UI || typeof UI.overridesTable !== 'function') {
+            if (!UI || !overrideActions) {
                 append(listHost, hint(t('people.needsUpdate')));
                 return;
             }
             if (!overrideRows) {
                 showLoadError(listHost, overridesError);
                 append(listHost, smallButton(t('common.refresh'), function () {
-                    reloadOverrides().then(function () { fillOverrides(body); });
+                    reloadOverrides().then(function () {
+                        if (!current(state, revision) || state.person !== editor) { return; }
+                        fillOverrides(body);
+                    });
                 }));
                 return;
             }
@@ -1891,12 +2045,13 @@
             busy(saveBtn, true);
             changed();
             const submitted = clone(work);
-            let committed = false, committedDocument = null;
+            let committed = false, committedDocument = null, warnings = [];
             // Both intent construction and the request run inside the chain: malformed rows fail visibly and release Save.
             Promise.resolve().then(function () {
                 const fields = editedFields(original, submitted);
                 if (!fields.length) { return null; }
-                return api.put(userPath(u.UserId), force === true ? submitted : ui().withExpected(submitted, original, fields), { keepOverrides: true, fields: fields.join(',') });
+                return api.put(userPath(u.UserId), intentBodyFor(submitted, original, fields, force), { keepOverrides: true, fields: fields.join(',') }, undefined,
+                    { onWarning: function (codes) { warnings = codes; } });
             }).then(function (saved) {
                 if (!saved) { return; }
                 committed = true;
@@ -1931,6 +2086,7 @@
                 if (genres.redraw && redrawEditorGenres) { redrawEditorGenres(); }
                 // Keep the live controls, including text still being typed. Their callbacks read the rebased working document.
                 toast(t('common.saved'));
+                showSaveWarnings(warnings);
                 invalidate('users');
                 users().then(function (list) {
                     if (!current(state, revision) || state.person !== editor) { return; }
@@ -1947,21 +2103,18 @@
             }).catch(function (err) {
                 if (!current(state, revision) || state.person !== editor) { return; }
                 if (committed) {
-                    state.person = { id: editor.id, dirty: false };
+                    state.person = { id: editor.id, row: editor.row, dirty: false };
                     clear(host);
                     personEditor(host, u, committedDocument, defaults, libs, { rows: overrideRows, error: overridesError });
                     append(host, hint(t('common.savedReload')));
-                } else if (err.status === 409 && err.problem && (err.problem.Code || err.problem.code) === 'field-conflict') {
-                    const problem = err.problem, UI = ui(), paths = problem.ConflictingPaths || problem.conflictingPaths || [];
+                } else if (fieldConflict(err)) {
+                    const problem = err.problem, UI = ui(), paths = UI.conflictPaths(problem);
                     const panel = UI.conflictPanel({ t: t, problem: problem, actor: conflictActor(problem), label: conflictLabel,
                         reload: function () {
                             return api.get(userPath(u.UserId)).then(function (fresh) {
                                 if (!current(state, revision) || state.person !== editor) { return; }
                                 const latest = personDoc(fresh), nextBase = clone(original), draft = clone(work);
-                                paths.forEach(function (path) {
-                                    UI.setFieldValue(nextBase, path, UI.fieldValue(latest, path));
-                                    UI.setFieldValue(draft, path, UI.fieldValue(latest, path));
-                                });
+                                UI.rebaseFields(latest, paths, [nextBase, draft]);
                                 clear(host); personEditor(host, u, draft, defaults, libs, { rows: overrideRows, error: overridesError }, nextBase);
                             });
                         },
@@ -2078,7 +2231,12 @@
         return enumName('AppModeKind', row ? row.Mode : shipped.UnknownAppMode) || 'Trust';
     }
 
-    /** The per-app table, "Apps not listed", and the two playback switches. */
+    /** Whether a client remembers pre-play choices by default when no explicit setting overrides it. */
+    function shippedRememberPrePlay(client) {
+        return /^(jellyfin web|jellyfin media player|jellyfin desktop|jellyfin android|jellyfin for android)$/i.test(String(client || '').trim());
+    }
+
+    /** The per-app table, "Apps not listed", and the three playback switches. */
     function appsGroup(host) {
         const state = S, revision = S.revision;
         const cfg = S.config;
@@ -2097,7 +2255,7 @@
                 const initial = enumName('AppModeKind', app.Mode) || 'Trust';
                 const sel = dropdown(modeChoices, initial, t('apps.mode') + ' · ' + app.Client);
                 const rememberInitial = typeof app.RememberPrePlayChoices === 'boolean' ? app.RememberPrePlayChoices
-                    : /^(jellyfin web|jellyfin media player|jellyfin desktop|jellyfin android|jellyfin for android)$/i.test(app.Client);
+                    : shippedRememberPrePlay(app.Client);
                 const remember = h('input', { type: 'checkbox', checked: rememberInitial, 'aria-label': t('apps.rememberPrePlay') + ' · ' + app.Client });
                 const tr = h('tr', null, [h('th', { scope: 'row' }, [h('span', { text: app.Client }), fieldErrorBox()]), h('td', { 'data-label': t('apps.mode') }, sel), h('td', { 'data-label': t('apps.rememberPrePlay') }, remember)]);
                 const rememberChanged = function () {
@@ -2114,7 +2272,7 @@
                 S.restorers.push(function (shipped) {
                     const row = (shipped.AppModes || []).find(function (a) { return a && String(a.Client).trim().toLowerCase() === String(app.Client).trim().toLowerCase(); });
                     remember.checked = row && typeof row.RememberPrePlayChoices === 'boolean' ? row.RememberPrePlayChoices
-                        : /^(jellyfin web|jellyfin media player|jellyfin desktop|jellyfin android|jellyfin for android)$/i.test(app.Client);
+                        : shippedRememberPrePlay(app.Client);
                     rememberChanged();
                 });
                 const changed = function () {
@@ -2176,12 +2334,16 @@
             correct.input.checked = correctValue !== 'Off';
             correctChanged();
         });
+        // A response without the field counts as on (the shipped value).
+        const prefer = checkRow(t('option.preferPlayable'), cfg.PreferPlayableTracks !== false, 'PreferPlayableTracks', function (fresh, v) { fresh.PreferPlayableTracks = v; }, t('option.preferPlayable.info'));
+        S.restorers.push(function (shipped) { prefer.set(shipped.PreferPlayableTracks !== false); });
         const compat = checkRow(t('option.compatibility'), cfg.CompatibilityMode, 'CompatibilityMode', function (fresh, v) { fresh.CompatibilityMode = v; }, t('option.compatibility.info'));
         S.restorers.push(function (shipped) { compat.set(!!shipped.CompatibilityMode); });
         append(host, [
             list,
             unknownRow,
             correct.node,
+            prefer.node,
             compat.node
         ]);
     }
@@ -2235,7 +2397,7 @@
             const langHost = h('div', { class: 'bf-row-control' });
             const langRow = h('div', { class: 'bf-row' }, [h('div', { class: 'bf-row-label', text: uiWord('languages.title') }), langHost, fieldErrorBox()]);
             const UI = ui();
-            if (UI && typeof UI.languageList === 'function') {
+            if (UI) {
                 UI.languageList(langHost, stored.slice(), {
                     t: S.uiT,
                     languages: S.languageList || [],
@@ -2388,13 +2550,14 @@
         return r;
     }
 
-    /* ---------- Troubleshooting: Check a title, Activity ---------- */
+    /* ---------- Troubleshooting: Check a title, Activity, Diagnostic summary ---------- */
 
     function renderTools() {
         S.rendered.tools = true;
         const body = clear(q('#bfTools'));
         foldGroup(body, 'check', t('check.title'), checkTool);
         foldGroup(body, 'activity', t('activity.title'), activityTool, true);
+        foldGroup(body, 'diagnostics', t('diag.title'), diagnosticsTool, true);
     }
 
     /* ---------- Back up and restore: its own section, last on the page ---------- */
@@ -2455,7 +2618,7 @@
                     append(searchHost, hint(t('check.choosePerson')));
                     return;
                 }
-                if (!UI || typeof UI.itemSearch !== 'function' || typeof UI.api !== 'function') {
+                if (!UI || typeof UI.itemSearch !== 'function') {
                     append(searchHost, hint(t('people.needsUpdate')));
                     return;
                 }
@@ -2615,9 +2778,13 @@
             load();
         });
         more.classList.add('hide');
+        // A change of filter or Refresh can overlap an earlier request: only the latest one's answer is shown.
+        let revision = 0;
         const load = function () {
+            const token = ++revision;
             busy(more, true);
             api.get('Babelfin/Admin/Activity', { limit: limit, userId: person.value || null }).then(function (entries) {
+                if (token !== revision) { return; }
                 busy(more, false);
                 const list = entries || [];
                 clear(result);
@@ -2635,6 +2802,7 @@
                     ]);
                 }), 'bf-stack bf-activity-table'));
             }, function (err) {
+                if (token !== revision) { return; }
                 busy(more, false);
                 more.classList.add('hide');
                 showLoadError(result, err);
@@ -2657,6 +2825,214 @@
             }
             (S.userList || []).forEach(function (u) { append(person, option(u.UserId, u.Name)); });
         }, function () { /* the filter offers everyone only */ }).then(load);
+    }
+
+    function pickValue(primary, secondary) {
+        return primary === undefined ? secondary : primary;
+    }
+
+    function keepJsonValue(_key, value) {
+        return value;
+    }
+
+    function buildStatusSummary(status) {
+        const s = status && typeof status === 'object' ? status : {};
+        const problems = pickValue(s.contractProblems, s.ContractProblems);
+        const problemList = Array.isArray(problems)
+            ? problems.filter(function (entry) { return typeof entry === 'string' && entry.length > 0; })
+            : [];
+        return {
+            version: pickValue(s.version, s.Version) || 'unknown',
+            jellyfinVersion: pickValue(s.jellyfinVersion, s.JellyfinVersion) || 'unknown',
+            wrapped: Boolean(pickValue(s.wrapped, s.Wrapped)),
+            innerType: pickValue(s.innerType, s.InnerType) || undefined,
+            enabled: Boolean(pickValue(s.enabled, s.Enabled)),
+            dryRun: Boolean(pickValue(s.dryRun, s.DryRun)),
+            unknownAppMode: pickValue(s.unknownAppMode, s.UnknownAppMode) || undefined,
+            correctAfterStart: pickValue(s.correctAfterStart, s.CorrectAfterStart) || undefined,
+            compatibilityMode: Boolean(pickValue(s.compatibilityMode, s.CompatibilityMode)),
+            hostsWebClient: Boolean(pickValue(s.hostsWebClient, s.HostsWebClient)),
+            hostSettingsRead: Boolean(pickValue(s.hostSettingsRead, s.HostSettingsRead)),
+            personFiles: Number(pickValue(s.personFiles, s.PersonFiles) || 0),
+            decisionsCached: Number(pickValue(s.decisionsCached, s.DecisionsCached) || 0),
+            counters: {
+                staticCalls: Number(pickValue(s.staticCalls, s.StaticCalls) || 0),
+                playbackCalls: Number(pickValue(s.playbackCalls, s.PlaybackCalls) || 0),
+                setDefaultsCalls: Number(pickValue(s.setDefaultsCalls, s.SetDefaultsCalls) || 0),
+                applied: Number(pickValue(s.applied, s.Applied) || 0),
+                dryRunDecisions: Number(pickValue(s.dryRunDecisions, s.DryRunDecisions) || 0),
+                passedThrough: Number(pickValue(s.passedThrough, s.PassedThrough) || 0),
+                errors: Number(pickValue(s.errors, s.Errors) || 0)
+            },
+            contractProblems: problemList
+        };
+    }
+
+    function buildConfigSummary(settings) {
+        const c = settings && typeof settings === 'object' ? settings : {};
+        const modes = Array.isArray(c.AppModes) ? c.AppModes : [];
+        const appModes = [];
+        for (const row of modes) {
+            if (!row || typeof row !== 'object') {
+                continue;
+            }
+            appModes.push({
+                client: row.Client || '',
+                mode: enumName('AppModeKind', row.Mode) || String(row.Mode || ''),
+                seen: Boolean(row.Seen)
+            });
+        }
+        return {
+            configVersion: c.ConfigVersion,
+            enabled: Boolean(c.Enabled),
+            dryRun: Boolean(c.DryRun),
+            unknownAppMode: enumName('AppModeKind', c.UnknownAppMode) || String(c.UnknownAppMode || ''),
+            correctAfterStart: enumName('CorrectAfterStartMode', c.CorrectAfterStart) || String(c.CorrectAfterStart || ''),
+            compatibilityMode: Boolean(c.CompatibilityMode),
+            preferPlayableTracks: Boolean(c.PreferPlayableTracks),
+            appModes: appModes,
+            counts: {
+                libraries: Array.isArray(c.Libraries) ? c.Libraries.length : 0,
+                smartRules: Array.isArray(c.SmartRules) ? c.SmartRules.length : 0,
+                titleRules: Array.isArray(c.Titles) ? c.Titles.length : 0,
+                burnedIn: Array.isArray(c.BurnedIn) ? c.BurnedIn.length : 0
+            }
+        };
+    }
+
+    function buildActivitySummary(activity) {
+        const list = Array.isArray(activity) ? activity : [];
+        const kindCounts = new Map();
+        const recent = [];
+        for (const entry of list) {
+            if (!entry || typeof entry !== 'object') {
+                continue;
+            }
+            const kind = typeof entry.Kind === 'string' && entry.Kind ? entry.Kind : 'unknown';
+            kindCounts.set(kind, (kindCounts.get(kind) || 0) + 1);
+            if (recent.length < 20) {
+                recent.push({
+                    at: entry.At || '',
+                    kind: kind,
+                    scope: entry.UserId ? 'user' : 'server'
+                });
+            }
+        }
+        const byKind = [];
+        for (const [kind, count] of kindCounts) {
+            byKind.push({ kind: kind, count: count });
+        }
+        return {
+            sampled: list.length,
+            byKind: byKind,
+            recent: recent
+        };
+    }
+
+    function buildSanitizedDiagnosticSummary(status, settings, activity) {
+        return {
+            generatedAt: new Date().toISOString(),
+            babelfin: buildStatusSummary(status),
+            settings: buildConfigSummary(settings),
+            recentActivity: buildActivitySummary(activity)
+        };
+    }
+
+    function selectOutputText(output) {
+        if (typeof output.focus === 'function') {
+            output.focus();
+        }
+        if (typeof output.select === 'function') {
+            output.select();
+        }
+    }
+
+    async function copySummaryText(text, output, messageNode) {
+        output.value = text;
+        if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            let copied;
+            try {
+                await navigator.clipboard.writeText(text);
+                copied = true;
+            } catch (error) {
+                copied = Boolean(error && error.copied);
+            }
+            if (copied) {
+                messageNode.textContent = t('diag.copied');
+                return;
+            }
+        }
+        messageNode.textContent = t('diag.copyFallback');
+        selectOutputText(output);
+    }
+
+    async function loadDiagnosticStatus(state) {
+        let status = state && state.status;
+        try {
+            status = await api.get('Babelfin/Admin/Status');
+        } catch (error) {
+            if (error && error.status === 0) {
+                return state && state.status;
+            }
+        }
+        return status;
+    }
+
+    async function loadDiagnosticActivity() {
+        let entries = [];
+        try {
+            entries = await api.get('Babelfin/Admin/Activity', { limit: 50 });
+        } catch (error) {
+            if (error && error.status === 0) {
+                return [];
+            }
+        }
+        return entries;
+    }
+
+    function diagnosticsTool(host) {
+        const statusLine = hint('');
+        statusLine.classList.add('hide');
+        const output = h('textarea', {
+            class: 'bf-textarea bf-diag-output',
+            readonly: true,
+            rows: 10,
+            'aria-label': t('diag.outputLabel')
+        });
+        let revision = 0;
+        const refresh = async function (copyAfterLoad) {
+            const state = S;
+            const revisionId = ++revision;
+            const [status, activity] = await Promise.all([loadDiagnosticStatus(state), loadDiagnosticActivity()]);
+            if (revisionId !== revision || !current(state)) {
+                return;
+            }
+            const summary = JSON.stringify(buildSanitizedDiagnosticSummary(status, state.config, activity), keepJsonValue, 2);
+            output.value = summary;
+            if (!copyAfterLoad) {
+                return;
+            }
+            statusLine.classList.remove('hide');
+            await copySummaryText(summary, output, statusLine);
+        };
+        const copyButton = smallButton(t('diag.copy'), async function () {
+            const state = S;
+            busy(copyButton, true);
+            try {
+                await refresh(true);
+            } finally {
+                if (current(state)) {
+                    busy(copyButton, false);
+                }
+            }
+        });
+        append(host, [
+            hint(t('diag.help')),
+            h('div', { class: 'bf-actions' }, [copyButton]),
+            statusLine,
+            output
+        ]);
+        refresh(false);
     }
 
     /** Back up and restore: download every setting, or restore from a file after seeing what would change. */
@@ -2848,7 +3224,11 @@
         const people = result.Users || result.users || [];
         const warnings = result.Warnings || result.warnings || [];
         const applied = result.Applied || result.applied;
-        const sections = admin.ChangedSections || admin.changedSections || [];
+        // The server names each changed section by its identifier ("perLibraryDefaults"); an identifier without words shows as itself.
+        const sections = (admin.ChangedSections || admin.changedSections || []).map(function (name) {
+            const key = 'backup.section.' + name;
+            return S.t.has(key) ? t(key) : String(name);
+        });
         append(host, [
             h('h5', { class: 'bf-sub-title', text: applied ? t('backup.appliedTitle') : t('backup.previewTitle') }),
             h('p', { text: (admin.WillChange || admin.willChange) ? t('backup.adminChanges', { sections: sections.join(', ') }) : t('backup.adminSame') }),
@@ -2990,6 +3370,16 @@
         return state.routePending;
     }
 
+    /**
+     * Without the Navigation API a leave is seen only once the browser has moved (popstate, hashchange). The move is kept from the host
+     * router, the browser is stepped back to this page's entry, and then the question is asked; Discard goes on to where the person was
+     * headed. This page's entry is known by its URL plus Jellyfin's history.state idx (its whole state when the router never stamped one);
+     * history.length is not used, since it stops growing at the browser's entry cap and when a new entry prunes forward ones. An entry
+     * without state is a new one on top of the last one seen (a bookmark, a typed URL, location.hash =). Every step back is checked: the
+     * first popstate after it is where it landed, at most ROLLBACK_STEPS are taken, and when no step can be planned, or one hasn't landed
+     * after ROLLBACK_WAIT_MS, the question is asked where the browser is (Cancel then puts this page's entry back on top). Navigation is never
+     * left blocked.
+     */
     function guardLegacyHistory(state) {
         const history = window.history, location = window.location;
         if (!history || !location || typeof history.go !== 'function') { return; }
@@ -2998,75 +3388,174 @@
             const index = value && value.idx;
             return typeof index === 'number' && isFinite(index) ? index : null;
         }
-        const anchor = { url: location.href, index: indexOf(history.state), length: history.length };
-        if (anchor.index === null) { anchor.index = history.length - 1; }
-        let observedIndex = anchor.index, observedURL = anchor.url, pending = null, timer = null, resolveRestore = null, returning = false;
+        function signature(value) {
+            try { return JSON.stringify(value === undefined ? null : value); } catch (e) { return null; }
+        }
+        const anchor = { url: location.href, index: indexOf(history.state), state: history.state, signature: signature(history.state) };
+        let observedIndex = anchor.index, observedURL = anchor.url, pending = null, timer = null, watchdog = null, resolveRestore = null;
+        let returning = false, steps = 0, hostLeft = false;
+        function atAnchor() {
+            if (location.href !== anchor.url) { return false; }
+            return anchor.index !== null ? indexOf(history.state) === anchor.index : signature(history.state) === anchor.signature;
+        }
         function entryIndex() {
             const stored = indexOf(history.state);
             if (stored !== null) { return stored; }
-            if (location.href === anchor.url) { return anchor.index; }
+            if (atAnchor()) { return anchor.index; }
             return location.href === observedURL ? observedIndex : null;
         }
         function suppress(event) { event.preventDefault(); event.stopImmediatePropagation(); }
+        function stopWatchdog() {
+            if (watchdog !== null) { clearTimeout(watchdog); watchdog = null; }
+        }
+        function settleRestore() {
+            if (resolveRestore) { const resolve = resolveRestore; resolveRestore = null; resolve(); }
+        }
+        // Back on this page's entry: the question can be asked here.
         function restored() {
             observedIndex = anchor.index;
             observedURL = anchor.url;
-            if (resolveRestore) { const resolve = resolveRestore; resolveRestore = null; resolve(); }
+            returning = false;
+            stopWatchdog();
+            if (pending) { pending.unrestored = false; }
+            settleRestore();
+        }
+        // Not back, and no step can get there: the question is asked where the browser is.
+        function failOpen() {
+            if (timer !== null) { clearTimeout(timer); timer = null; }
+            returning = false;
+            stopWatchdog();
+            if (pending) { pending.unrestored = true; }
+            settleRestore();
+        }
+        function stepBack(index) {
+            const delta = anchor.index === null || index === null ? 0 : anchor.index - index;
+            // go(0) would reload the page (an idx equal to this page's at another URL): there is no step to take.
+            if (!delta || steps >= ROLLBACK_STEPS) { failOpen(); return; }
+            steps++;
+            returning = true;
+            stopWatchdog();
+            watchdog = setTimeout(function () {
+                watchdog = null;
+                if (returning) { failOpen(); }
+            }, ROLLBACK_WAIT_MS);
+            try {
+                originalGo.call(history, delta);
+            } catch (e) {
+                failOpen();
+            }
         }
         function restore() {
-            if (!resolveRestore) { state.restoreWait = new Promise(function (resolve) { resolveRestore = resolve; }); }
+            if (!resolveRestore) {
+                steps = 0;
+                state.restoreWait = new Promise(function (resolve) { resolveRestore = resolve; });
+            }
             if (timer !== null || returning) { return; }
             timer = setTimeout(function () {
                 timer = null;
-                if (!current(state) || !pending) { restored(); return; }
-                const index = entryIndex();
-                if (location.href === anchor.url && index === anchor.index) { restored(); return; }
-                returning = true;
-                originalGo.call(history, anchor.index - (index === null ? observedIndex : index));
+                if (!current(state) || !pending || atAnchor()) { restored(); return; }
+                stepBack(entryIndex());
             }, 0);
         }
-        function onHistory(event) {
-            const index = entryIndex();
-            if (event.type === 'popstate' && returning && index !== null) { returning = false; }
-            if (location.href === anchor.url && index === anchor.index && (pending || returning)) {
-                suppress(event);
-                if (event.type === 'hashchange') { returning = false; }
-                restored();
-                return;
+        // A popstate of the entry the browser is on, as the browser sends one, so the host router follows it.
+        function replay() {
+            if (typeof window.dispatchEvent !== 'function') { return; }
+            let event;
+            try {
+                event = typeof PopStateEvent === 'function' ? new PopStateEvent('popstate', { state: history.state }) : new Event('popstate');
+            } catch (e) {
+                try {
+                    event = document.createEvent('Event');
+                    event.initEvent('popstate', false, false);
+                } catch (e2) {
+                    return;
+                }
             }
-            if (!hasChanges(state) && !pending) { return; }
-            suppress(event);
+            try {
+                window.dispatchEvent(event);
+            } catch (e) {
+                // the host's own listener failed
+            }
+        }
+        function onHistory(event) {
+            const popped = event.type === 'popstate';
             // Hash events carry the actual first URL even if several setters ran before their tasks were delivered.
-            if (event.type === 'hashchange' && pending && pending.kind === 'hash' && !pending.hashSeen) {
+            if (!popped && pending && pending.kind === 'hash' && !pending.hashSeen && event.newURL && event.newURL !== anchor.url) {
                 pending.url = event.newURL;
                 pending.hashSeen = true;
             }
-            if (event.type === 'hashchange' && event.newURL !== location.href) { return; }
-            if (location.href === anchor.url && index === anchor.index) { return; }
-            let targetIndex = index, kind = 'traverse';
+            if (returning) {
+                // A step back is under way: the host sees none of it, and the first popstate is where it landed.
+                suppress(event);
+                if (!popped) { return; }
+                returning = false;
+                stopWatchdog();
+                if (!current(state) || !pending || atAnchor()) { restored(); return; }
+                const landed = indexOf(history.state);
+                if (landed === null) { failOpen(); return; }
+                observedIndex = landed;
+                observedURL = location.href;
+                stepBack(landed);
+                return;
+            }
+            // A move that stays on this URL doesn't leave the page (Jellyfin's dialogs push and pop such entries), as with the Navigation API.
+            if (!pending && location.href === anchor.url) { return; }
+            if (!hasChanges(state) && !pending) { return; }
+            suppress(event);
+            if (atAnchor()) { restored(); return; }
+            if (!popped && event.newURL && event.newURL !== location.href) { return; }
+            // The question is already asked where the browser is.
+            if (pending && pending.unrestored) { return; }
+            let targetIndex = entryIndex(), kind = 'traverse';
             if (targetIndex === null) {
-                // A direct hash assignment creates a new entry with null state. Existing Jellyfin entries carry idx.
-                targetIndex = history.length > anchor.length ? observedIndex + 1 : anchor.index - 1;
-                kind = history.length > anchor.length ? 'hash' : 'traverse';
+                // An entry without state is a new one on top of the last one seen. Without an idx on this page's entry there is nothing to
+                // step from: the question is asked where the browser is.
+                targetIndex = anchor.index === null ? null : observedIndex + 1;
+                kind = 'hash';
             }
             observedIndex = targetIndex;
             observedURL = location.href;
-            if (!pending) {
-                const destination = pending = { url: location.href, index: targetIndex, kind: kind, hashSeen: event.type === 'hashchange' };
+            if (pending) {
                 restore();
-                requestLeave(state, function () {
-                    pending = null;
-                    if (timer !== null) { clearTimeout(timer); timer = null; }
-                    if (destination.kind === 'hash') { location.href = destination.url; }
-                    else { originalGo.call(history, destination.index - anchor.index); }
-                }, state.restoreWait).then(function () { pending = null; }, function () { pending = null; });
-            } else {
-                restore();
+                return;
             }
+            const destination = pending = { url: location.href, index: targetIndex, kind: kind, hashSeen: !popped, unrestored: false };
+            let left = false;
+            const settled = function () {
+                if (pending === destination) { pending = null; }
+                // Cancel while the browser stayed on the destination: this page's entry goes back on top (and the host router, which
+                // already followed the move, is told so).
+                if (!left && current(state) && hasChanges(state) && location.href !== anchor.url) {
+                    try {
+                        history.pushState(anchor.state, '', anchor.url);
+                    } catch (e) {
+                        // the browser stays where it is; the draft is kept all the same
+                    }
+                    if (hostLeft && location.href === anchor.url) { replay(); }
+                }
+                hostLeft = false;
+            };
+            restore();
+            requestLeave(state, function () {
+                left = true;
+                pending = null;
+                if (timer !== null) { clearTimeout(timer); timer = null; }
+                stopWatchdog();
+                returning = false;
+                const delta = destination.index === null || anchor.index === null ? 0 : destination.index - anchor.index;
+                if (destination.unrestored) {
+                    if (location.href !== destination.url) { location.href = destination.url; } else { replay(); }
+                } else if (destination.kind === 'hash' || !delta) {
+                    location.href = destination.url;
+                } else {
+                    originalGo.call(history, delta);
+                }
+            }, state.restoreWait).then(settled, settled);
         }
         // Window-target listeners may run after an older host listener. Hold its pagehide until rollback/confirmation.
         state.legacyLeave = function () {
             if (!hasChanges(state)) { return false; }
+            hostLeft = true;
             if (location.href !== anchor.url && !pending) {
                 onHistory({ type: 'popstate', preventDefault: function () {}, stopImmediatePropagation: function () {} });
             }
@@ -3085,22 +3574,15 @@
             }
             return true;
         };
+        // history.back, forward and go need no wrapper: they end in the same popstate (and Jellyfin's own Back goes through Emby.Page.back).
         listen(state, window, 'popstate', onHistory, true);
         listen(state, window, 'hashchange', onHistory, true);
-        ['back', 'forward', 'go'].forEach(function (name) {
-            const original = history[name];
-            if (typeof original !== 'function') { return; }
-            const wrapped = function () {
-                const args = arguments;
-                if (!hasChanges(state)) { return original.apply(history, args); }
-                return requestLeave(state, function () { return original.apply(history, args); });
-            };
-            history[name] = wrapped;
-            state.cleanups.push(function () { if (history[name] === wrapped) { history[name] = original; } });
-        });
         state.cleanups.push(function () {
-            if (timer !== null) { clearTimeout(timer); }
+            if (timer !== null) { clearTimeout(timer); timer = null; }
+            stopWatchdog();
             pending = null;
+            returning = false;
+            hostLeft = false;
             state.legacyLeave = null;
             state.legacyReenter = null;
             restored();
@@ -3147,10 +3629,17 @@
             });
         }
         // Browser history traversal does not call Emby.Page.back; Navigation API can cancel it before the host router sees it.
+        // A navigation that stays on this URL does not leave the page (Jellyfin's dialogs push and pop such entries as they open and
+        // close; a reload is still asked about by beforeunload), so it goes ahead.
+        function staysHere(destination) {
+            if (!destination || !destination.url || !window.location) { return false; }
+            try { return new URL(destination.url, window.location.href).href === new URL(window.location.href).href; }
+            catch (error) { return false; }
+        }
         const navigation = window.navigation;
         if (navigation && navigation.addEventListener) {
             listen(state, navigation, 'navigate', function (event) {
-                if (!event.cancelable || !hasChanges(state) || event.downloadRequest != null) { return; }
+                if (!event.cancelable || !hasChanges(state) || event.downloadRequest != null || staysHere(event.destination)) { return; }
                 event.preventDefault();
                 requestLeave(state, function () {
                     if (event.navigationType === 'traverse') { navigation.traverseTo(event.destination.key); }
@@ -3252,12 +3741,13 @@
             }
             S.t = res[0] || identityT();
             S.uiT = combineT(S.t, res[1]);
-            S.lang = lang;
+            S.lang = uiLocale(lang, (res[0] && (res[0].served || res[0].language)) || 'en');
             S.config = res[2] || {};
             translatePage(page);
             const status = state.status;
             const started = !status || (status.wrapped !== false && status.Wrapped !== false);
             q('#bfNotStarted').classList.toggle('hide', started);
+            paintContractProblems(status);
             q('#bfLoadError').classList.add('hide');
             wire(page);
             renderSettings();
@@ -3275,6 +3765,20 @@
             console.error('[Babelfin] the settings could not be loaded', err);
             q('#bfLoadError').classList.remove('hide');
         });
+    }
+
+    /** The Jellyfin names Babelfin relies on that the running server lacks (the status's contractProblems): one English sentence
+        each from the server, shown as text. Hidden when there are none, the status is missing or the server is older. */
+    function paintContractProblems(status) {
+        const box = q('#bfContractProblems');
+        const list = q('#bfContractProblemList');
+        if (!box || !list) {
+            return;
+        }
+        const raw = status && (status.contractProblems || status.ContractProblems);
+        const problems = Array.isArray(raw) ? raw.filter(function (p) { return typeof p === 'string' && p.length; }) : [];
+        append(clear(list), problems.map(function (p) { return h('li', { text: p }); }));
+        box.classList.toggle('hide', !problems.length);
     }
 
     function hide(page) {

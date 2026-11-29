@@ -27,22 +27,35 @@ public class RetiredPersonSettings
     public List<RetiredLayer> Layers { get; set; } = new();
     public RetiredPersonSettings Clone() => new()
     {
-        Rules = CopyRules(Rules), GenreRules = CopyRules(GenreRules),
+        Rules = CopyRules(Rules),
+        GenreRules = CopyRules(GenreRules),
         Collections = (Collections ?? new()).Where(o => o is not null).Select(o => new ItemOverride
         {
-            ItemId = o.ItemId, Scope = o.Scope, Name = o.Name, UpdatedAt = o.UpdatedAt,
-            Settings = (o.Settings ?? new()).Clone(), Manual = o.Manual?.Clone(),
+            ItemId = o.ItemId,
+            Scope = o.Scope,
+            Name = o.Name,
+            UpdatedAt = o.UpdatedAt,
+            Settings = (o.Settings ?? new()).Clone(),
+            Manual = o.Manual?.Clone(),
         }).ToList(),
-        CollectionOrder = (CollectionOrder ?? new()).ToList(), Locks = (Locks ?? new()).Clone(),
+        CollectionOrder = (CollectionOrder ?? new()).ToList(),
+        Locks = (Locks ?? new()).Clone(),
         Layers = (Layers ?? new()).Where(l => l is not null).Select(l => l.Clone()).ToList(),
     };
 
     private static List<SmartRule> CopyRules(List<SmartRule>? rules) => (rules ?? new()).Where(r => r is not null).Select(r => new SmartRule
     {
-        Id = r.Id, Name = r.Name, Enabled = r.Enabled, Match = r.Match, Settings = (r.Settings ?? new()).Clone(),
+        Id = r.Id,
+        Name = r.Name,
+        Enabled = r.Enabled,
+        Match = r.Match,
+        Settings = (r.Settings ?? new()).Clone(),
         Conditions = (r.Conditions ?? new()).Where(c => c is not null).Select(c => new RuleCondition
         {
-            Kind = c.Kind, Negate = c.Negate, IsRegex = c.IsRegex, Values = (c.Values ?? new()).ToList(),
+            Kind = c.Kind,
+            Negate = c.Negate,
+            IsRegex = c.IsRegex,
+            Values = (c.Values ?? new()).ToList(),
         }).ToList(),
     }).ToList();
 }

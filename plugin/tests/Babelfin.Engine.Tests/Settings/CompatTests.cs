@@ -4,7 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Data;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
 using Jellyfin.Plugin.Babelfin.Api;
 using Jellyfin.Plugin.Babelfin.Compat;
 using Jellyfin.Plugin.Babelfin.Configuration;
@@ -304,6 +306,10 @@ public sealed class CompatTests : IDisposable
 
     // ---- the remember flags through fakes ----
 
+    /// <summary>
+    /// Jellyfin's user manager as RememberFlags sees it: <c>GetUserById</c> hands out a detached copy each time, <c>GetUserDto</c> maps the
+    /// configuration and <c>UpdateConfigurationAsync</c> overwrites every field (<see cref="JellyfinUserModel"/>), so a stale copy or a dropped field fails.
+    /// </summary>
     private sealed class FlagsHost
     {
         public FlagsHost()
@@ -312,7 +318,13 @@ public sealed class CompatTests : IDisposable
             {
                 if (m.Name == nameof(IUserManager.GetUserById))
                 {
-                    return Users.TryGetValue((Guid)a[0]!, out var u) ? u : null;
+                    BeforeRead?.Invoke();
+                    return Users.TryGetValue((Guid)a[0]!, out var u) ? JellyfinUserModel.Copy(u) : null;
+                }
+
+                if (m.Name == nameof(IUserManager.GetUserDto))
+                {
+                    return JellyfinUserModel.Dto((User)a[0]!);
                 }
 
                 if (m.Name == nameof(IUserManager.UpdateConfigurationAsync))
@@ -326,8 +338,7 @@ public sealed class CompatTests : IDisposable
                     Updates.Add(((Guid)a[0]!, config));
                     if (Users.TryGetValue((Guid)a[0]!, out var user))
                     {
-                        user.RememberAudioSelections = config.RememberAudioSelections;
-                        user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+                        JellyfinUserModel.Apply(user, config);
                     }
                 }
 
@@ -336,11 +347,15 @@ public sealed class CompatTests : IDisposable
             Flags = new RememberFlags(UserManager, Store, Activity, NullLogger<RememberFlags>.Instance);
         }
 
+        /// <summary>Gets the users as Jellyfin stores them (tests read the stored values here; the services only ever get copies).</summary>
         public Dictionary<Guid, User> Users { get; } = new();
 
         public List<(Guid UserId, UserConfiguration Config)> Updates { get; } = new();
 
         public bool Fail { get; set; }
+
+        /// <summary>Gets or sets an action run at the start of every <c>GetUserById</c>.</summary>
+        public Action? BeforeRead { get; set; }
 
         public FakePersonStore Store { get; } = new();
 
@@ -350,12 +365,28 @@ public sealed class CompatTests : IDisposable
 
         public RememberFlags Flags { get; }
 
+        /// <summary>Adds a person and returns a caller's copy of them, as a request or the startup sync reads one.</summary>
         public User Add(bool audio, bool subtitles, bool handle = true)
         {
             var user = NewUser(audio, subtitles);
+            user.SetPreference(PreferenceKind.OrderedViews, new[] { Guid.NewGuid(), Guid.NewGuid() });
+            user.SetPreference(PreferenceKind.MyMediaExcludes, new[] { Guid.NewGuid() });
             Users[user.Id] = user;
             Store.Save(new PersonSettings { UserId = user.Id, UserName = user.Username, HandleNextEpisode = handle });
-            return user;
+            return JellyfinUserModel.Copy(user);
+        }
+
+        public User Stored(Guid id) => Users[id];
+    }
+
+    /// <summary>Asserts every configuration value but the two remember flags is what it was.</summary>
+    private static void AssertOtherSettingsUnchanged(UserConfiguration expected, User stored)
+    {
+        var actual = JellyfinUserModel.Configuration(stored);
+        foreach (var property in typeof(UserConfiguration).GetProperties())
+        {
+            if (property.Name is nameof(UserConfiguration.RememberAudioSelections) or nameof(UserConfiguration.RememberSubtitleSelections)) continue;
+            Assert.Equal(System.Text.Json.JsonSerializer.Serialize(property.GetValue(expected)), System.Text.Json.JsonSerializer.Serialize(property.GetValue(actual)));
         }
     }
 
@@ -367,8 +398,8 @@ public sealed class CompatTests : IDisposable
         await host.Flags.ApplyAsync(user, CancellationToken.None);
         await host.Flags.RestoreAllAsync(CancellationToken.None);
         host.Updates.Clear();
-        await host.Flags.ApplyAsync(user, CancellationToken.None);
-        Assert.True(user.RememberAudioSelections && user.RememberSubtitleSelections);
+        Assert.False(await host.Flags.ApplyAsync(user, CancellationToken.None));
+        Assert.True(host.Stored(user.Id).RememberAudioSelections && host.Stored(user.Id).RememberSubtitleSelections);
         Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
         Assert.Empty(host.Updates);
     }
@@ -383,8 +414,8 @@ public sealed class CompatTests : IDisposable
         var doc = host.Store.TryGet(user.Id)!.Clone();
         doc.Enabled = enabled;
         host.Store.Save(doc);
-        await host.Flags.ApplyAsync(user, CancellationToken.None);
-        Assert.True(user.RememberAudioSelections && user.RememberSubtitleSelections);
+        Assert.True(await host.Flags.ApplyAsync(user, CancellationToken.None));
+        Assert.True(host.Stored(user.Id).RememberAudioSelections && host.Stored(user.Id).RememberSubtitleSelections);
         Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
         Assert.Empty(host.Updates);
     }
@@ -394,8 +425,9 @@ public sealed class CompatTests : IDisposable
     {
         var host = new FlagsHost();
         var user = host.Add(audio: true, subtitles: false);
+        var original = JellyfinUserModel.Configuration(host.Stored(user.Id));
 
-        await host.Flags.ApplyAsync(user, CancellationToken.None);
+        Assert.True(await host.Flags.ApplyAsync(user, CancellationToken.None));
 
         var changes = host.Store.TryGet(user.Id)!.JellyfinChanges!;
         Assert.True(changes.RememberAudioSelections);
@@ -406,9 +438,11 @@ public sealed class CompatTests : IDisposable
         Assert.Equal("jpn", update.Config.AudioLanguagePreference);
         Assert.True(update.Config.EnableNextEpisodeAutoPlay);
         Assert.Equal(ActivityKinds.JellyfinSettingChanged, Assert.Single(host.Activity.Entries).Kind);
+        Assert.False(host.Stored(user.Id).RememberAudioSelections);
+        AssertOtherSettingsUnchanged(original, host.Stored(user.Id));
 
         // Applying again keeps the person's own values, not Babelfin's "off".
-        await host.Flags.ApplyAsync(user, CancellationToken.None);
+        Assert.True(await host.Flags.ApplyAsync(user, CancellationToken.None));
         Assert.True(host.Store.TryGet(user.Id)!.JellyfinChanges!.RememberAudioSelections);
         Assert.Single(host.Updates);
     }
@@ -418,18 +452,20 @@ public sealed class CompatTests : IDisposable
     {
         var host = new FlagsHost();
         var user = host.Add(audio: true, subtitles: true);
+        var original = JellyfinUserModel.Configuration(host.Stored(user.Id));
         await host.Flags.ApplyAsync(user, CancellationToken.None);
 
-        await host.Flags.RestoreAsync(user, CancellationToken.None);
+        Assert.True(await host.Flags.RestoreAsync(user, CancellationToken.None));
 
-        Assert.True(user.RememberAudioSelections);
-        Assert.True(user.RememberSubtitleSelections);
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
+        Assert.True(host.Stored(user.Id).RememberSubtitleSelections);
         Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
         Assert.Equal(ActivityKinds.Restored, host.Activity.Entries[^1].Kind);
+        AssertOtherSettingsUnchanged(original, host.Stored(user.Id));
 
         // Nothing recorded: nothing to do.
         host.Updates.Clear();
-        await host.Flags.RestoreAsync(user, CancellationToken.None);
+        Assert.True(await host.Flags.RestoreAsync(user, CancellationToken.None));
         Assert.Empty(host.Updates);
     }
 
@@ -441,13 +477,116 @@ public sealed class CompatTests : IDisposable
         await host.Flags.ApplyAsync(user, CancellationToken.None);
 
         host.Fail = true;
-        await host.Flags.RestoreAsync(user, CancellationToken.None);
+        Assert.False(await host.Flags.RestoreAsync(user, CancellationToken.None));
         Assert.NotNull(host.Store.TryGet(user.Id)!.JellyfinChanges);
 
         host.Fail = false;
-        await host.Flags.RestoreAsync(user, CancellationToken.None);
+        Assert.True(await host.Flags.RestoreAsync(user, CancellationToken.None));
         Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
-        Assert.True(user.RememberAudioSelections);
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
+    }
+
+    [Fact]
+    public async Task Apply_ReportsAFailedJellyfinUpdate_AndStoppedWrites()
+    {
+        var host = new FlagsHost();
+        var user = host.Add(audio: true, subtitles: true);
+        host.Fail = true;
+        Assert.False(await host.Flags.ApplyAsync(user, CancellationToken.None));
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
+        Assert.NotNull(host.Store.TryGet(user.Id)!.JellyfinChanges);
+
+        host.Fail = false;
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.False(await host.Flags.ApplyAsync(user, cancelled.Token));
+        Assert.False(await host.Flags.RestoreAsync(user, cancelled.Token));
+
+        host.Flags.StopWrites();
+        Assert.False(await host.Flags.ApplyAsync(user, CancellationToken.None));
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
+    }
+
+    [Fact]
+    public async Task ApplyAndRestore_LeaveAPersonDeletedFromJellyfinAlone()
+    {
+        var host = new FlagsHost();
+        var user = host.Add(audio: true, subtitles: true);
+        host.Users.Remove(user.Id);
+        Assert.True(await host.Flags.ApplyAsync(user, CancellationToken.None));
+        Assert.True(await host.Flags.RestoreAsync(user, CancellationToken.None));
+        Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
+        Assert.Empty(host.Updates);
+    }
+
+    [Fact]
+    public async Task Restore_AfterAnApplyThatCommittedSinceTheCallersRead_WritesTheFlagsBackInsteadOfOnlyClearingTheRecord()
+    {
+        var host = new FlagsHost();
+        var snapshot = host.Add(audio: true, subtitles: true); // read by a request before the apply below committed
+        Assert.True(await host.Flags.ApplyAsync(JellyfinUserModel.Copy(host.Stored(snapshot.Id)), CancellationToken.None));
+        Assert.False(host.Stored(snapshot.Id).RememberAudioSelections);
+        Assert.True(snapshot.RememberAudioSelections);
+
+        Assert.True(await host.Flags.RestoreAsync(snapshot, CancellationToken.None));
+
+        Assert.True(host.Stored(snapshot.Id).RememberAudioSelections);
+        Assert.True(host.Stored(snapshot.Id).RememberSubtitleSelections);
+        Assert.Null(host.Store.TryGet(snapshot.Id)!.JellyfinChanges);
+        Assert.Equal(2, host.Updates.Count);
+    }
+
+    [Fact]
+    public async Task Apply_RecordsAndWritesFromThePersonAsJellyfinHoldsThemNow()
+    {
+        var host = new FlagsHost();
+        var snapshot = host.Add(audio: true, subtitles: true);
+        // The person changes their Jellyfin settings after the request read them.
+        host.Stored(snapshot.Id).AudioLanguagePreference = "fra";
+        host.Stored(snapshot.Id).RememberSubtitleSelections = false;
+
+        Assert.True(await host.Flags.ApplyAsync(snapshot, CancellationToken.None));
+
+        Assert.Equal("fra", host.Stored(snapshot.Id).AudioLanguagePreference);
+        var changes = host.Store.TryGet(snapshot.Id)!.JellyfinChanges!;
+        Assert.True(changes.RememberAudioSelections);
+        Assert.False(changes.RememberSubtitleSelections);
+    }
+
+    [Fact]
+    public async Task Restore_RecordedOffButTurnedOnInJellyfinSince_StaysOn_AndClearsTheRecord()
+    {
+        var host = new FlagsHost();
+        var user = host.Add(audio: false, subtitles: false);
+        Assert.True(await host.Flags.ApplyAsync(user, CancellationToken.None));
+        Assert.False(host.Store.TryGet(user.Id)!.JellyfinChanges!.RememberAudioSelections);
+        host.Stored(user.Id).RememberAudioSelections = true; // the person turned it on in Jellyfin
+
+        Assert.True(await host.Flags.RestoreAsync(user, CancellationToken.None));
+
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
+        Assert.False(host.Stored(user.Id).RememberSubtitleSelections);
+        Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
+        Assert.Empty(host.Updates);
+    }
+
+    [Fact]
+    public async Task Restore_RecordedOnButOffNow_TurnsItOn()
+    {
+        var host = new FlagsHost();
+        var user = host.Add(audio: false, subtitles: false);
+        var doc = host.Store.TryGet(user.Id)!.Clone();
+        doc.JellyfinChanges = new JellyfinChanges { RememberAudioSelections = true, RememberSubtitleSelections = false, ChangedAt = T0 };
+        host.Store.Save(doc);
+
+        Assert.True(await host.Flags.RestoreAsync(user, CancellationToken.None));
+
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
+        Assert.False(host.Stored(user.Id).RememberSubtitleSelections);
+        Assert.Null(host.Store.TryGet(user.Id)!.JellyfinChanges);
+        var update = Assert.Single(host.Updates);
+        Assert.True(update.Config.RememberAudioSelections);
+        Assert.False(update.Config.RememberSubtitleSelections);
     }
 
     [Fact]
@@ -462,15 +601,15 @@ public sealed class CompatTests : IDisposable
 
         await host.Flags.RestoreAllAsync(CancellationToken.None);
 
-        Assert.True(a.RememberAudioSelections && a.RememberSubtitleSelections);
-        Assert.False(b.RememberAudioSelections);
-        Assert.True(b.RememberSubtitleSelections);
+        Assert.True(host.Stored(a.Id).RememberAudioSelections && host.Stored(a.Id).RememberSubtitleSelections);
+        Assert.False(host.Stored(b.Id).RememberAudioSelections);
+        Assert.True(host.Stored(b.Id).RememberSubtitleSelections);
         Assert.True(host.Store.TryGet(a.Id)!.HandleNextEpisode);
         Assert.Null(host.Store.TryGet(a.Id)!.JellyfinChanges);
         Assert.True(host.Store.TryGet(b.Id)!.HandleNextEpisode);
         Assert.Null(host.Store.TryGet(b.Id)!.JellyfinChanges);
         Assert.False(host.Store.TryGet(untouched.Id)!.HandleNextEpisode);
-        Assert.True(untouched.RememberAudioSelections);
+        Assert.True(host.Stored(untouched.Id).RememberAudioSelections);
         Assert.DoesNotContain(host.Updates, u => u.UserId == untouched.Id);
     }
 
@@ -481,13 +620,13 @@ public sealed class CompatTests : IDisposable
         var user = host.Add(audio: true, subtitles: false);
         await host.Flags.ApplyAsync(user, CancellationToken.None);
         await host.Flags.RestoreAllAsync(CancellationToken.None);
-        Assert.True(user.RememberAudioSelections);
+        Assert.True(host.Stored(user.Id).RememberAudioSelections);
         Assert.True(host.Store.TryGet(user.Id)!.HandleNextEpisode);
 
         var reinstalled = new RememberFlags(host.UserManager, host.Store, host.Activity, NullLogger<RememberFlags>.Instance);
-        await reinstalled.ApplyAsync(user, CancellationToken.None);
+        Assert.True(await reinstalled.ApplyAsync(user, CancellationToken.None));
 
-        Assert.False(user.RememberAudioSelections);
+        Assert.False(host.Stored(user.Id).RememberAudioSelections);
         var changes = host.Store.TryGet(user.Id)!.JellyfinChanges!;
         Assert.True(changes.RememberAudioSelections);
         Assert.False(changes.RememberSubtitleSelections);
@@ -496,16 +635,28 @@ public sealed class CompatTests : IDisposable
     [Fact]
     public void BuildConfiguration_KeepsEverythingButTheTwoFlags()
     {
-        var user = NewUser();
-        var config = RememberFlags.BuildConfiguration(user, false, true);
+        var host = new FlagsHost();
+        var user = host.Add(audio: true, subtitles: true);
+        var config = RememberFlags.BuildConfiguration(host.UserManager, user, false, true);
         Assert.False(config.RememberAudioSelections);
         Assert.True(config.RememberSubtitleSelections);
         Assert.Equal(user.SubtitleLanguagePreference, config.SubtitleLanguagePreference);
         Assert.Equal(user.SubtitleMode, config.SubtitleMode);
         Assert.Equal(user.HidePlayedInLatest, config.HidePlayedInLatest);
         Assert.Equal(user.CastReceiverId, config.CastReceiverId);
-        Assert.NotNull(config.OrderedViews);
-        Assert.NotNull(config.GroupedFolders);
+        Assert.Equal(user.GetPreferenceValues<Guid>(PreferenceKind.OrderedViews), config.OrderedViews);
+        Assert.Equal(user.GetPreferenceValues<Guid>(PreferenceKind.MyMediaExcludes), config.MyMediaExcludes);
+    }
+
+    [Fact]
+    public void BuildConfiguration_KeepsAnEmptyCastReceiverEmpty()
+    {
+        var host = new FlagsHost();
+        var user = host.Add(audio: true, subtitles: true);
+        user.CastReceiverId = null;
+        // Jellyfin's mapping shows the first receiver for "none"; posting that back would store it.
+        Assert.Equal(JellyfinUserModel.CastReceivers[0], JellyfinUserModel.Configuration(user).CastReceiverId);
+        Assert.Null(RememberFlags.BuildConfiguration(host.UserManager, user, false, false).CastReceiverId);
     }
 
     // ---- validator rules for the new admin fields ----

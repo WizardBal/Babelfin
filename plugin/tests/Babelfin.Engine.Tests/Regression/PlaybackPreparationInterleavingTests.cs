@@ -20,6 +20,10 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         return overrides.Count == 0 || overrides[0].Manual?.Audio is null ? "none" : overrides[0].Manual!.Audio!.Language ?? "?";
     }
 
+    // Both picks (older audio 5, French; newer audio 1, English) take their snapshot before any preparation exists (a null snapshot)
+    // and park in their source lookup; meanwhile one or two requests that name no audio start later and register a preparation.
+    // Property: a pick whose request started before that preparation registered is stale and never becomes memory, whatever order
+    // the picks finish in, so neither the older pick nor the newer one is remembered.
     [Theory]
     [InlineData(1, true)]
     [InlineData(2, true)]
@@ -42,7 +46,10 @@ public sealed partial class PlaybackBoundaryAdversarialTests
             newerGate.Release.Set(); await newer;
         }
         finally { olderGate.Release.Set(); newerGate.Release.Set(); }
-        _preparationOutput.WriteLine($"priorCount={priorCount} visible={visible} remembered={RememberedAudio(h)}");
+        var remembered = RememberedAudio(h);
+        _preparationOutput.WriteLine($"priorCount={priorCount} visible={visible} remembered={remembered}");
+        Assert.True(remembered == "none",
+            $"priorCount={priorCount} visible={visible}: a pick that started before a later preparation registered was remembered ({remembered})");
     }
 
     private static List<string[]> PreparationInterleavings(int count)
@@ -68,7 +75,9 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         return results;
     }
 
-    private async Task<string> RunPreparationSequence(PreparationState state, bool visible, int?[] picks, string[] sequence)
+    // Runs one interleaving and returns what is remembered after each step (S = a request starts and parks in its source lookup,
+    // E = it is released and finishes), so the caller can see every overwrite, not only the final memory.
+    private async Task<string[]> RunPreparationSequence(PreparationState state, bool visible, int?[] picks, string[] sequence)
     {
         using var h = PreparationHarness(visible);
         switch (state)
@@ -82,6 +91,7 @@ public sealed partial class PlaybackBoundaryAdversarialTests
         h.OnSourceLookup = ParkPreparation;
         var gates = picks.Select(_ => new PreparationGate()).ToArray();
         var tasks = new Task?[picks.Length];
+        var memories = new List<string>(sequence.Length);
         try
         {
             foreach (var step in sequence)
@@ -93,28 +103,55 @@ public sealed partial class PlaybackBoundaryAdversarialTests
                     Assert.True(gates[index].Entered.Wait(10000));
                 }
                 else { gates[index].Release.Set(); await tasks[index]!; }
+                memories.Add(RememberedAudio(h));
             }
-            return RememberedAudio(h);
+            return memories.ToArray();
         }
         finally { foreach (var gate in gates) { gate.Release.Set(); gate.Dispose(); } }
     }
 
+    // The older pick is audio 5 (French), the newer audio 1 (English); further requests name no audio. Requests start in that order
+    // in every interleaving. Invariant: once the newer pick is remembered, nothing that finishes later (the older pick's request in
+    // particular) puts the older pick back. Every violating interleaving is listed in the failure.
     [Fact]
     public async Task ExplorePreparationInterleavings()
     {
+        const string Older = "fr", Newer = "en";
         var sets = new[] { new int?[] { 5, 1 }, new int?[] { 5, 1, null, null } };
+        var violations = new List<string>();
         foreach (var picks in sets)
-        foreach (var state in Enum.GetValues<PreparationState>())
-        foreach (var visible in new[] { true, false })
         {
-            var counts = new SortedDictionary<string, int>();
-            foreach (var sequence in PreparationInterleavings(picks.Length))
+            var newerRemembered = 0;
+            foreach (var state in Enum.GetValues<PreparationState>())
+            foreach (var visible in new[] { true, false })
             {
-                var memory = await RunPreparationSequence(state, visible, picks, sequence);
-                counts[memory] = counts.GetValueOrDefault(memory) + 1;
+                var counts = new SortedDictionary<string, int>();
+                foreach (var sequence in PreparationInterleavings(picks.Length))
+                {
+                    var memories = await RunPreparationSequence(state, visible, picks, sequence);
+                    var newerAt = Array.IndexOf(memories, Newer);
+                    if (newerAt >= 0)
+                    {
+                        newerRemembered++;
+                        var overwrittenAt = Array.IndexOf(memories, Older, newerAt + 1);
+                        if (overwrittenAt >= 0)
+                        {
+                            violations.Add($"requests={picks.Length} state={state} visible={visible} sequence={string.Join(" ", sequence)}: "
+                                + $"{Newer} remembered after {sequence[newerAt]}, overwritten by {Older} after {sequence[overwrittenAt]}");
+                        }
+                    }
+
+                    var memory = memories[^1];
+                    counts[memory] = counts.GetValueOrDefault(memory) + 1;
+                }
+                _preparationOutput.WriteLine($"requests={picks.Length} state={state} visible={visible}: " +
+                    string.Join(", ", counts.Select(pair => pair.Key + "=" + pair.Value)));
             }
-            _preparationOutput.WriteLine($"requests={picks.Length} state={state} visible={visible}: " +
-                string.Join(", ", counts.Select(pair => pair.Key + "=" + pair.Value)));
+
+            // Without this the invariant could hold only because the newer pick is never remembered at all.
+            Assert.True(newerRemembered > 0, $"requests={picks.Length}: the newer pick was never remembered in any interleaving");
         }
+
+        Assert.True(violations.Count == 0, "An older pick overwrote a newer one:" + Environment.NewLine + string.Join(Environment.NewLine, violations));
     }
 }

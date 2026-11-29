@@ -19,6 +19,7 @@ public sealed record ChoiceStatus([property: JsonPropertyName("HasChoices")] boo
 
 /// <summary>Read-only status; does not create or seed a person document.</summary>
 [ApiController]
+[StorageApiErrors]
 [Route("Babelfin")]
 [Authorize]
 public sealed class ChoiceStatusController : ControllerBase
@@ -45,28 +46,51 @@ public sealed class ChoiceStatusController : ControllerBase
         try { visible = PersonDocuments.VisibleLibraryIds(_libraries, user); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            (HttpContext?.RequestServices?.GetService(typeof(ILogger<ChoiceStatusController>)) as ILogger<ChoiceStatusController>)
-                ?.LogWarning(ex, "[Babelfin] Saved-choice diagnostic temporarily unavailable; no settings were changed");
-            return StatusCode(503, new ApiProblem("The library is temporarily unavailable. Saved-choice status could not be checked; retry later.", Array.Empty<ValidationError>()));
+            return LibraryUnavailable(ex);
         }
         return Ok(new ChoiceStatus(ChoiceStatusLogic.ForPerson(_store.TryGet(user.Id), _configuration(), visible)));
     }
 
     [HttpGet("Admin/ChoiceStatus")]
     [Authorize(Policy = Policies.RequiresElevation)]
+    [ProducesResponseType(503)]
     public ActionResult<ChoiceStatus> Admin()
     {
         var config = _configuration();
-        var existingLibraries = _libraries.GetVirtualFolders().Select(f => Guid.TryParse(f.ItemId, out var id) ? id : Guid.Empty)
-            .Where(id => id != Guid.Empty).ToHashSet();
+        HashSet<Guid> existingLibraries;
+        try
+        {
+            existingLibraries = _libraries.GetVirtualFolders().Select(f => Guid.TryParse(f.ItemId, out var id) ? id : Guid.Empty)
+                .Where(id => id != Guid.Empty).ToHashSet();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return LibraryUnavailable(ex);
+        }
+
         if (ChoiceStatusLogic.AdminDefaults(config, existingLibraries)) return Ok(new ChoiceStatus(true));
         foreach (var id in _store.UserIds())
         {
             var user = _users.GetUserById(id);
-            if (user is not null && ChoiceStatusLogic.ForPerson(_store.TryGet(id), config, PersonDocuments.VisibleLibraryIds(_libraries, user)))
+            if (user is null) continue;
+            IReadOnlyCollection<Guid> visible;
+            try { visible = PersonDocuments.VisibleLibraryIds(_libraries, user); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return LibraryUnavailable(ex);
+            }
+
+            if (ChoiceStatusLogic.ForPerson(_store.TryGet(id), config, visible))
                 return Ok(new ChoiceStatus(true));
         }
         return Ok(new ChoiceStatus(false));
+    }
+
+    private ObjectResult LibraryUnavailable(Exception ex)
+    {
+        (HttpContext?.RequestServices?.GetService(typeof(ILogger<ChoiceStatusController>)) as ILogger<ChoiceStatusController>)
+            ?.LogWarning(ex, "[Babelfin] Saved-choice diagnostic temporarily unavailable; no settings were changed");
+        return StatusCode(503, new ApiProblem("The library is temporarily unavailable. Saved-choice status could not be checked; retry later.", Array.Empty<ValidationError>()) { Code = "library-unavailable" });
     }
 }
 
@@ -107,14 +131,16 @@ public static class ChoiceStatusLogic
         var genres = new[] { Array.Empty<string>() }.Concat(genreNames.Select(g => new[] { g }));
         var libraries = visibleLibraries.Count == 0 ? new[] { Guid.Empty } : visibleLibraries.ToArray();
         foreach (var library in libraries)
-        foreach (var names in genres)
         {
-            var context = ItemContext.None with { LibraryIds = library == Guid.Empty ? Array.Empty<Guid>() : new[] { library }, Genres = names };
-            var applicableAdmin = visibleLibraries.Count == 0 ? new PluginConfiguration() : admin;
-            var resolved = ProfileResolver.Resolve(person, applicableAdmin, context, LanguageTable.Default);
-            if (ProfileChoices(resolved.Profile)) return true;
-            if (visibleLibraries.Count > 0 && (Advanced(admin.Everyday) || admin.Libraries?.Any(l => l is not null
-                && PersonSettings.SameId(l.LibraryId, library) && Advanced(l.Settings)) == true)) return true;
+            foreach (var names in genres)
+            {
+                var context = ItemContext.None with { LibraryIds = library == Guid.Empty ? Array.Empty<Guid>() : new[] { library }, Genres = names };
+                var applicableAdmin = visibleLibraries.Count == 0 ? new PluginConfiguration() : admin;
+                var resolved = ProfileResolver.Resolve(person, applicableAdmin, context, LanguageTable.Default);
+                if (ProfileChoices(resolved.Profile)) return true;
+                if (visibleLibraries.Count > 0 && (Advanced(admin.Everyday) || admin.Libraries?.Any(l => l is not null
+                    && PersonSettings.SameId(l.LibraryId, library) && Advanced(l.Settings)) == true)) return true;
+            }
         }
         return false;
     }

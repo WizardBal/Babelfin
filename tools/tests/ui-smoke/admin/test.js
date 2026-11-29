@@ -72,6 +72,7 @@ function oldConfig() {
         UnknownAppMode: 'Trust',
         CorrectAfterStart: 'On',
         CompatibilityMode: false,
+        PreferPlayableTracks: true,
         ManualChangeAfterSeconds: 5,
         ServedWindowMinutes: 30,
         AutoplayWindowSeconds: 120,
@@ -185,7 +186,7 @@ function shippedConfig() {
             { Client: 'Streamyfin', Mode: 'ReplaceUnlessManual', Seen: false, LastSeen: null },
             { Client: 'Swiftfin', Mode: 'Trust', Seen: false, LastSeen: null }
         ],
-        UnknownAppMode: 'Trust', CorrectAfterStart: 'Auto', CompatibilityMode: false,
+        UnknownAppMode: 'Trust', CorrectAfterStart: 'Auto', CompatibilityMode: false, PreferPlayableTracks: true,
         ManualChangeAfterSeconds: 5, ServedWindowMinutes: 30, AutoplayWindowSeconds: 120, ActivityRetentionDays: 90, SendImportantEventsToJellyfinActivity: null,
         Everyday: {}, Libraries: [], SmartRules: [], Titles: [], BurnedIn: [], NewUserTemplate: null,
         Starter: { Enabled: false, OriginalAudioLibraryWords: ['anime'], OriginalAudioGenres: ['Anime'], GenreSharePercent: 50, UsualOriginalLanguagePercent: 60, GenreRule: true, ForeignTitles: 'DubInMyLanguage' },
@@ -301,7 +302,8 @@ function createServer(opts) {
         puts: [],
         userPuts: [],
         requests: [],
-        status: { version: '0.20.0.0', wrapped: opts.wrapped !== false, staticCalls: 98765, playbackCalls: 4321, applied: 777, decisionsCached: 55, lastUpgradeNote: UPGRADE_NOTE },
+        // opts.statusFields adds fields to the Admin/Status answer (contractProblems, its PascalCase spelling, ...).
+        status: Object.assign({ version: '0.21.0.0', wrapped: opts.wrapped !== false, staticCalls: 98765, playbackCalls: 4321, applied: 777, decisionsCached: 55, lastUpgradeNote: UPGRADE_NOTE }, opts.statusFields || {}),
         simPosts: [],
         jobs: {},
         activityQueries: [],
@@ -1440,8 +1442,8 @@ async function main() {
         const tools = await openFold(env, 'tools');
         ok(env.storage.get('babelfin.admin.open.tools') === '1', 'Troubleshooting remembers it is open');
         const body = page.querySelector('#bfTools');
-        eq(body.children.map((c) => c.id), ['bf-group-check', 'bf-group-activity'], 'groups: Check a title, Activity');
-        eq(['check', 'activity'].map((id) => [agroup(env, id).button.textContent, agroup(env, id).open]), [['Check a title', false], ['Activity', false]], 'titles, all closed');
+        eq(body.children.map((c) => c.id), ['bf-group-check', 'bf-group-activity', 'bf-group-diagnostics'], 'groups: Check a title, Activity, Diagnostic summary');
+        eq(['check', 'activity', 'diagnostics'].map((id) => [agroup(env, id).button.textContent, agroup(env, id).open]), [['Check a title', false], ['Activity', false], ['Diagnostic summary', false]], 'titles, all closed');
         ok(!body.querySelector('input[type="file"]') && body.textContent.indexOf('Download all settings') < 0, 'Back up and restore is not in Troubleshooting');
         const text = body.textContent;
         ['Coverage', 'Preview', 'Download CSV', 'Count', 'Show only', 'Or only a show', 'Choose a library'].forEach((s) => ok(text.indexOf(s) < 0, 'no "' + s + '"'));
@@ -1624,8 +1626,8 @@ async function main() {
             const strings = visibleStrings(e.page.querySelector('.bf-dash'), null).map((x) => x.text);
             eq(strings.filter((s) => rawKey.test(s)), [], lang + ': no untranslated key shows');
             eq(e.page.querySelector('details[data-fold="tools"] summary h3').textContent, table['tools.title'], lang + ': the Troubleshooting title');
-            eq(['apps', 'newUsers', 'recognition', 'check', 'activity'].map((id) => agroup(e, id).button.textContent),
-                [table['apps.title'], table['template.group'], table['recognition.title'], table['check.title'], table['activity.title']], lang + ': group titles');
+            eq(['apps', 'newUsers', 'recognition', 'check', 'activity', 'diagnostics'].map((id) => agroup(e, id).button.textContent),
+                [table['apps.title'], table['template.group'], table['recognition.title'], table['check.title'], table['activity.title'], table['diag.title']], lang + ': group titles');
             eq([e.page.querySelector('details[data-fold="backup"] summary h3').textContent, plainText(e.page.querySelector('section[data-section="libraries"] h3')), e.page.querySelector('section[data-section="libraries"] .bf-section-lede').textContent],
                 [table['backup.title'], table['defaults.title'], table['defaults.help']], lang + ': Back up and restore, Defaults for everyone and its line');
             eq(e.page.querySelector('#bfRestoreDefaults').textContent, table['advanced.restore'], lang + ': Restore defaults');
@@ -1675,6 +1677,54 @@ async function main() {
         ok(env2.consoleErrors.length === 0, 'no console errors on the second show', env2.consoleErrors);
     }
 
+    // 15b. The Jellyfin names Babelfin relies on (Admin/Status contractProblems): a block next to the start error line, one item per
+    // server sentence, set as English text; hidden when the list is missing or empty.
+    section('15b Jellyfin contract problems');
+    {
+        const box = (e) => e.page.querySelector('#bfContractProblems');
+        const items = (e) => e.page.querySelectorAll('#bfContractProblems li');
+        const PROBLEMS = [
+            "the 'audioStreamIndex' argument of MediaInfo.GetPostedPlaybackInfo is missing: Babelfin's handling of PlaybackInfo requests (keeping, replacing or remembering the tracks an app asks for) is off",
+            'the <b>MediaSourceManager</b> member is missing: choosing tracks is off'
+        ];
+        const absent = await boot({});
+        ok(!!box(absent) && isHidden(box(absent)) && items(absent).length === 0, 'the contract block is hidden when the status has no contractProblems');
+        ok(box(absent).parentNode === absent.page.querySelector('#bfNotStarted').parentNode && box(absent).className === absent.page.querySelector('#bfNotStarted').className,
+            'it sits next to the start error line and looks like it');
+        for (const field of ['contractProblems', 'ContractProblems']) {
+            const empty = await boot({ statusFields: { [field]: [] } });
+            ok(isHidden(box(empty)) && items(empty).length === 0, 'hidden for an empty ' + field);
+            const e = await boot({ statusFields: { [field]: PROBLEMS } });
+            ok(!isHidden(box(e)), 'shown for a non-empty ' + field);
+            eq(items(e).map((li) => li.textContent), PROBLEMS, field + ': one list item per server sentence, in order');
+            ok(items(e).every((li) => li.children.length === 0) && box(e).querySelectorAll('b').length === 0, field + ': the sentences are text, "<b>" is not markup');
+            eq(box(e).querySelector('[data-i18n="page.contractProblems"]').textContent, en['page.contractProblems'], field + ': the heading');
+            eq(box(e).querySelector('[data-i18n="page.contractProblems.hint"]').textContent, en['page.contractProblems.hint'], field + ': the hint line');
+            const list = e.page.querySelector('#bfContractProblemList');
+            eq([list.getAttribute('lang'), list.getAttribute('dir')], ['en', 'ltr'], field + ': the list is marked English, left to right');
+            ok(isHidden(e.page.querySelector('#bfNotStarted')), field + ': the start error line stays hidden while Babelfin started');
+            eq(e.consoleErrors, [], field + ': no console errors');
+            // A later show repaints from that show's status: an empty list hides the block, a new list replaces the old items.
+            const reshow = async (status) => {
+                e.ctx.BabelfinDashboard.hide();
+                e.ctx.BabelfinDashboard.show(e.page, { pluginId: 'dc7f86a9-90f3-4282-93d9-424fb4c64b4d', status: status });
+                await settle(45);
+            };
+            await reshow({ version: '0.21.0.0', wrapped: true, [field]: [] });
+            ok(isHidden(box(e)) && items(e).length === 0, field + ': hidden again when the page is shown later with an empty list');
+            await reshow({ version: '0.21.0.0', wrapped: true, [field]: [PROBLEMS[1]] });
+            eq(items(e).map((li) => li.textContent), [PROBLEMS[1]], field + ': a later list replaces the earlier items');
+            await reshow(null);
+            ok(isHidden(box(e)) && items(e).length === 0, field + ': hidden when the status could not be loaded');
+        }
+        // In another language the heading and hint are translated; the server's sentences stay English.
+        const de = JSON.parse(fs.readFileSync(ASSETS + 'i18n-admin/de.json', 'utf8'));
+        const ger = await boot({ lang: 'de', statusFields: { contractProblems: PROBLEMS } });
+        eq([box(ger).querySelector('[data-i18n="page.contractProblems"]').textContent, box(ger).querySelector('[data-i18n="page.contractProblems.hint"]').textContent],
+            [de['page.contractProblems'], de['page.contractProblems.hint']], 'de: the heading and hint are translated');
+        eq(items(ger).map((li) => li.textContent), PROBLEMS, 'de: the server sentences are shown as sent');
+    }
+
     // 16. An older ui.js: without libraryTable the sections say the files are out of date; without disclosure the groups are plain sections.
     section('16 old ui.js');
     {
@@ -1686,7 +1736,7 @@ async function main() {
         await settle(40);
         ok(env3.page.querySelector('#bfLibraries').textContent.indexOf(en['people.needsUpdate']) >= 0, 'missing libraryTable: the Libraries section shows the reload line');
         eq(env3.page.querySelectorAll('#bfAdvanced .bf-group-title').map((x) => x.textContent), ['Apps', 'New users', 'Track recognition'], 'missing disclosure: plain titled groups');
-        eq(env3.page.querySelectorAll('#bfTools .bf-group-title').map((x) => x.textContent), ['Check a title', 'Activity'], 'Troubleshooting too');
+        eq(env3.page.querySelectorAll('#bfTools .bf-group-title').map((x) => x.textContent), ['Check a title', 'Activity', 'Diagnostic summary'], 'Troubleshooting too');
         ok(!!env3.page.querySelector('#bfAdvanced .bf-restore button'), 'Restore defaults is there without them');
         eq([peopleCells(env3, 'Anna'), peopleCells(env3, 'Ben')], [['Set per library', 'Set per library'], ['Default', 'Default']], 'the People words work without them');
         const c = env3.page.querySelector('#bfTools .bf-group-body select');
@@ -1695,6 +1745,77 @@ async function main() {
         env3.page.querySelector('#bfEnabled').click();
         const body = await save(env3);
         eq(body.Enabled, false, 'the rest of the page still saves');
+    }
+
+    // 16b. The 0.21.0.0 ui.js (BabelfinUI version 2) in the window: the first copy loaded into a window stays, so a page shown after an
+    // upgrade without a reload meets it. The server-settings save and the person save still send what they send today.
+    section('16b 0.21.0.0 ui.js');
+    {
+        const NEWER = ['apiError', 'intentPayload', 'isFieldConflict', 'conflictPaths', 'rebaseFields', 'overridesActions', 'deepCopy', 'compactId'];
+        const bothSaves = async (e) => {
+            e.page.querySelector('#bfEnabled').click();
+            const server = await save(e);
+            const serverPut = e.server.state.requests.filter((r) => r.indexOf('PUT Babelfin/Admin/Settings') === 0).slice(-1)[0];
+            prow(e, 'Anna').querySelector('button').click();
+            await waitFor(() => e.page.querySelector('.bf-editor-row .bf-person-name'), 'person editor');
+            await settle(10);
+            editor(e).querySelector('input[type="checkbox"]').click();
+            const person = await editorSave(e);
+            return { server: { expected: server.ExpectedValues || null, request: serverPut, enabled: server.Enabled },
+                person: { expected: person.body.ExpectedValues || null, fields: person.query.fields, keepOverrides: person.query.keepOverrides, enabled: person.body.Enabled } };
+        };
+        const today = await bothSaves(await boot());
+        const old = await boot({
+            afterScript: (name, ctx) => {
+                if (name === 'ui.js') {
+                    const copy = Object.assign({}, ctx.BabelfinUI, { version: 2 });
+                    NEWER.forEach((k) => { delete copy[k]; });
+                    ctx.BabelfinUI = copy;
+                }
+            }
+        });
+        eq([old.ctx.BabelfinUI.version, NEWER.filter((k) => k in old.ctx.BabelfinUI)], [2, []], 'the window holds a version 2 BabelfinUI without the eight newer members');
+        const sent = await bothSaves(old);
+        ok(!!sent.server.expected && !!sent.person.expected, 'both saves send a PUT with ExpectedValues', sent);
+        eq(sent, today, 'both PUTs carry the same ExpectedValues, fields and body as with the current ui.js');
+        eq(old.page.querySelector('#bfSaveError').textContent, '', 'the server-settings save shows no error');
+        ok(old.page.querySelector('.bf-editor-row').textContent.indexOf("The server couldn't be reached.") < 0, 'the person save shows no network error');
+        eq(old.consoleErrors, [], 'no console errors with the older ui.js');
+    }
+
+    // 16c. No ui.js at all: a save says the files are out of date (and sends nothing) instead of failing as a network error.
+    section('16c no ui.js');
+    {
+        const e = await boot({
+            ready: (p) => !p.querySelector('#bfEnabled').disabled && p.querySelector('#bfLibraries').textContent.indexOf(en['people.needsUpdate']) >= 0,
+            // Cleared by assignment: a delete on the vm sandbox leaves the global the script set in place, so ui.js would still be there.
+            afterScript: (name, ctx) => { if (name === 'ui.js') { ctx.BabelfinUI = undefined; } }
+        });
+        await settle(20);
+        const puts = e.server.state.puts.length;
+        e.page.querySelector('#bfEnabled').click();
+        e.page.querySelector('#bfSave').click();
+        await waitFor(() => e.page.querySelector('#bfSaveError').textContent.indexOf(en['people.needsUpdate']) >= 0, 'the out-of-date message');
+        ok(e.page.querySelector('#bfSaveError').textContent.indexOf(en['common.networkError']) < 0, 'not the network error');
+        eq(e.server.state.puts.length, puts, 'nothing is sent');
+        ok(!e.page.querySelector('#bfSave').disabled && !e.page.querySelector('#bfEnabled').disabled, 'the page is usable again');
+    }
+
+    // 16d. Jellyfin Web stores some display languages with an underscore ("es_419"), which the browser's Intl refuses: the language
+    // pickers still list results.
+    section('16d underscore UI language');
+    {
+        const e = await boot({ storage: { 'admin-language': 'es_419' } });
+        prow(e, 'Anna').querySelector('button').click();
+        await waitFor(() => e.page.querySelector('.bf-editor-row .bfui-picker input'), 'the editor\'s language search');
+        await settle(10);
+        const input = e.page.querySelector('.bf-editor-row .bfui-picker input');
+        input.value = 'an';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        await settle(5);
+        const offered = e.page.querySelectorAll('.bf-editor-row li').map((li) => li.getAttribute('data-code')).filter(Boolean);
+        ok(offered.indexOf('ja') >= 0 && offered.indexOf('de') >= 0, 'typing into a language picker lists results (Japanese and German)', offered);
+        eq(e.consoleErrors, [], 'no console errors with es_419');
     }
 
     // 18. People columns: every table value in words, Set per library, no file, nothing set; missing members count as null.
@@ -1755,6 +1876,7 @@ async function main() {
             c.UnknownAppMode = 'ReplaceUnlessManual';
             c.CorrectAfterStart = 'Off';
             c.CompatibilityMode = true;
+            c.PreferPlayableTracks = false;
             c.Keywords = { PartialWords: ['signs'], SdhWords: ['sdh', 'hoh'], FullWords: ['full'], CommentaryWords: ['commentary', 'director'], AudioDescriptionWords: ['ad'] };
             c.LanguageAliases = [{ Raw: 'jap', Code: 'ja' }, { Raw: 'eng', Code: 'en' }];
             c.Everyday.UnlabelledAudio = 'SpecificLanguage';
@@ -1784,7 +1906,7 @@ async function main() {
         });
         const KEYWORDS = ['PartialWords', 'SdhWords', 'FullWords', 'CommentaryWords', 'AudioDescriptionWords'];
         const loaded = shownNow();
-        eq(loaded, { apps: ['Trust', 'ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust'], unknown: 'ReplaceUnlessManual', checks: [true, false, false, false, false, true], words: ['signs', 'sdh\nhoh', 'full', 'commentary\ndirector', 'ad'], codes: 2, unlabelled: 'lang:de' }, 'the stored values show');
+        eq(loaded, { apps: ['Trust', 'ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust'], unknown: 'ReplaceUnlessManual', checks: [true, false, false, false, false, false, true], words: ['signs', 'sdh\nhoh', 'full', 'commentary\ndirector', 'ad'], codes: 2, unlabelled: 'lang:de' }, 'the stored values show');
         const before = clone(e.server.state.config);
         const button = e.page.querySelector('#bfRestoreDefaults');
         ok(!!button && button.textContent === 'Restore defaults', 'the button');
@@ -1797,18 +1919,18 @@ async function main() {
         await dialogAnswer(e, true);
         await settle(20);
         eq(shownNow(), {
-            apps: ['ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust', 'Trust'], unknown: 'Trust', checks: [true, false, false, false, true, false],
+            apps: ['ReplaceOnAutoplay', 'ReplaceUnlessManual', 'Trust', 'Trust'], unknown: 'Trust', checks: [true, false, false, false, true, true, false],
             words: KEYWORDS.map((k) => shipped.Keywords[k].join('\n')), codes: 0, unlabelled: 'OriginalWhenOnlyTrack'
         }, 'the shipped values show: listed apps from the shipped list, VLC (seen only) on the shipped "Apps not listed" mode');
         ok(!saveBarHidden(e), 'the page is marked changed');
         eq(e.server.state.puts.length, 0, 'nothing is sent before Save');
         eq(e.server.state.shippedCalls, 1, 'GET Admin/Defaults was read once, when the page was shown');
         const body = await save(e);
-        const allowed = ['AppModes[0].Mode', 'AppModes[1].Mode', 'AppModes[2].Mode', 'AppModes[0].SeenOnly', 'AppModes[1].SeenOnly', 'AppModes[2].SeenOnly', 'AppModes[0].RememberPrePlayChoices', 'AppModes[1].RememberPrePlayChoices', 'AppModes[2].RememberPrePlayChoices', 'AppModes[3].RememberPrePlayChoices', 'UnknownAppMode', 'CorrectAfterStart', 'CompatibilityMode', 'Keywords.', 'LanguageAliases', 'Everyday.UnlabelledAudio', 'Everyday.UnlabelledAudioLanguage'];
+        const allowed = ['AppModes[0].Mode', 'AppModes[1].Mode', 'AppModes[2].Mode', 'AppModes[0].SeenOnly', 'AppModes[1].SeenOnly', 'AppModes[2].SeenOnly', 'AppModes[0].RememberPrePlayChoices', 'AppModes[1].RememberPrePlayChoices', 'AppModes[2].RememberPrePlayChoices', 'AppModes[3].RememberPrePlayChoices', 'UnknownAppMode', 'CorrectAfterStart', 'CompatibilityMode', 'PreferPlayableTracks', 'Keywords.', 'LanguageAliases', 'Everyday.UnlabelledAudio', 'Everyday.UnlabelledAudioLanguage'];
         const changed = diff(before, body);
         eq(changed.filter((p) => !allowed.some((a) => p === a || p.indexOf(a) === 0)), [], 'the save changes only the restored fields', changed);
-        eq([body.AppModes.map((a) => [a.Client, a.Mode, a.Seen, a.LastSeen]), body.UnknownAppMode, body.CorrectAfterStart, body.CompatibilityMode, body.Keywords, body.LanguageAliases, nz(body.Everyday.UnlabelledAudio), nz(body.Everyday.UnlabelledAudioLanguage)],
-            [[['Jellyfin Web', 'ReplaceOnAutoplay', true, SEEN], ['Android TV', 'ReplaceUnlessManual', true, SEEN], ['VLC', 'Trust', true, SEEN], ['Swiftfin', 'Trust', false, null]], 'Trust', 'Auto', false, shipped.Keywords, [], null, null],
+        eq([body.AppModes.map((a) => [a.Client, a.Mode, a.Seen, a.LastSeen]), body.UnknownAppMode, body.CorrectAfterStart, body.CompatibilityMode, body.PreferPlayableTracks, body.Keywords, body.LanguageAliases, nz(body.Everyday.UnlabelledAudio), nz(body.Everyday.UnlabelledAudioLanguage)],
+            [[['Jellyfin Web', 'ReplaceOnAutoplay', true, SEEN], ['Android TV', 'ReplaceUnlessManual', true, SEEN], ['VLC', 'Trust', true, SEEN], ['Swiftfin', 'Trust', false, null]], 'Trust', 'Auto', false, true, shipped.Keywords, [], null, null],
             'the shipped values are saved (the apps keep their seen dates)');
         eq([body.Everyday.AudioChain, body.PerLibraryDefaults, body.Libraries, body.NewUserTemplate, body.Enabled], [before.Everyday.AudioChain, false, before.Libraries, before.NewUserTemplate, true], 'Defaults for everyone, New users and Enabled are untouched');
         eq(untouched(before, body), [], 'the fields the page no longer edits are untouched');
@@ -1870,6 +1992,24 @@ async function main() {
         eq(u5().value, 'OriginalLanguage', 'Restore defaults selects the shipped rule');
         b5 = await save(e5);
         eq([b5.Everyday.UnlabelledAudio, nz(b5.Everyday.UnlabelledAudioLanguage)], ['OriginalLanguage', null], 'and saves what the shipped settings store');
+        // PreferPlayableTracks missing from a response counts as on (the shipped value), both when loaded and when restored.
+        const noPrefer = (make) => () => { const c = make(); delete c.PreferPlayableTracks; return c; };
+        const preferBox = (env) => agroup(env, 'apps').body.querySelectorAll('input[type="checkbox"]').find((i) => i.parentNode.textContent === en['option.preferPlayable']);
+        const e6 = await boot({ config: noPrefer(custom), storage: store });
+        await waitFor(() => e6.page.querySelector('.bf-apps-table'), 'apps table 6');
+        await settle(20);
+        ok(!('PreferPlayableTracks' in e6.server.state.config), 'the stored settings have no PreferPlayableTracks');
+        eq([preferBox(e6).checked, saveBarHidden(e6)], [true, true], 'no PreferPlayableTracks stored: the box is ticked and nothing is marked changed');
+        const e7 = await boot({ config: custom, storage: store, shipped: noPrefer(shippedConfig) });
+        await waitFor(() => e7.page.querySelector('.bf-apps-table'), 'apps table 7');
+        await settle(20);
+        eq(preferBox(e7).checked, false, 'stored as false: the box is not ticked');
+        e7.page.querySelector('#bfRestoreDefaults').click();
+        await dialogAnswer(e7, true);
+        await settle(20);
+        eq([preferBox(e7).checked, saveBarHidden(e7)], [true, false], 'shipped settings without PreferPlayableTracks: Restore defaults ticks the box');
+        const b7 = await save(e7);
+        eq(b7.PreferPlayableTracks, true, 'and saves it as on');
     }
 
     // 20. Plain menus: every section and group open, the editor open: no "Default (" option, no label twice outside the
@@ -1930,7 +2070,7 @@ async function main() {
 
     // ----- -----
 
-    // 22. infoTips: Enabled, the "Defaults for everyone" title, the Apps table's mode header, "Apps not listed", both Apps checkboxes, "New
+    // 22. infoTips: Enabled, the "Defaults for everyone" title, the Apps table's mode header, "Apps not listed", the three Apps checkboxes, "New
     // users start with" and "Audio tracks with no language". A row's label keeps only its text, the tip beside it in .bf-row-head; one tip
     // each, also after the page draws itself again; the tips behave as on the person page.
     section('22 infoTips');
@@ -1986,9 +2126,9 @@ async function main() {
         const notListed = apps.querySelectorAll('.bf-row').find((r) => r.querySelector('select') && plainText(r).indexOf(en['apps.notListed']) === 0);
         rowShape(en['apps.notListed'], notListed, notListed.querySelector('select'));
         expectTip(en['apps.notListed'], notListed, en['apps.notListed'], 'apps.notListed.info', notListed.querySelector('select'));
-        // Both checkboxes.
+        // The three checkboxes.
         const checkInput = (key) => apps.querySelectorAll('input[type="checkbox"]').find((i) => i.parentNode.textContent === en[key]);
-        for (const key of ['option.correctAfterStart', 'option.compatibility']) {
+        for (const key of ['option.correctAfterStart', 'option.preferPlayable', 'option.compatibility']) {
             const input = checkInput(key);
             ok(!!input, en[key] + ': the checkbox, its label holding only its text');
             if (!input) { continue; }
@@ -2008,8 +2148,8 @@ async function main() {
         expectTip(en['field.UnlabelledAudio'], unl, en['field.UnlabelledAudio'], 'field.UnlabelledAudio.info', unl.querySelector('select'));
         // In all.
         const buttons = p.querySelectorAll('.bfui-info').filter((button) => !button.closest('.bfui-table-cell, section.bfui-genres'));
-        eq(buttons.length, 9, 'nine infoTips on the page');
-        eq(new Set(buttons.map((b) => b.getAttribute('aria-describedby'))).size, 9, 'each with its own tip');
+        eq(buttons.length, 10, 'ten infoTips on the page');
+        eq(new Set(buttons.map((b) => b.getAttribute('aria-describedby'))).size, 10, 'each with its own tip');
         eq(p.querySelectorAll('.bf-row-label').filter((l) => l.querySelector('.bfui-info-wrap, .bfui-info, .bfui-tip')).length, 0, 'no .bf-row-label on the page holds a tip');
         eq(p.querySelectorAll('.bf-row').filter((r) => r.querySelector('.bfui-info-wrap') && !r.querySelector('.bf-row-head')).length, 0, 'every row with a tip has a .bf-row-head');
         // Help lines in Track recognition.
@@ -2067,7 +2207,7 @@ async function main() {
         await waitFor(() => p.querySelector('.bf-apps-table'), 'Advanced again');
         await settle(20);
         eq(once(), [1, 1, 1, 1], 'after the page is shown again: still one each');
-        eq(p.querySelectorAll('.bfui-info').filter(button => !button.closest('.bfui-table-cell, section.bfui-genres')).length, 9, 'and nine unchanged admin tips outside table choices');
+        eq(p.querySelectorAll('.bfui-info').filter(button => !button.closest('.bfui-table-cell, section.bfui-genres')).length, 10, 'and ten unchanged admin tips outside table choices');
         eq(e.consoleErrors, [], 'no console errors');
     }
 

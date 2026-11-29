@@ -71,12 +71,13 @@ public static class ResponseWriter
     /// <param name="cacheControl">The Cache-Control value.</param>
     /// <param name="acceptEncoding">The original Accept-Encoding (null = request header).</param>
     /// <param name="ifNoneMatch">The original If-None-Match (null = request header).</param>
+    /// <param name="restrictFraming">Whether HTML responses append <c>frame-ancestors 'self'</c> (true for Babelfin pages, false for Jellyfin's own web index).</param>
     /// <returns>A task.</returns>
-    public static async Task WriteAsync(HttpContext context, Payload payload, string etagBase, string cacheControl, string? acceptEncoding = null, string? ifNoneMatch = null)
+    public static async Task WriteAsync(HttpContext context, Payload payload, string etagBase, string cacheControl, string? acceptEncoding = null, string? ifNoneMatch = null, bool restrictFraming = true)
     {
         var request = context.Request;
         var response = context.Response;
-        if (payload.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+        if (restrictFraming && payload.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
             RestrictFraming(response);
         string? encoding = null;
         if (payload.Compressible)

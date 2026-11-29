@@ -40,6 +40,7 @@ public class ApiSafetyImportTests
         [nameof(PluginConfiguration.UnknownAppMode)] = c => c.UnknownAppMode = AppModeKind.ReplaceUnlessManual,
         [nameof(PluginConfiguration.CorrectAfterStart)] = c => c.CorrectAfterStart = CorrectAfterStartMode.Off,
         [nameof(PluginConfiguration.CompatibilityMode)] = c => c.CompatibilityMode = true,
+        [nameof(PluginConfiguration.PreferPlayableTracks)] = c => c.PreferPlayableTracks = false,
         [nameof(PluginConfiguration.AppModes)] = c => c.AppModes.Clear(),
         [nameof(PluginConfiguration.ManualChangeAfterSeconds)] = c => c.ManualChangeAfterSeconds++,
         [nameof(PluginConfiguration.ServedWindowMinutes)] = c => c.ServedWindowMinutes++,

@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class UnreadableConfigurationRegressionTests
 {
     private const string Future = "<PluginConfiguration><ConfigVersion>999</ConfigVersion><UnknownAppMode>FutureMode</UnknownAppMode><FutureField>keep exact bytes</FutureField></PluginConfiguration>";

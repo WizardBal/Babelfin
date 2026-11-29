@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
-  <!-- Plays the Jellyfin 12.2 server: its assemblies come from the 12.2.0 NuGet packages, runtime assets included,
-       so they sit in this app's output and load in the default context, exactly like on the server. -->
+  <!-- Plays the Jellyfin server: its assemblies come from the Jellyfin NuGet packages (12.2.0 unless -p:JellyfinVersion=X.Y.Z),
+       runtime assets included, so they sit in this app's output and load in the default context, exactly like on the server. -->
   <PropertyGroup>
+    <JellyfinVersion Condition="'$(JellyfinVersion)' == ''">12.2.0</JellyfinVersion>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -10,10 +11,14 @@
     <NoWarn>ASP0000</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Jellyfin.Controller" Version="12.2.0" />
-    <PackageReference Include="Jellyfin.Model" Version="12.2.0" />
-    <PackageReference Include="Jellyfin.Common" Version="12.2.0" />
-    <PackageReference Include="Jellyfin.Data" Version="12.2.0" />
-    <PackageReference Include="Jellyfin.Database.Implementations" Version="12.2.0" />
+    <!-- The bind test compares the loaded Jellyfin assemblies with the version it was built for. -->
+    <AssemblyMetadata Include="JellyfinVersion" Value="$(JellyfinVersion)" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Jellyfin.Controller" Version="$(JellyfinVersion)" />
+    <PackageReference Include="Jellyfin.Model" Version="$(JellyfinVersion)" />
+    <PackageReference Include="Jellyfin.Common" Version="$(JellyfinVersion)" />
+    <PackageReference Include="Jellyfin.Data" Version="$(JellyfinVersion)" />
+    <PackageReference Include="Jellyfin.Database.Implementations" Version="$(JellyfinVersion)" />
   </ItemGroup>
 </Project>

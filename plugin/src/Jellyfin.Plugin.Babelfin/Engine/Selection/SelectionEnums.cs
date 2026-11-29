@@ -126,7 +126,9 @@ public enum OriginalLanguageSource
 /// <summary>Same-step audio tie-breaks, applied in the profile's order.</summary>
 public enum TieBreak
 {
-    /// <summary>A track the app can direct-play first (<see cref="DeviceCapabilities.CanDirectPlayAudio"/>).</summary>
+    /// <summary>A track the app can play without converting first, among tracks of the same language and kind, judged from the profile the app
+    /// sends to PlaybackInfo or registered with Jellyfin when the server's PreferPlayableTracks is on. Elsewhere it changes no choice and only decides whether the
+    /// explanation says the app is checked when playback starts.</summary>
     DirectPlayable,
 
     /// <summary>More channels first.</summary>

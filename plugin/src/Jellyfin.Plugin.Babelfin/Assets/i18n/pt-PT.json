@@ -260,8 +260,12 @@
   "api.empty-import": "O ficheiro não contém definições para importar.",
   "api.invalid-import": "O formato ou a estrutura da importação é inválido. Verifique o ficheiro.",
   "api.invalid-override-scope": "Defina as preferências da biblioteca nas Definições.",
-  "api.invalid-override-target": "Escolha uma série, temporada, um filme ou vídeo que aceite uma preferência específica.",
+  "api.invalid-override-target": "Escolha uma série, temporada, filme ou vídeo que aceite uma exceção.",
   "api.invalid-collection-target": "Escolha uma coleção e um título que lhe pertença.",
   "api.burned-in-limit": "Foi atingido o limite de 200 indicações de legendas gravadas na imagem.",
-  "api.override-limit": "Foi atingido o limite de 500 preferências específicas."
+  "api.override-limit": "Foi atingido o limite de 500 exceções.",
+  "api.request-too-large": "O ficheiro ou o pedido é demasiado grande.",
+  "api.request-failed": "Não foi possível processar o pedido. Tente novamente.",
+  "warning.remember-flags-not-changed": "As suas definições foram guardadas, mas não foi possível alterar as definições de faixas «com base no item anterior» do próprio Jellyfin. O Babelfin tentará novamente da próxima vez que guardar.",
+  "warning.remember-flags-not-restored": "As suas definições foram guardadas, mas não foi possível repor as definições de faixas «com base no item anterior» do próprio Jellyfin. O Babelfin tentará novamente da próxima vez que guardar."
 }

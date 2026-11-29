@@ -246,11 +246,11 @@ public sealed class PlaybackSafetyCompatTests : IDisposable
         }).Proxy;
         var users = CallProxy.Create<IUserManager>((method, args) =>
         {
+            if (method.Name == nameof(IUserManager.GetUserById)) return (Guid)args[0]! == _user.Id ? _user : null;
+            if (method.Name == nameof(IUserManager.GetUserDto)) return JellyfinUserModel.Dto((User)args[0]!);
             if (method.Name == nameof(IUserManager.UpdateConfigurationAsync))
             {
-                var config = (UserConfiguration)args[1]!;
-                _user.RememberAudioSelections = config.RememberAudioSelections;
-                _user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+                JellyfinUserModel.Apply(_user, (UserConfiguration)args[1]!);
                 return Task.CompletedTask;
             }
 

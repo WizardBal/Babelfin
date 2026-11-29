@@ -260,8 +260,12 @@
   "api.empty-import": "Het bestand bevat geen instellingen om te importeren.",
   "api.invalid-import": "Het formaat of de structuur van de import is ongeldig. Controleer het bestand.",
   "api.invalid-override-scope": "Stel bibliotheekvoorkeuren in bij Instellingen.",
-  "api.invalid-override-target": "Kies een serie, seizoen, film of video die een eigen voorkeur ondersteunt.",
-  "api.invalid-collection-target": "Kies een verzameling en een titel die erbij hoort.",
+  "api.invalid-override-target": "Kies een serie, seizoen, film of video waarvoor een uitzondering mogelijk is.",
+  "api.invalid-collection-target": "Kies een collectie en een titel die erbij hoort.",
   "api.burned-in-limit": "De limiet van 200 markeringen voor ingebrande ondertitels is bereikt.",
-  "api.override-limit": "De limiet van 500 eigen voorkeuren is bereikt."
+  "api.override-limit": "De limiet van 500 uitzonderingen is bereikt.",
+  "api.request-too-large": "Het bestand of verzoek is te groot.",
+  "api.request-failed": "Het verzoek kon niet worden verwerkt. Probeer het opnieuw.",
+  "warning.remember-flags-not-changed": "Je instellingen zijn opgeslagen, maar de eigen spoorinstellingen „op basis van vorig item” van Jellyfin konden niet worden gewijzigd. Babelfin probeert het opnieuw wanneer je weer opslaat.",
+  "warning.remember-flags-not-restored": "Je instellingen zijn opgeslagen, maar de eigen spoorinstellingen „op basis van vorig item” van Jellyfin konden niet worden teruggezet. Babelfin probeert het opnieuw wanneer je weer opslaat."
 }

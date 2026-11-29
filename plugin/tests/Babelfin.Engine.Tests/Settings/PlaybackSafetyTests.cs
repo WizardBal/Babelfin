@@ -320,18 +320,18 @@ public sealed class PlaybackSafetyTests
         var source = Source("tv");
         var inner = CallProxy.Create<IMediaSourceManager>((method, _) => method.Name == nameof(IMediaSourceManager.GetRecordingStreamMediaSources)
             ? Task.FromResult<IReadOnlyList<MediaSourceInfo>>(new[] { source }) : null).Proxy;
-        var manager = new BabelfinMediaSourceManager(inner, decider, stats, NullLogger.Instance);
+        var manager = BabelfinMediaSourceProxy.Create(inner, decider, stats, NullLogger.Instance);
         foreach (var item in new BaseItem[] { new LiveTvChannel(), new LiveTvProgram() })
         {
             manager.SetDefaultAudioAndSubtitleStreamIndices(item, source, NewUser());
-            Assert.False(BabelfinMediaSourceManager.CanChooseTracks(item));
+            Assert.False(TrackChoiceApplier.CanChooseTracks(item));
         }
 
         var recording = await manager.GetRecordingStreamMediaSources(new ActiveRecordingInfo(), CancellationToken.None);
         Assert.Same(source, Assert.Single(recording));
         Assert.Equal(0, calls);
         Assert.Equal(1, source.DefaultAudioStreamIndex);
-        Assert.True(BabelfinMediaSourceManager.CanChooseTracks(new Movie()));
+        Assert.True(TrackChoiceApplier.CanChooseTracks(new Movie()));
     }
 
     [Fact]
@@ -404,7 +404,7 @@ public sealed class PlaybackSafetyTests
         Assert.True((bool)wrap.Invoke(null, new object[] { services, new DecoratorStats() })!);
         using var provider = services.BuildServiceProvider();
         var manager = provider.GetRequiredService<IMediaSourceManager>();
-        Assert.IsType<BabelfinMediaSourceManager>(manager);
+        Assert.True(BabelfinMediaSourceProxy.IsBabelfin(manager));
         Assert.Equal(0, resolutions);
         var returned = manager.GetStaticMediaSources(new Movie(), true, NewUser());
         Assert.Equal(1, Assert.Single(returned).DefaultAudioStreamIndex);
@@ -461,10 +461,10 @@ public sealed class PlaybackSafetyTests
     private static MediaSourceInfo Source(string id) => new() { Id = id, DefaultAudioStreamIndex = 1, DefaultSubtitleStreamIndex = -1 };
     private static DecisionRecord Record(DateTime at) => new(at, 1, -1, new TrackDecision(2, 4, Array.Empty<string>()), DecisionOutcome.Applied);
 
-    private static BabelfinMediaSourceManager Manager(DecoratorStats stats, MediaSourceInfo source)
+    private static IMediaSourceManager Manager(DecoratorStats stats, MediaSourceInfo source)
     {
         var inner = CallProxy.Create<IMediaSourceManager>((method, _) => method.Name == nameof(IMediaSourceManager.GetStaticMediaSources) ? new[] { source } : null).Proxy;
         var decider = CallProxy.Create<ITrackDecider>((_, _) => new TrackDecision(2, 4, Array.Empty<string>())).Proxy;
-        return new BabelfinMediaSourceManager(inner, decider, stats, NullLogger.Instance);
+        return BabelfinMediaSourceProxy.Create(inner, decider, stats, NullLogger.Instance);
     }
 }

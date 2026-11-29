@@ -36,9 +36,8 @@ public readonly record struct ManualChangeOrder(Guid Epoch, long Sequence)
 /// <remarks>
 /// How changes are recorded:
 /// <list type="bullet">
-/// <item>The resolved profile carries no memory scope, so it is read from the layer its provenance label names
-/// (<see cref="MemoryFor"/>): locks, the person's or the admin's scopes, libraries and everyday layers, the starter, else
-/// Babelfin's default (the rest of the show).</item>
+/// <item>The resolved profile carries <see cref="ResolvedProfileResult.MemoryScope"/> directly from <see cref="ProfileResolver"/>
+/// (locks, the person's or the admin's scopes, libraries and everyday layers, else Babelfin's default — the rest of the show).</item>
 /// <item>Genre rules contribute only audio and subtitle table fields, so they cannot choose a memory scope.</item>
 /// <item>The caller passes the previous indices (the expected or the last reported ones) so the recorder knows which of the two
 /// changed; only a changed stream is stored, the other keeps what the stored memory had.</item>
@@ -46,12 +45,15 @@ public readonly record struct ManualChangeOrder(Guid Epoch, long Sequence)
 /// <item>An index that names no stream of the source is ignored (nothing is remembered for it).</item>
 /// <item>No person file yet (the resolver seeds one on its first use, so this is rare): nothing is recorded.</item>
 /// <item>The change is made on the person's document as the store holds it when the update runs (<see cref="IPersonStore.Update"/>), not on the copy read to
-/// find the memory scope, so a "remove all" or another save in between is neither overwritten nor lost. Remembered changes are not capped: the cap of
-/// <see cref="Api.SettingsValidator.MaxOverrides"/> counts explicit settings only.</item>
+/// find the memory scope, so a "remove all" or another save in between is neither overwritten nor lost. Manual-only overrides are
+/// bounded by an LRU cap (<see cref="MaxManualOnlyOverrides"/>) while explicit overrides counted by <see cref="Api.SettingsValidator.MaxOverrides"/> are never evicted.</item>
 /// </list>
 /// </remarks>
 public sealed class TrackChangeRecorder
 {
+    /// <summary>Maximum number of manual-only overrides retained per person before oldest entries are pruned.</summary>
+    public const int MaxManualOnlyOverrides = 2000;
+
     private readonly IProfileResolver _resolver;
     private readonly IPersonStore _store;
     private readonly IActivityLog _activity;
@@ -82,12 +84,14 @@ public sealed class TrackChangeRecorder
     /// <param name="previousSubtitle">The subtitle index before the change (null = unknown, negative = off).</param>
     /// <param name="client">The app that reported the change.</param>
     /// <param name="order">The order assigned when the change was observed; omitted callers receive a new order.</param>
+    /// <param name="streams">What the indices meant when the play's indices were fixed; when given, the tracks are described from it
+    /// rather than from <paramref name="source"/>, which a rescan may have renumbered since (null = describe <paramref name="source"/>).</param>
     /// <returns>The stored memory, or null when nothing was stored.</returns>
-    public ManualMemory? Record(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder? order = null)
+    public ManualMemory? Record(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder? order = null, PlayStreams? streams = null)
     {
         try
         {
-            return RecordCore(user, item, source, audioIndex, subtitleIndex, previousAudio, previousSubtitle, client, order ?? ManualChangeOrder.Next());
+            return RecordCore(user, item, source, audioIndex, subtitleIndex, previousAudio, previousSubtitle, client, order ?? ManualChangeOrder.Next(), streams);
         }
         catch (Exception ex)
         {
@@ -97,7 +101,7 @@ public sealed class TrackChangeRecorder
     }
 
     /// <summary>
-    /// The memory scope that applies, read from the layer the resolved profile's provenance names for the Memory field.
+    /// The memory scope that applies, exposed on <see cref="ResolvedProfileResult.MemoryScope"/> by <see cref="ProfileResolver"/>.
     /// </summary>
     /// <param name="person">The person's document.</param>
     /// <param name="admin">The admin's configuration.</param>
@@ -108,51 +112,7 @@ public sealed class TrackChangeRecorder
         ArgumentNullException.ThrowIfNull(person);
         ArgumentNullException.ThrowIfNull(admin);
         ArgumentNullException.ThrowIfNull(result);
-        const MemoryScope Default = MemoryScope.RestOfShow;
-        if (!result.Sources.TryGetValue(SettingsFields.Memory, out var label) || string.IsNullOrWhiteSpace(label))
-        {
-            return Default;
-        }
-
-        var context = result.Context;
-        if (label == ProfileResolver.LockLabel)
-        {
-            return person.Locks?.Memory ?? Default;
-        }
-
-        if (label == ProfileResolver.PersonEverydayLabel)
-        {
-            return person.Everyday?.Memory ?? Default;
-        }
-
-        if (label == ProfileResolver.AdminEverydayLabel)
-        {
-            return admin.Everyday?.Memory ?? Default;
-        }
-
-        if (label == StarterRules.LibraryLabel || label == StarterRules.GenreLabel)
-        {
-            return StarterRules.OriginalAudioLayer.Memory ?? Default;
-        }
-
-        var isAdmin = label.StartsWith("the admin's ", StringComparison.Ordinal);
-        var isPerson = label.StartsWith("your ", StringComparison.Ordinal);
-        if (!isAdmin && !isPerson)
-        {
-            return StarterRules.Defaults(admin.Starter?.ForeignTitles ?? ForeignTitlesRule.DubInMyLanguage).Memory ?? Default;
-        }
-
-        // A scope (title, season, show, collection) or library layer from the named settings source:
-        // the first layer in precedence order that sets the field is the one the label names.
-        foreach (var layer in OwnerLayers(person, admin, context, isAdmin))
-        {
-            if (layer?.Memory is { } memory)
-            {
-                return memory;
-            }
-        }
-
-        return Default;
+        return result.MemoryScope;
     }
 
     /// <summary>Where a change is stored for a scope: the item id, the override scope and a display name.</summary>
@@ -183,43 +143,30 @@ public sealed class TrackChangeRecorder
         return (id, OverrideScope.Title, item.Name ?? context.Name);
     }
 
-    private static IEnumerable<SettingsLayer?> OwnerLayers(PersonSettings person, PluginConfiguration admin, ItemContext context, bool isAdmin)
+    internal static int PruneManualOnlyOverrides(List<ItemOverride> overrides, Guid keepItemId, int max = MaxManualOnlyOverrides)
     {
-        var ids = new List<Guid>();
-        if (context.ItemId != Guid.Empty)
+        ArgumentNullException.ThrowIfNull(overrides);
+        if (max < 0)
         {
-            ids.Add(context.ItemId);
+            max = 0;
         }
 
-        if (context.SeasonId is { } season && season != Guid.Empty)
+        var manualOnly = overrides
+            .Where(o => o is not null && o.Settings.IsEmpty && o.Manual is not null)
+            .ToList();
+        if (manualOnly.Count <= max)
         {
-            ids.Add(season);
+            return 0;
         }
 
-        if (context.SeriesId is { } series && series != Guid.Empty)
-        {
-            ids.Add(series);
-        }
-
-        // Collections: the person's own order first, then the item's remaining ones (as the resolver orders them).
-        var order = person.CollectionOrder ?? new List<string>();
-        ids.AddRange(context.CollectionIds
-            .Select((id, i) => (Id: id, Rank: order.FindIndex(o => PersonSettings.SameId(o, id)), Index: i))
-            .OrderBy(c => c.Rank < 0 ? int.MaxValue : c.Rank)
-            .ThenBy(c => c.Index)
-            .Select(c => c.Id));
-
-        foreach (var id in ids)
-        {
-            yield return isAdmin ? admin.FindTitle(id)?.Settings : person.FindOverride(id)?.Settings;
-        }
-
-        foreach (var libraryId in context.LibraryIds)
-        {
-            yield return isAdmin ? admin.FindLibrary(libraryId)?.Settings : person.FindLibrary(libraryId)?.Settings;
-        }
-
-        yield return isAdmin ? admin.Everyday : person.Everyday;
+        var excess = manualOnly.Count - max;
+        var candidates = manualOnly
+            .Where(o => !PersonSettings.SameId(o.ItemId, keepItemId))
+            .OrderBy(o => o.Manual!.At)
+            .ThenBy(o => o.UpdatedAt)
+            .Take(excess)
+            .ToHashSet();
+        return candidates.Count == 0 ? 0 : overrides.RemoveAll(candidates.Contains);
     }
 
     private static int Off(int? subtitle) => subtitle is { } s && s >= 0 ? s : -1;
@@ -235,7 +182,7 @@ public sealed class TrackChangeRecorder
         ? string.Empty
         : string.Join(' ', new[] { track.Variety ?? track.Language ?? "unlabelled", track.Kind }.Where(s => !string.IsNullOrEmpty(s)));
 
-    private ManualMemory? RecordCore(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder order)
+    private ManualMemory? RecordCore(User user, BaseItem item, MediaSourceInfo source, int? audioIndex, int? subtitleIndex, int? previousAudio, int? previousSubtitle, string? client, ManualChangeOrder order, PlayStreams? streams)
     {
         ArgumentNullException.ThrowIfNull(user);
         ArgumentNullException.ThrowIfNull(item);
@@ -261,8 +208,7 @@ public sealed class TrackChangeRecorder
             return null;
         }
 
-        var admin = Plugin.Instance?.Configuration ?? new PluginConfiguration();
-        var memory = MemoryFor(person, admin, result);
+        var memory = result.MemoryScope;
         if (memory == MemoryScope.DontRemember)
         {
             return null;
@@ -272,7 +218,9 @@ public sealed class TrackChangeRecorder
         RememberedTrack? audio = null;
         if (audioChanged)
         {
-            var descriptor = TrackComparer.Describe(source, audioIndex, TrackType.Audio, classifier);
+            var descriptor = streams is not null
+                ? streams.Describe(audioIndex, TrackType.Audio, classifier)
+                : TrackComparer.Describe(source, audioIndex, TrackType.Audio, classifier);
             audio = descriptor is null ? null : RememberedTrack.From(descriptor);
             audioChanged = audio is not null;
         }
@@ -288,7 +236,9 @@ public sealed class TrackChangeRecorder
             }
             else
             {
-                var descriptor = TrackComparer.Describe(source, subtitleIndex, TrackType.Subtitle, classifier);
+                var descriptor = streams is not null
+                    ? streams.Describe(subtitleIndex, TrackType.Subtitle, classifier)
+                    : TrackComparer.Describe(source, subtitleIndex, TrackType.Subtitle, classifier);
                 subtitle = descriptor is null ? null : RememberedTrack.From(descriptor);
                 subtitleChanged = subtitle is not null;
             }
@@ -356,6 +306,7 @@ public sealed class TrackChangeRecorder
                 existing.UpdatedAt = now;
             }
 
+            PruneManualOnlyOverrides(document.Overrides, targetId);
             return document;
         });
         if (!saved || manual is null)

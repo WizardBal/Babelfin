@@ -21,7 +21,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class SettingsApiCompatibilityTests
 {
     private static JsonElement Body(string json) => JsonDocument.Parse(json).RootElement.Clone();

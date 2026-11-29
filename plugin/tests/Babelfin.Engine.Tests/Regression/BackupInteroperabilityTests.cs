@@ -17,7 +17,7 @@ using Xunit.Abstractions;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class BackupInteroperabilityTests(ITestOutputHelper output)
 {
     [Theory]

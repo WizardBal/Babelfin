@@ -28,6 +28,10 @@ namespace Jellyfin.Plugin.Babelfin.Storage;
 /// <item>A file that exists but can't be read right now (locked, permissions), or a corrupt file that couldn't be renamed, is never
 /// overwritten by a seeded document: the seed is served from memory for one minute, then the file is tried again. An update
 /// over a corrupt file that still can't be renamed fails rather than destroy it.</item>
+/// <item>While damaged settings sit in an unacknowledged <c>.corrupt-*</c> archive and no readable file exists, <see cref="GetOrCreate"/> writes no seed
+/// and raises no <see cref="Changed"/>: the seed is served from memory (retried each minute) and one warning per person is logged, so
+/// <see cref="Conflict"/> keeps reporting the damage, also after a restart. A valid file restored at the path, or any successful write (an admin
+/// import), repairs the account: the archive is kept and acknowledged in <c>.quarantine-ack</c>.</item>
 /// <item>A readable document from a newer Babelfin is backed up before an explicit save. If its values cannot be decoded,
 /// it is left at its original path: seeding, reset and all writes are refused until a compatible version can read it.</item>
 /// <item>The document's <see cref="PersonSettings.UserId"/> always matches its file name; <see cref="Migrate"/> also repairs null
@@ -38,8 +42,10 @@ namespace Jellyfin.Plugin.Babelfin.Storage;
 /// <item>A handler of <see cref="Changed"/> that throws is logged and doesn't fail the save.</item>
 /// </list>
 /// </remarks>
-public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonStoreSafety, IPersonStoreInventory
+public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonStoreSafety, IPersonStoreInventory, IPersonRecordSalvage
 {
+    private const string DamagedMessage = "These settings were damaged. The original file or a recovery archive was retained. Restore a valid settings file for this account before exporting or resetting it; the original bytes were not overwritten.";
+
     private static readonly long RetryAfterMs = (long)TimeSpan.FromMinutes(1).TotalMilliseconds;
 
     private readonly ILogger<PersonStore> _logger;
@@ -50,6 +56,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
     private readonly ConcurrentDictionary<Guid, int> _newerSchema = new();
     private readonly ConcurrentDictionary<Guid, CorruptRead> _corruptInPlace = new();
     private readonly ConcurrentDictionary<Guid, bool> _deletedUsers = new();
+    private readonly ConcurrentDictionary<Guid, bool> _quarantineWarned = new();
     private readonly Dictionary<Guid, FileStamp> _unsupported = new();
     private readonly Dictionary<Guid, int> _pendingMigrations = new();
     private readonly Dictionary<Guid, FileStamp> _migrationBackups = new();
@@ -93,26 +100,35 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                 File.Delete(FilePath(userId) + ".deleted");
                 _epochs.Remove(userId);
                 _deletedUsers.TryRemove(userId, out _);
+                // The recreated account starts fresh: damage archived from the deleted account must not hold it on temporary defaults.
+                AcknowledgeQuarantine(userId);
             }
         }
         RaiseChanged(userId);
     }
 
     /// <inheritdoc />
-    public string? Conflict(Guid userId, bool writing)
+    public string? Conflict(Guid userId, bool writing) => DescribeConflict(userId, writing)?.Message;
+
+    /// <inheritdoc />
+    public PersonStoreConflict? DescribeConflict(Guid userId, bool writing)
     {
         lock (_gate)
         {
-            if (IsDeleted(userId)) return "This account's settings are archived. Recreate the Jellyfin account or restart Jellyfin after restoring the account; stale writes remain blocked.";
+            if (IsDeleted(userId))
+                return new PersonStoreConflict(PersonStoreConflict.AccountArchived, "This account's settings are archived. Recreate the Jellyfin account or restart Jellyfin after restoring the account; stale writes remain blocked.");
             RefreshCache(userId);
             var outcome = JsonReadOutcome.Loaded;
             var settings = _cache.TryGetValue(userId, out var cached) ? cached : Load(userId, out outcome);
             if (outcome == JsonReadOutcome.Unreadable)
-                return "The existing settings are temporarily unavailable and were not replaced. Check server storage locks and permissions, then retry.";
+                return new PersonStoreConflict(PersonStoreConflict.StorageUnavailable, "The existing settings are temporarily unavailable and were not replaced. Check server storage locks and permissions, then retry.");
             if (_unsupported.ContainsKey(userId) || (writing && settings is { SchemaVersion: > PersonSettings.CurrentSchemaVersion }))
-                return "These settings use a newer format. Upgrade Babelfin to read or change them. The original file was left untouched.";
+                return new PersonStoreConflict(PersonStoreConflict.NewerFormat, "These settings use a newer format. Upgrade Babelfin to read or change them. The original file was left untouched.");
             if (settings is null && (outcome == JsonReadOutcome.Corrupt || HasQuarantine(userId)))
-                return "These settings were damaged. The original file or a recovery archive was retained. Restore a valid settings file for this account before exporting or resetting it; the original bytes were not overwritten.";
+            {
+                // Only a damaged file that was set aside can be replaced by an import; one still at its path (rename blocked) stays untouched.
+                return new PersonStoreConflict(PersonStoreConflict.DamagedSettings, DamagedMessage) { RepairableByImport = !File.Exists(FilePath(userId)) };
+            }
             return null;
         }
     }
@@ -197,6 +213,16 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                 return created;
             }
 
+            if (outcome == JsonReadOutcome.Corrupt || HasQuarantine(userId))
+            {
+                // Damaged settings were set aside and not yet repaired: a seed would end the damage report with no notice, so serve
+                // temporary defaults from memory and keep reporting until a valid document is restored or imported.
+                _fallback[userId] = new Fallback(created, Environment.TickCount64 + RetryAfterMs);
+                if (_quarantineWarned.TryAdd(userId, true))
+                    _logger.LogWarning("[Babelfin] The settings of person {UserId} were damaged and set aside; the account runs on temporary defaults until its damaged settings are repaired by restoring a valid settings file or importing a backup", userId);
+                return created;
+            }
+
             try
             {
                 var pending = created.Clone();
@@ -277,6 +303,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                 _fallback.TryRemove(userId, out _);
                 _newerSchema.TryRemove(userId, out _);
                 _corruptInPlace.TryRemove(userId, out _);
+                _quarantineWarned.TryRemove(userId, out _);
                 _unsupported.Remove(userId);
                 _pendingMigrations.Remove(userId);
                 _migrationBackups.Remove(userId);
@@ -288,6 +315,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                     var kept = path + ".deleted-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N");
                     File.Move(path, kept);
                     _logger.LogInformation("[Babelfin] Settings of deleted person {UserId} archived as {Kept}; recovery copies require manual review and removal", userId, kept);
+                    BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".deleted-*", logger: _logger);
                 }
             }
         }
@@ -352,6 +380,126 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         }
     }
 
+    /// <inheritdoc />
+    public JellyfinChanges? TrySalvageRecord(Guid userId)
+    {
+        try
+        {
+            if (!Directory.Exists(_usersFolder)) return null;
+            var prefix = userId.ToString("N", CultureInfo.InvariantCulture) + ".json.corrupt-";
+            var newest = Directory.EnumerateFiles(_usersFolder, prefix + "*")
+                .Select(path => (Path: path, Name: Path.GetFileName(path)))
+                .OrderByDescending(archive => ArchiveTicks(archive.Name.Substring(prefix.Length)))
+                .ThenByDescending(archive => archive.Name, StringComparer.Ordinal)
+                .Select(archive => archive.Path)
+                .FirstOrDefault();
+            if (newest is null) return null;
+            using var stream = new FileStream(newest, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var record = SalvageRecord(stream);
+            if (record is not null)
+            {
+                _logger.LogInformation("[Babelfin] Read the Jellyfin remember-flags record of {UserId} from the recovery archive {Archive}", userId, Path.GetFileName(newest));
+            }
+
+            return record;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[Babelfin] Couldn't read the Jellyfin remember-flags record of {UserId} from its recovery archive", userId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Reads the top-level <c>jellyfinChanges</c> object from a settings document, forward only and a buffer at a time, stopping at the record:
+    /// it never loads the whole document, and damage after the record (a truncated or edited file) does not matter. Comments and trailing
+    /// commas are accepted and property names are matched case-insensitively, like the settings reader.
+    /// </summary>
+    /// <param name="stream">The document.</param>
+    /// <returns>The record, or null when there is none, it is <c>null</c>, or it can't be read completely.</returns>
+    internal static JellyfinChanges? SalvageRecord(Stream stream)
+    {
+        const int MaxBuffer = 1 << 20;
+        var buffer = new byte[16 * 1024];
+        var length = 0;
+        var final = false;
+        var state = new JsonReaderState(new JsonReaderOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+        var phase = 0; // 0: looking for the property, 1: its value, 2: inside the record, 3: a field's value
+        string? field = null;
+        var record = new JellyfinChanges();
+        while (true)
+        {
+            if (!final)
+            {
+                if (length == buffer.Length)
+                {
+                    // One token larger than the buffer: grow, within reason.
+                    if (buffer.Length >= MaxBuffer) return null;
+                    Array.Resize(ref buffer, buffer.Length * 2);
+                }
+
+                var read = stream.Read(buffer, length, buffer.Length - length);
+                if (read == 0) final = true;
+                else length += read;
+            }
+
+            var reader = new Utf8JsonReader(buffer.AsSpan(0, length), final, state);
+            try
+            {
+                while (reader.Read())
+                {
+                    switch (phase)
+                    {
+                        case 0:
+                            if (reader.TokenType == JsonTokenType.PropertyName && reader.CurrentDepth == 1
+                                && string.Equals(reader.GetString(), "jellyfinChanges", StringComparison.OrdinalIgnoreCase))
+                            {
+                                phase = 1;
+                            }
+
+                            break;
+                        case 1:
+                            if (reader.TokenType != JsonTokenType.StartObject) return null;
+                            phase = 2;
+                            break;
+                        case 2:
+                            if (reader.TokenType == JsonTokenType.EndObject) return record;
+                            if (reader.TokenType != JsonTokenType.PropertyName) return null;
+                            field = reader.GetString();
+                            phase = 3;
+                            break;
+                        default:
+                            if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray) return null;
+                            bool? flag = reader.TokenType switch { JsonTokenType.True => true, JsonTokenType.False => false, _ => null };
+                            if (string.Equals(field, "rememberAudioSelections", StringComparison.OrdinalIgnoreCase)) record.RememberAudioSelections = flag;
+                            else if (string.Equals(field, "rememberSubtitleSelections", StringComparison.OrdinalIgnoreCase)) record.RememberSubtitleSelections = flag;
+                            else if (string.Equals(field, "changedAt", StringComparison.OrdinalIgnoreCase) && reader.TokenType == JsonTokenType.String
+                                && reader.TryGetDateTime(out var changedAt)) record.ChangedAt = changedAt;
+                            phase = 2;
+                            break;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Damaged before the record was complete.
+                return null;
+            }
+
+            if (final) return null;
+            var consumed = (int)reader.BytesConsumed;
+            state = reader.CurrentState;
+            Buffer.BlockCopy(buffer, consumed, buffer, 0, length - consumed);
+            length -= consumed;
+        }
+    }
+
+    private static long ArchiveTicks(string suffix)
+    {
+        var end = suffix.IndexOf('-', StringComparison.Ordinal);
+        return long.TryParse(end < 0 ? suffix : suffix[..end], NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ? ticks : 0;
+    }
+
     private string? QuarantineFingerprint(Guid id)
     {
         if (!Directory.Exists(_usersFolder)) return null;
@@ -372,14 +520,15 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
 
     private bool HasQuarantine(Guid id) => QuarantineFingerprint(id) is { } latest && latest != QuarantineAcknowledgement(id);
 
-    private void AcknowledgeRepairedQuarantine(Guid id)
+    /// <summary>Records that the current recovery archives were dealt with (valid settings exist, or the account was recreated). Archives are kept.</summary>
+    private void AcknowledgeQuarantine(Guid id)
     {
         var latest = QuarantineFingerprint(id);
         if (latest is null || latest == QuarantineAcknowledgement(id)) return;
         try { AtomicJsonFile.Write(FilePath(id) + ".quarantine-ack", latest, BabelfinJson.Options); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _logger.LogWarning(ex, "[Babelfin] The repaired settings of {UserId} are readable, but their quarantine acknowledgement could not be saved; recovery archives were retained", id);
+            _logger.LogWarning(ex, "[Babelfin] The settings of {UserId} are usable again, but their quarantine acknowledgement could not be saved; recovery archives were retained", id);
         }
     }
 
@@ -470,6 +619,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         LogDropped(userId, dropped);
 
         var path = FilePath(userId);
+        var hadDocument = _cache.ContainsKey(userId);
         if (_pendingMigrations.TryGetValue(userId, out var oldSchema)) PreserveMigration(userId, path, oldSchema);
         if (!_cache.ContainsKey(userId) && File.Exists(path))
         {
@@ -481,7 +631,8 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
 
             if (onDisk is not null && onDisk.SchemaVersion != PersonSettings.CurrentSchemaVersion)
             {
-                File.Copy(path, path + ".schema-" + onDisk.SchemaVersion.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak", overwrite: false);
+                AtomicJsonFile.CopyDurably(path, path + ".schema-" + onDisk.SchemaVersion.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
+                BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".schema-*.bak", logger: _logger);
             }
         }
 
@@ -494,7 +645,8 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         if (_newerSchema.TryGetValue(userId, out var newer) && File.Exists(path))
         {
             var backup = path + ".schema-" + newer.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak";
-            File.Copy(path, backup, overwrite: false);
+            AtomicJsonFile.CopyDurably(path, backup);
+            BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".schema-*.bak", logger: _logger);
             _logger.LogWarning("[Babelfin] Settings of person {UserId} were written by a newer Babelfin (schema {Version}); a copy was kept as {Backup}", userId, newer, backup);
         }
 
@@ -513,8 +665,11 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         _migrationBackups.Remove(userId);
         _corruptInPlace.TryRemove(userId, out _);
         _fallback.TryRemove(userId, out _);
+        _quarantineWarned.TryRemove(userId, out _);
         _cache[userId] = copy;
         _cachedStamps[userId] = Stamp(path);
+        // Valid settings now exist where none could be read (an import over a quarantined account): the damage report ends. Archives are kept.
+        if (!hadDocument) AcknowledgeQuarantine(userId);
     }
 
     /// <summary>Says once, for one document, that overrides with no usable item id were dropped.</summary>
@@ -585,7 +740,10 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
             var kept = Directory.EnumerateFiles(_usersFolder, userId.ToString("N") + ".json.repaired-*.bak")
                 .Any(backup => SHA256.HashData(File.ReadAllBytes(backup)).SequenceEqual(hash));
             if (!kept)
-                File.Copy(path, path + ".repaired-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak", overwrite: false);
+            {
+                AtomicJsonFile.CopyDurably(path, path + ".repaired-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
+                BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".repaired-*.bak", logger: _logger);
+            }
         }
         Migrate(settings, out var dropped);
         settings.UserId = userId;
@@ -611,9 +769,10 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         }
         LogDropped(userId, dropped);
         _fallback.TryRemove(userId, out _);
+        _quarantineWarned.TryRemove(userId, out _);
         _cache[userId] = settings;
         _cachedStamps[userId] = Stamp(path);
-        if (settings.SchemaVersion <= PersonSettings.CurrentSchemaVersion) AcknowledgeRepairedQuarantine(userId);
+        if (settings.SchemaVersion <= PersonSettings.CurrentSchemaVersion) AcknowledgeQuarantine(userId);
         return settings;
     }
 
@@ -665,7 +824,8 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
     {
         var stamp = Stamp(path);
         if (_migrationBackups.TryGetValue(userId, out var kept) && kept == stamp) return;
-        File.Copy(path, path + ".schema-" + schema.ToString(CultureInfo.InvariantCulture) + "-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak", overwrite: false);
+        AtomicJsonFile.CopyDurably(path, path + ".schema-" + schema.ToString(CultureInfo.InvariantCulture) + "-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
+        BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".schema-*.bak", logger: _logger);
         _migrationBackups[userId] = stamp;
     }
 

@@ -33,6 +33,26 @@ class CatalogPackageTests(unittest.TestCase):
                     with self.assertRaises(catalog['AcceptanceError']):
                         catalog['load_package'](package)
 
+    def test_catalog_manifest_may_carry_older_releases_after_the_final_one(self):
+        package = {'version': '1.2.3.4', 'md5': '0' * 32, 'meta': {'targetAbi': '12.0.0.0'}}
+        def release(version, checksum):
+            return {'version': version, 'checksum': checksum, 'targetAbi': '12.0.0.0',
+                    'sourceUrl': f'https://example.invalid/Babelfin-{version}.zip'}
+        with tempfile.TemporaryDirectory(prefix='babelfin-catalog-manifest-') as folder:
+            path = Path(folder) / 'manifest.json'
+            def write(versions):
+                path.write_text(json.dumps([{'guid': catalog['GUID'], 'name': 'Babelfin', 'versions': versions}]),
+                                encoding='utf-8')
+            write([release('1.2.3.4', '0' * 32), release('1.0.0.0', '1' * 32)])
+            manifest, _ = catalog['load_manifest'](path, package)
+            self.assertEqual(['1.2.3.4', '1.0.0.0'], [r['version'] for r in manifest[0]['versions']])
+            for versions in ([], [release('1.0.0.0', '1' * 32), release('1.2.3.4', '0' * 32)],
+                             [release('1.2.3.4', '0' * 32), release('1.0.0.0', '1' * 32), release('1.0.0.0', '1' * 32)]):
+                with self.subTest(versions=[r['version'] for r in versions]):
+                    write(versions)
+                    with self.assertRaises(catalog['AcceptanceError']):
+                        catalog['load_manifest'](path, package)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -103,7 +105,7 @@ class PackageTests(unittest.TestCase):
         result = self.package()
         with zipfile.ZipFile(result['zip']) as archive:
             text = json.loads(archive.read('meta.json'))['changelog']
-        self.assertTrue(text.startswith('Track choices across autoplay and native players.'))
+        self.assertEqual(json.loads((ROOT / 'release-config.json').read_text(encoding='utf-8'))['changelog'], text)
         self.assertIn('audio', text.lower())
         self.assertIn('subtitle', text.lower())
         self.assertNotRegex(text, r'(?i)private|0\.14|\bF[0-9]+(?:\.[0-9]+)*\b')
@@ -134,6 +136,107 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(f'{digest}  {path.name}\n', path.with_suffix('.zip.md5').read_text())
         self.assertIsNone(result['manifest'])
         self.assertFalse((path.parent / 'manifest.json').exists())
+
+    def test_default_changelog_comes_only_from_release_config(self):
+        config = json.loads((ROOT / 'release-config.json').read_text(encoding='utf-8'))
+        self.assertEqual(config['changelog'], pkg.default_changelog())
+        self.assertFalse(hasattr(pkg, 'DEFAULT_CHANGELOG'), 'Keep one copy of the release summary')
+
+    def test_zip_members_are_stored_so_bytes_do_not_depend_on_zlib(self):
+        # Deflate output differs between zlib and zlib-ng; stored members never call the compressor.
+        with mock.patch('zlib.compressobj', side_effect=AssertionError('deflate used')):
+            result = self.package('stored')
+        with zipfile.ZipFile(result['zip']) as archive:
+            infos = archive.infolist()
+            self.assertEqual([zipfile.ZIP_STORED] * 5, [info.compress_type for info in infos])
+            self.assertTrue(all(info.date_time == (2026, 10, 23, 0, 0, 0) for info in infos))
+            self.assertTrue(all(info.external_attr == 0o100644 << 16 and info.create_system == 3 for info in infos))
+            self.assertEqual(self.dll.read_bytes(), archive.read(pkg.DLL_NAME))
+
+    def previous_manifest(self, versions, guid=pkg.GUID, name='previous-manifest.json'):
+        path = self.root / name
+        path.write_text(json.dumps([{'guid': guid, 'name': 'Babelfin', 'versions': versions}]), encoding='utf-8')
+        return path
+
+    @staticmethod
+    def older_release(version):
+        return {'version': version, 'changelog': 'Older release ' + version, 'targetAbi': '12.0.0.0',
+                'sourceUrl': f'https://example.invalid/Babelfin-{version}.zip',
+                'repositoryUrl': 'https://example.invalid/manifest.json',
+                'checksum': hashlib.md5(version.encode('ascii'), usedforsecurity=False).hexdigest(),
+                'timestamp': '2026-01-01T00:00:00Z'}
+
+    def test_previous_manifest_versions_follow_the_new_release_newest_first(self):
+        source_url = 'https://example.invalid/Babelfin-1.2.3.4.zip'
+        previous = self.previous_manifest([self.older_release('1.0.0.0'), self.older_release('1.2.3.4'),
+                                           self.older_release('1.2.0.0')])
+        result = self.package(source_url=source_url, previous_manifest=previous)
+        versions = json.loads(Path(result['manifest']).read_text(encoding='utf-8'))[0]['versions']
+        self.assertEqual(['1.2.3.4', '1.2.0.0', '1.0.0.0'], [release['version'] for release in versions])
+        self.assertEqual(result['md5'], versions[0]['checksum'], 'The new release replaces a same-version entry')
+        self.assertEqual(source_url, versions[0]['sourceUrl'])
+        self.assertEqual([self.older_release('1.2.0.0'), self.older_release('1.0.0.0')], versions[1:])
+        reordered = self.previous_manifest([self.older_release('1.0.0.0'), self.older_release('1.2.0.0')], name='reordered.json')
+        again = self.package('reordered', source_url=source_url, previous_manifest=reordered)
+        self.assertEqual(Path(result['manifest']).read_bytes(), Path(again['manifest']).read_bytes())
+
+    def test_invalid_previous_manifest_is_rejected_before_outputs(self):
+        source_url = 'https://example.invalid/Babelfin-1.2.3.4.zip'
+        missing_checksum = {k: v for k, v in self.older_release('1.0.0.0').items() if k != 'checksum'}
+        cases = {
+            'other-guid': self.previous_manifest([self.older_release('1.0.0.0')], guid='00000000-0000-0000-0000-000000000000', name='guid.json'),
+            'duplicate': self.previous_manifest([self.older_release('1.0.0.0')] * 2, name='duplicate.json'),
+            'newer': self.previous_manifest([self.older_release('2.0.0.0')], name='newer.json'),
+            'no-checksum': self.previous_manifest([missing_checksum], name='checksum.json'),
+            'bad-version': self.previous_manifest([{**self.older_release('1.0.0.0'), 'version': '1.0'}], name='version.json'),
+        }
+        two = self.root / 'two-entries.json'
+        two.write_text(json.dumps([{'guid': pkg.GUID, 'versions': []}] * 2), encoding='utf-8')
+        cases['two-entries'] = two
+        broken = self.root / 'broken.json'
+        broken.write_text('[{', encoding='utf-8')
+        cases['not-json'] = broken
+        latin = self.root / 'latin.json'
+        latin.write_bytes(b'[{"guid": "caf\xe9"}]')
+        cases['not-utf8'] = latin
+        for label, path in cases.items():
+            with self.subTest(label=label), self.assertRaises(pkg.PackageError):
+                self.package('rejected-' + label, source_url=source_url, previous_manifest=path)
+            self.assertFalse((self.root / ('rejected-' + label)).exists())
+        with self.assertRaisesRegex(pkg.PackageError, 'source-url'):
+            self.package('no-source', previous_manifest=self.previous_manifest([self.older_release('1.0.0.0')]))
+        self.assertFalse((self.root / 'no-source').exists())
+
+    def test_cli_previous_manifest_keeps_older_catalog_versions(self):
+        output = self.root / 'cli-previous'
+        previous = self.previous_manifest([self.older_release('0.0.1.0')])
+        with mock.patch.object(pkg, 'build_plugin', side_effect=AssertionError('unexpected build')), contextlib.redirect_stdout(io.StringIO()):
+            code = pkg.main(['--root', str(ROOT), '--dll', str(self.dll), '--output', str(output),
+                             '--timestamp', self.stamp.isoformat(), '--source-url', 'https://example.invalid/new.zip',
+                             '--previous-manifest', str(previous)])
+        self.assertEqual(0, code)
+        versions = json.loads((output / 'manifest.json').read_text(encoding='utf-8'))[0]['versions']
+        self.assertEqual([pkg.read_version(ROOT / pkg.PROJECT), '0.0.1.0'], [release['version'] for release in versions])
+        self.assertEqual(self.older_release('0.0.1.0'), versions[1])
+
+    def test_failed_identity_tool_build_reports_its_diagnostics(self):
+        failed = subprocess.CompletedProcess([], 1, stdout='', stderr='error CS1234: broken fixture')
+        with mock.patch.object(pkg, 'find_dotnet', return_value='dotnet'), mock.patch.object(pkg.subprocess, 'run', return_value=failed):
+            with self.assertRaisesRegex(pkg.PackageError, 'error CS1234: broken fixture'):
+                pkg.read_dll_identity(self.dll, self.dll.read_bytes())
+
+    def test_cli_names_a_config_file_that_is_not_utf8(self):
+        config = self.root / 'latin1-config.json'
+        config.write_bytes(b'{"changelog": "caf\xe9"}')
+        stderr = io.StringIO()
+        with mock.patch.object(pkg, 'build_plugin', side_effect=AssertionError('unexpected build')), contextlib.redirect_stderr(stderr):
+            with self.assertRaises(SystemExit) as error:
+                pkg.main(['--root', str(ROOT), '--config', str(config), '--output', str(self.root / 'latin1-output'),
+                          '--timestamp', self.stamp.isoformat()])
+        self.assertEqual(1, error.exception.code)
+        self.assertIn('latin1-config.json', stderr.getvalue())
+        self.assertIn('UTF-8', stderr.getvalue())
+        self.assertNotIn('Traceback', stderr.getvalue())
 
     def test_reproducible_bytes_ignore_source_mtime_and_mode(self):
         options = dict(source_url='https://example.invalid/Babelfin.zip', repository_url='https://example.invalid/manifest.json', image_url='https://example.invalid/logo.png')
@@ -429,6 +532,65 @@ class PackageTests(unittest.TestCase):
         self.assertTrue((source / 'dist' / 'Babelfin-1.2.3.4.zip').is_file())
         self.assertFalse((source / 'deliver').exists())
 
+    def test_cli_default_dist_output_passes_the_real_clean_checkout_check(self):
+        # setUp mocks verify_dll; here the real clean-tree check runs against a Git checkout
+        # without .gitignore, so it must skip the claim the packager creates beside dist/.
+        source = self.root / 'clean-checkout'
+        fixtures = {
+            pkg.PROJECT: self.csproj.read_bytes(),
+            pkg.PROJECT.parent / 'Assets/i18n.js': b"var SHIPPED = ['en'];",
+            pkg.PROJECT.parent / 'Assets/i18n/en.json': b'{}',
+            pkg.PROJECT.parent / 'Assets/i18n-admin/en.json': b'{}',
+            Path('LICENSE'): self.license.read_bytes(),
+            Path('NOTICE'): self.notice.read_bytes(),
+            Path('plugin/package/logo.png'): self.logo.read_bytes(),
+        }
+        for relative, content in fixtures.items():
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(source), *args], text=True, encoding='utf-8').strip()
+        git('init', '-q')
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        git('config', 'core.autocrlf', 'false')
+        git('add', '.')
+        git('commit', '-qm', 'Clean fixture')
+        commit = git('rev-parse', 'HEAD')
+
+        def identity(dll, content):
+            return {'assembly_name': 'Jellyfin.Plugin.Babelfin', 'assembly_version': '1.2.3.4', 'file_version': '1.2.3.4',
+                    'assembly_file_version': '1.2.3.4', 'informational_version': '1.2.3.4+' + commit,
+                    'sha256': hashlib.sha256(content).hexdigest()}
+
+        def run():
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(pkg, 'verify_dll', wraps=VERIFY_DLL), \
+                 mock.patch.object(pkg, 'read_dll_identity', side_effect=identity), \
+                 mock.patch.object(pkg, 'build_plugin', side_effect=AssertionError('unexpected build')), \
+                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    code = pkg.main(['--root', str(source), '--dll', str(self.dll), '--timestamp', self.stamp.isoformat()])
+                except SystemExit as exc:
+                    code = exc.code
+            return code, stdout.getvalue(), stderr.getvalue()
+
+        code, stdout, stderr = run()
+        self.assertEqual(0, code, stderr)
+        self.assertEqual(commit, json.JSONDecoder().raw_decode(stdout)[0]['source_commit'])
+        self.assertTrue((source / 'dist' / 'Babelfin-1.2.3.4.zip').is_file())
+        self.assertFalse((source / '.dist.babelfin-package.lock').exists())
+        # Only the packager's own claim is skipped: any other untracked file still fails.
+        shutil.rmtree(source / 'dist')
+        (source / 'stray.txt').write_text('untracked', encoding='utf-8')
+        code, _, stderr = run()
+        self.assertEqual(1, code)
+        self.assertIn('clean committed source tree', stderr)
+        self.assertFalse((source / 'dist').exists())
+        self.assertFalse((source / '.dist.babelfin-package.lock').exists())
+
     def test_cli_config_explicit_urls_no_build(self):
         config = self.root / 'release.json'
         config.write_text(json.dumps({'timestamp': '2026-10-23T00:00:00Z', 'source_url': 'https://example.invalid/config.zip', 'repository_url': 'https://example.invalid/manifest.json'}))
@@ -469,13 +631,13 @@ class PackageTests(unittest.TestCase):
         config = json.loads((ROOT / 'release-config.json').read_text())
         self.assertEqual({
             'project_url': 'https://github.com/WizardBal/Babelfin',
-            'source_url': 'https://github.com/WizardBal/Babelfin/releases/download/v0.20.0-beta.1/Babelfin-0.20.0.0.zip',
+            'source_url': 'https://github.com/WizardBal/Babelfin/releases/download/v0.21.0-beta.1/Babelfin-0.21.0.0.zip',
             'repository_url': 'https://github.com/WizardBal/Babelfin/releases/download/catalog/manifest.json',
             'image_url': 'https://raw.githubusercontent.com/WizardBal/Babelfin/main/plugin/package/logo.png',
         }, {key: value for key, value in config.items() if key != 'changelog'})
         self.assertIsInstance(config['changelog'], str)
         self.assertTrue(config['changelog'].strip())
-        self.assertTrue(config['changelog'].startswith('Track choices across autoplay and native players.'))
+        self.assertTrue(config['changelog'].startswith('Direct-play track choices, Jellyfin 12.4 support and a sturdier server hook.'))
         self.assertIn("android tv, swiftfin, streamyfin and physical tvs have not been tested", config['changelog'].lower())
         self.assertNotRegex(config['changelog'], r'\bF[0-9]+(?:\.[0-9]+)*\b')
         self.assertNotIn('timestamp', config)
@@ -483,7 +645,7 @@ class PackageTests(unittest.TestCase):
     def test_beta_cli_final_commit_time_and_exact_zip_checksum(self):
         source = self.root / 'source'
         fixtures = {
-            pkg.PROJECT: self.csproj.read_bytes().replace(b'1.2.3.4', b'0.20.0.0'),
+            pkg.PROJECT: self.csproj.read_bytes().replace(b'1.2.3.4', b'0.21.0.0'),
             pkg.PROJECT.parent / 'Assets/i18n.js': b"var SHIPPED = ['en'];",
             pkg.PROJECT.parent / 'Assets/i18n/en.json': b'{}',
             pkg.PROJECT.parent / 'Assets/i18n-admin/en.json': b'{}',
@@ -511,7 +673,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(config['project_url'], report['project_url'])
             self.assertIn('planned publication targets', stdout.getvalue())
             self.assertIn('public availability has not been verified', stdout.getvalue())
-            path = output / 'Babelfin-0.20.0.0.zip'
+            path = output / 'Babelfin-0.21.0.0.zip'
             digest = hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
             self.assertEqual(digest, report['md5'])
             sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -526,7 +688,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(config['source_url'], release['sourceUrl'])
             self.assertEqual(config['repository_url'], release['repositoryUrl'])
             self.assertEqual(config['changelog'], release['changelog'])
-            self.assertEqual('0.20.0.0', release['version'])
+            self.assertEqual('0.21.0.0', release['version'])
             self.assertEqual('2026-10-23T05:41:08Z', release['timestamp'])
             self.assertEqual(digest, release['checksum'])
             with zipfile.ZipFile(path) as archive:
@@ -641,6 +803,21 @@ class AssetLineEndingTests(unittest.TestCase):
             resource.write_bytes(b'first\nsecond\n')
             pkg.validate_asset_line_endings(root)
             resource.write_bytes(b'first\r\nsecond\r\n')
+            with self.assertRaises(pkg.PackageError):
+                pkg.validate_asset_line_endings(root)
+
+    def test_binary_assets_with_crlf_byte_pairs_are_accepted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            project = root / pkg.PROJECT
+            project.parent.mkdir(parents=True)
+            project.write_text('<Project><ItemGroup><EmbeddedResource Include="Assets/**/*"/></ItemGroup></Project>')
+            images = project.parent / 'Assets' / 'images'
+            images.mkdir(parents=True)
+            (images / 'logo.png').write_bytes(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x10')
+            (images / 'font.woff2').write_bytes(b'wOF2\x00\x01\r\n\xff\xfe\r\n')
+            pkg.validate_asset_line_endings(root)
+            (images / 'note.txt').write_bytes('café\r\n'.encode('utf-8'))
             with self.assertRaises(pkg.PackageError):
                 pkg.validate_asset_line_endings(root)
 

@@ -23,6 +23,8 @@ class RepositoryIgnoreTests(unittest.TestCase):
     def test_generated_outputs_are_ignored(self):
         paths = [
             "dist/Babelfin-1.2.3.4.zip",
+            ".dist.babelfin-package.lock",
+            "plugin/package/.release.babelfin-package.lock",
             "package/stage/plugin.dll",
             "plugin/package/stage/plugin.dll",
             "plugin/src/Jellyfin.Plugin.Babelfin/bin/Release/plugin.dll",
@@ -31,6 +33,11 @@ class RepositoryIgnoreTests(unittest.TestCase):
             "plugin/harness/interop/CompanionFixture.dll",
             "harness/interop/CompanionFixture.dll",
             "tools/__pycache__/example.cpython-314.pyc",
+            "node_modules/eslint/index.js",
+            ".ruff_cache/0.17.6/cache",
+            "tools/test-deps/dotnet/coverlet",
+            "playwright-report/index.html",
+            "test-results/.last-run.json",
         ]
         self.assertEqual(set(paths), self.ignored(paths))
 

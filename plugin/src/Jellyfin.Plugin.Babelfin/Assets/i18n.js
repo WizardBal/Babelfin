@@ -41,7 +41,35 @@
         var parts = raw.split('-');
         var b = parts[0].toLowerCase();
         var rest = parts.slice(1).map(function (p) { return p.length === 4 ? p.charAt(0).toUpperCase() + p.slice(1).toLowerCase() : p.toUpperCase(); });
+        // Without Intl.Locale (old TV browsers) the region can't be asked for its script; the regions that write Chinese in Traditional
+        // characters are the one case the translation files depend on.
+        if (b === 'zh' && rest.length && rest[0].length !== 4 && TRADITIONAL_ZH.indexOf(rest[0]) >= 0) {
+            return { tag: 'zh-Hant', base: b };
+        }
         return { tag: rest.length ? b + '-' + rest.join('-') : b, base: b };
+    }
+
+    var TRADITIONAL_ZH = ['TW', 'HK', 'MO'];
+
+    /* A tag the browser's Intl accepts, for naming and sorting things: "es_419" (how Jellyfin Web stores some languages) -> "es-419".
+       One that is still not valid gives the fallback (the language of the translation file actually served), else "en". */
+    function uiLocale(language, fallback) {
+        return validLocale(language) || validLocale(fallback) || 'en';
+    }
+
+    function validLocale(value) {
+        var tag = String(value || '').replace(/_/g, '-').trim();
+        if (!tag) {
+            return null;
+        }
+        try {
+            if (typeof Intl !== 'undefined' && typeof Intl.getCanonicalLocales === 'function') {
+                return Intl.getCanonicalLocales(tag)[0] || null;
+            }
+        } catch (e) {
+            return null;
+        }
+        return /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag) ? tag : null;
     }
 
     // The translation files shipped in i18n/ and i18n-admin/ (tools/package.py checks this list against the folders), so the loader
@@ -93,11 +121,22 @@
             return cache[key];
         }
         var files = candidates(language);
-        cache[key] = Promise.all(files.map(function (code) {
+        var pending = Promise.all(files.map(function (code) {
             var url = baseUrl + '/Babelfin/assets/' + folder + '/' + encodeURIComponent(code) + '.json' + (version ? '?v=' + encodeURIComponent(version) : '');
             return fetchJson(url).catch(function () { return null; });
         })).then(function (tables) {
+            // A result whose own language failed to load (the fallbacks stand in) is used once and not kept: the next call tries again.
+            if (!tables[0] && cache[key] === pending) {
+                delete cache[key];
+            }
             var loaded = tables.filter(Boolean);
+            var served = 'en';
+            for (var s = 0; s < tables.length; s++) {
+                if (tables[s]) {
+                    served = files[s];
+                    break;
+                }
+            }
             var machine = loaded.length > 0 && loaded[0] && loaded[0]._machineTranslated === true && files[0] !== 'en';
             function t(k, params) {
                 var text;
@@ -118,13 +157,16 @@
                 return text;
             }
             t.language = files[0];
+            // The file the text actually comes from (its language goes into lang attributes): the first that loaded, else English.
+            t.served = served;
             t.machineTranslated = machine;
             t.has = function (k) {
                 return loaded.some(function (table) { return table && Object.prototype.hasOwnProperty.call(table, k); });
             };
             return t;
         });
-        return cache[key];
+        cache[key] = pending;
+        return pending;
     }
 
     function detectLanguage(userId) {
@@ -139,5 +181,5 @@
         return (navigator.language || 'en');
     }
 
-    global.BabelfinI18n = { load: load, detectLanguage: detectLanguage, candidates: candidates, canonical: canonical };
+    global.BabelfinI18n = { load: load, detectLanguage: detectLanguage, candidates: candidates, canonical: canonical, uiLocale: uiLocale };
 })(typeof window !== 'undefined' ? window : this);

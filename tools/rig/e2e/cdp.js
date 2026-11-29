@@ -5,10 +5,12 @@
    exit and Ctrl+C, so a failing run leaves nothing behind.
 
    Page methods: navigate(url), reload(), evaluate(fnOrExpr, ...args), waitFor(fnOrExpr, opts, ...args), waitForSelector(sel),
-   click(selectorOrFn), focus(selector), type(text), press(key), setViewport(w, h, mobile), clearViewport(), screenshot(file).
+   click(selectorOrFn), focus(selector), type(text), press(key), setViewport(w, h, mobile), clearViewport(), screenshot(file),
+   postData(request).
    Collected while the page lives: page.console (console calls and browser log entries), page.exceptions (uncaught errors),
-   page.badResponses (HTTP status >= 400), page.requests (every request sent: method and URL), page.dialogs (alert/confirm/
-   beforeunload, all accepted). page.interceptResponses(pattern, transform) rewrites matching responses (Fetch domain). */
+   page.badResponses (HTTP status >= 400), page.requests (every request sent: method, URL, request id and the body when Chrome
+   includes it), page.dialogs (alert/confirm/beforeunload, all accepted). page.interceptResponses(pattern, transform) rewrites
+   matching responses (Fetch domain). */
 'use strict';
 
 const { spawn, spawnSync } = require('node:child_process');
@@ -16,7 +18,15 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const CHROME_PATH = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+/** CHROME_PATH selects the browser on every platform; without it, the usual install location for this platform. */
+function defaultChromePath() {
+    if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
+    if (process.platform === 'win32') return 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+    if (process.platform === 'darwin') return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+    const candidates = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+    return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
+const CHROME_PATH = defaultChromePath();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Kills a process and its children (Chrome starts several). Synchronous so it also works from an 'exit' handler. */
@@ -204,7 +214,7 @@ class Page {
         });
         this.on('Network.requestWillBeSent', (p) => {
             const r = p.request || {};
-            this.requests.push({ method: r.method, url: r.url, type: p.type, page: this.url, at: Date.now() });
+            this.requests.push({ method: r.method, url: r.url, type: p.type, requestId: p.requestId, postData: r.postData, hasPostData: r.hasPostData, page: this.url, at: Date.now() });
         });
         this.on('Fetch.requestPaused', (p) => { this.onPaused(p); });
         this.on('Network.loadingFailed', (p) => {
@@ -235,7 +245,8 @@ class Page {
 
     /**
      * Rewrites the responses whose URL matches `pattern` (a Fetch urlPattern: * stands for any text, as in "http*Babelfin/Admin/Simulate*"):
-     * transform(text, { url, method, status }) returns the new body text, or null/undefined to pass the response through.
+     * transform(text, { url, method, status, networkId }) returns the new body text, or null/undefined to pass the response through.
+     * networkId is the request's id in the Network domain, the requestId of its entry in page.requests.
      * Returns a function that stops the interception.
      */
     async interceptResponses(pattern, transform) {
@@ -311,7 +322,7 @@ class Page {
             const text = got.base64Encoded ? Buffer.from(got.body, 'base64').toString('utf8') : got.body;
             let out = null;
             try {
-                out = entry.transform(text, { url: url, method: p.request.method, status: p.responseStatusCode });
+                out = entry.transform(text, { url: url, method: p.request.method, status: p.responseStatusCode, networkId: p.networkId });
             } catch (e) {
                 out = null;
             }
@@ -330,6 +341,21 @@ class Page {
         } catch (e) {
             await this.send('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {});
         }
+    }
+
+    /**
+     * The body a recorded request sent (an entry of page.requests), or undefined when it sent none. Chrome leaves a long body out of
+     * the request event and only sets hasPostData; that body is then asked for by the request's id (Network.getRequestPostData).
+     */
+    async postData(request) {
+        if (!request) {
+            return undefined;
+        }
+        if (request.postData !== undefined || !request.hasPostData) {
+            return request.postData;
+        }
+        const got = await this.send('Network.getRequestPostData', { requestId: request.requestId });
+        return got.base64Encoded ? Buffer.from(got.postData, 'base64').toString('utf8') : got.postData;
     }
 
     /** Goes to a URL and waits for its load event (a same-document change, such as a new #hash, resolves once committed). */

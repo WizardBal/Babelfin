@@ -7,8 +7,11 @@ using System.Text;
 using System.Xml.Serialization;
 using Babelfin.Engine.Tests.Settings;
 using Jellyfin.Plugin.Babelfin;
+using Jellyfin.Plugin.Babelfin.Api;
 using Jellyfin.Plugin.Babelfin.Configuration;
+using Jellyfin.Plugin.Babelfin.Decisions;
 using Jellyfin.Plugin.Babelfin.Storage;
+using Jellyfin.Plugin.Babelfin.Web;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
@@ -67,6 +70,10 @@ internal sealed class LocalStorageTestHost : IDisposable
     {
         typeof(Plugin).GetField("<Instance>k__BackingField", BindingFlags.Static | BindingFlags.NonPublic)!.SetValue(null, _previous);
         Plugin.Services = _previousServices;
+        // The rest of the process-wide state goes back to a fresh process's, so nothing a test leaves there reaches the next test.
+        PlaybackInfoFilter.ResetForTests();
+        BabelfinStartupFilter.ResetForTests();
+        EngineServices.ResetForTests();
         // Keep isolated test artifacts available for inspection; never touch a server data folder.
     }
 }

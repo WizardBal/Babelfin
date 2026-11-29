@@ -124,8 +124,12 @@ internal sealed class SettingsIntent
         var person = latest as PersonSettings;
         throw new SettingsConflictException(new ApiProblem("Settings changed while you were editing. Reload these fields or keep your changes.", Array.Empty<ValidationError>())
         {
-            Code = "field-conflict", ConflictingPaths = conflicts.Keys.ToArray(), CurrentValues = conflicts,
-            LastChangedAt = person?.LastChangedAt, LastChangedBy = person?.LastChangedBy, LastChangedByName = person?.LastChangedByName,
+            Code = "field-conflict",
+            ConflictingPaths = conflicts.Keys.ToArray(),
+            CurrentValues = conflicts,
+            LastChangedAt = person?.LastChangedAt,
+            LastChangedBy = person?.LastChangedBy,
+            LastChangedByName = person?.LastChangedByName,
         });
     }
 

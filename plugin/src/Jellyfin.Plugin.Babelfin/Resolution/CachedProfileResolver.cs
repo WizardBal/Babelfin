@@ -27,6 +27,9 @@ public sealed class CachedProfileResolver : IProfileResolver, IDisposable
     /// <summary>The most entries kept before the cache is emptied.</summary>
     public const int MaxEntries = 5000;
 
+    // The entry count is checked once per this many stores; the check clears this far below MaxEntries so the cap still holds.
+    private const int CountCheckInterval = 64;
+
     private static readonly long TimeToLiveMs = (long)TimeSpan.FromMinutes(10).TotalMilliseconds;
 
     private readonly IPersonStore _store;
@@ -38,6 +41,7 @@ public sealed class CachedProfileResolver : IProfileResolver, IDisposable
     private readonly ConcurrentDictionary<CacheKey, CacheEntry> _cache = new();
     private readonly Plugin? _plugin;
     private long _generation;
+    private long _stores;
     private bool _disposed;
 
     /// <summary>Initializes a new instance of the <see cref="CachedProfileResolver"/> class and subscribes to every invalidation source.</summary>
@@ -91,7 +95,8 @@ public sealed class CachedProfileResolver : IProfileResolver, IDisposable
         var generation = Interlocked.Read(ref _generation);
         var context = _contextBuilder.Build(item, user, client);
         var result = Resolve(user, context);
-        if (_cache.Count >= MaxEntries)
+        // ConcurrentDictionary.Count takes every bucket lock: look at it only every CountCheckInterval stores.
+        if ((Interlocked.Increment(ref _stores) % CountCheckInterval) == 0 && _cache.Count >= MaxEntries - CountCheckInterval)
         {
             _cache.Clear();
         }
@@ -128,11 +133,12 @@ public sealed class CachedProfileResolver : IProfileResolver, IDisposable
             return;
         }
 
-        foreach (var key in _cache.Keys)
+        // Enumerate in place (safe during concurrent removal) instead of snapshotting every key.
+        foreach (var pair in _cache)
         {
-            if (key.UserId == id)
+            if (pair.Key.UserId == id)
             {
-                _cache.TryRemove(key, out _);
+                _cache.TryRemove(pair.Key, out _);
             }
         }
     }
@@ -165,7 +171,8 @@ public sealed class CachedProfileResolver : IProfileResolver, IDisposable
             var serverLanguage = _serverConfiguration?.Configuration?.PreferredMetadataLanguage;
             return PersonSeeder.Seed(SeedInputs.FromUser(user, serverLanguage), EngineServices.Current.Languages);
         });
-        if (seeded)
+        // The store serves a seed it couldn't keep (damaged or unreadable settings) from memory only and says so itself; don't report it as seeded.
+        if (seeded && _store.TryGet(user.Id) is not null)
         {
             _logger.LogInformation(
                 "[Babelfin] Seeded settings for {User} from their Jellyfin preferences ({Assumed} assumed language(s))",
@@ -203,11 +210,11 @@ public sealed class CachedProfileResolver : IProfileResolver, IDisposable
 
         var seriesId = item switch { Series => (Guid?)item.Id, Season season => season.SeriesId, _ => null };
         var id = item.Id;
-        foreach (var key in _cache.Keys)
+        foreach (var pair in _cache)
         {
-            if (key.ItemId == id || (seriesId.HasValue && _cache.TryGetValue(key, out var entry) && entry.Result.Context.SeriesId == seriesId))
+            if (pair.Key.ItemId == id || (seriesId.HasValue && pair.Value.Result.Context.SeriesId == seriesId))
             {
-                _cache.TryRemove(key, out _);
+                _cache.TryRemove(pair.Key, out _);
             }
         }
     }

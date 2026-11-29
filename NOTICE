@@ -90,6 +90,11 @@ NOTICE, logo.png and meta.json) or corresponding-source archive.
 The native-policy checker invokes Jellyfin's own policy from an installed
 server assembly for comparison. It does not redistribute that assembly or copy
 its implementation.
+Local build-time analyzers (StyleCop.Analyzers, SonarAnalyzer.CSharp, and
+SmartAnalyzers.MultithreadingAnalyzer with PrivateAssets="all") and development-only
+verification tooling (ESLint, Stylelint, Playwright/axe-core packages in
+package.json, and Ruff) are installed separately for local and CI checks and are
+not bundled in the plugin ZIP or corresponding-source runtime.
 
 Other shipped material and corresponding source
 ----------------------------------------------

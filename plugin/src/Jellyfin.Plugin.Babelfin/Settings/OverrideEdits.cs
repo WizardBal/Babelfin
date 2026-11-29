@@ -16,14 +16,27 @@ internal static class OverrideEdits
 
         previous ??= new SettingsLayer();
         var copy = memory.Clone();
-        if (!Same(previous.AudioChain, next.AudioChain) || previous.ForeignTitles != next.ForeignTitles)
+        if (!Same(previous.AudioChain, next.AudioChain)
+            || previous.ForeignTitles != next.ForeignTitles
+            || previous.UsesAudioDescription != next.UsesAudioDescription
+            || previous.AvoidCommentary != next.AvoidCommentary
+            || !Same(previous.TieBreaks, next.TieBreaks)
+            || previous.UnlabelledAudio != next.UnlabelledAudio
+            || !string.Equals(previous.UnlabelledAudioLanguage, next.UnlabelledAudioLanguage, StringComparison.OrdinalIgnoreCase)
+            || previous.OriginalSource != next.OriginalSource)
         {
             copy.Audio = null;
         }
 
         if (previous.WhenAudioUnderstood != next.WhenAudioUnderstood
             || previous.WhenAudioNotUnderstood != next.WhenAudioNotUnderstood
-            || !Same(previous.SubtitleLanguages, next.SubtitleLanguages))
+            || previous.UnknownAudioCountsAsUnderstood != next.UnknownAudioCountsAsUnderstood
+            || !Same(previous.SubtitleLanguages, next.SubtitleLanguages)
+            || previous.PrefersSdh != next.PrefersSdh
+            || previous.Sdh != next.Sdh
+            || previous.Format != next.Format
+            || previous.Embedded != next.Embedded
+            || previous.IfNothingMatches != next.IfNothingMatches)
         {
             copy.Subtitle = null;
             copy.SubtitlesOff = false;

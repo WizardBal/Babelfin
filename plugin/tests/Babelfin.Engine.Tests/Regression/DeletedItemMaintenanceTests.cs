@@ -17,12 +17,13 @@ using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class DeletedItemMaintenanceTests
 {
     private static ILibraryManager Library(Guid present, bool empty = false, Action? probe = null) => CallProxy.Create<ILibraryManager>((method, args) =>
@@ -109,18 +110,36 @@ public sealed class DeletedItemMaintenanceTests
         public object? GetService(Type type) => type == typeof(ITaskManager) ? tasks : null;
     }
 
+    // Both scan signals: Jellyfin's own flag (ILibraryManager.IsScanRunning) and the "RefreshLibrary" scan task (Running or
+    // Cancelling). The library is otherwise ready and one person is stored, so without the scan check the report would list the
+    // virtual folders, probe the items and look the person up; every one of those calls is counted.
     [Theory]
-    [InlineData(TaskState.Running)]
-    [InlineData(TaskState.Cancelling)]
-    public async Task ActiveLibraryScanSkipsWithoutAnyLibraryOrAccountQueries(TaskState state)
+    [InlineData("flag", TaskState.Idle)]
+    [InlineData("task", TaskState.Running)]
+    [InlineData("task", TaskState.Cancelling)]
+    public async Task ActiveLibraryScanSkipsWithoutAnyLibraryOrAccountQueries(string signal, TaskState state)
     {
-        using var host = new LocalStorageTestHost();
-        var scan = CallProxy.Create<IScheduledTask>((method, _) => method.Name == "get_Key" ? "RefreshLibrary" : null).Proxy;
+        using var host = new LocalStorageTestHost(); var store = host.Store;
+        var person = ApiSafetyHost.Person();
+        store.GetOrCreate(person.Id, () => new PersonSettings { Overrides = new List<ItemOverride> { new() { ItemId = Guid.NewGuid().ToString("N") } } });
+        var scan = CallProxy.Create<IScheduledTask>((method, _) => method.Name == "get_Key" ? MissingItemReporter.ScanTaskKey : null).Proxy;
         var worker = CallProxy.Create<IScheduledTaskWorker>((method, _) => method.Name switch { "get_ScheduledTask" => scan, "get_State" => state, _ => null }).Proxy;
         var tasks = CallProxy.Create<ITaskManager>((method, _) => method.Name == "get_ScheduledTasks" ? new[] { worker } : null).Proxy;
-        var library = CallProxy.Create<ILibraryManager>((_, _) => throw new InvalidOperationException("Must not query during a scan")).Proxy;
-        var task = new OverridePruneTask(host.Store, library, ApiSafetyHost.Users(), NullLogger<OverridePruneTask>.Instance, new Services(tasks));
+        var ready = Library(Guid.NewGuid());
+        var (library, libraryCalls) = CallProxy.Create<ILibraryManager>((method, args) =>
+            method.Name == "get_IsScanRunning" ? signal == "flag" : method.Invoke(ready, args));
+        var (users, userCalls) = CallProxy.Create<IUserManager>((method, _) => method.Name == "GetUserById" ? person : null);
+        var logger = new StorageTestLogger<OverridePruneTask>();
+        var task = new OverridePruneTask(store, library, users, logger, new Services(tasks));
+
         await task.ExecuteAsync(new Progress<double>(), CancellationToken.None);
+
+        // Only the scan flag itself may be read: no folder list, no item query, no account lookup.
+        Assert.DoesNotContain(libraryCalls.Calls, name => name != "get_IsScanRunning");
+        Assert.Empty(userCalls.Calls);
+        Assert.Contains(logger.Entries, entry => entry.Level == LogLevel.Information
+            && entry.Message.Contains("a library scan is active", StringComparison.Ordinal));
+        Assert.DoesNotContain(logger.Entries, entry => entry.Level >= LogLevel.Warning);
     }
 
     [Fact]
@@ -151,7 +170,7 @@ public sealed class DeletedItemMaintenanceTests
         var updating = false;
         var store = new ConcurrentUpdateHookStore(inner) { BeforeUpdate = () => updating = true };
         var library = DeletedItemReportTests.ReadyLibrary(Guid.NewGuid(), _ => { Assert.False(updating); return Array.Empty<BaseItem>(); });
-        var report = OverridePruner.Prune(store, library, user.Id, null);
+        var report = MissingItemReporter.Report(store, library, user.Id, null);
         Assert.Equal(1, report.MissingOverrides); Assert.Equal(0, report.RemovedOverrides); Assert.False(updating);
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 using Jellyfin.Plugin.Babelfin.Configuration;
 using Jellyfin.Plugin.Babelfin.Engine.Languages;
 using Jellyfin.Plugin.Babelfin.Engine.Selection;
@@ -21,31 +22,12 @@ public sealed record ValidationError(string Path, string Message);
 /// <param name="Import">The complete Admin Import outcome, including per-account actions, skipped reasons and warnings, when available.</param>
 public sealed record ApiProblem(string Message, IReadOnlyList<ValidationError> Errors, IReadOnlyList<string>? ItemIds = null, bool? Applied = null, ImportPreview? Import = null)
 {
-    /// <summary>Gets the stable, language-independent problem identifier.</summary>
-    public string Code { get; init; } = DefaultCode(Message, Errors);
+    /// <summary>Gets the stable, language-independent problem identifier. Each place that raises a known problem sets it explicitly; it is never derived from
+    /// the message text, so rewording a message can't change a code.</summary>
+    public string Code { get; init; } = DefaultCode(Errors);
 
     // Keep unclassified server guidance visible: a new endpoint must not look like a validation failure.
-    private static string DefaultCode(string message, IReadOnlyList<ValidationError> errors)
-    {
-        if (message.StartsWith("The library is temporarily unavailable.", StringComparison.Ordinal)) return "library-unavailable";
-        if (message.StartsWith("At most ", StringComparison.Ordinal))
-            return message.Contains("burned-in", StringComparison.Ordinal) ? "burned-in-limit" : "override-limit";
-        return message switch
-        {
-            "The settings are missing." or "The languages are missing." => "missing-settings",
-            "Some items can't be found." or "Some items can't be found for this person." or "That person can't see this item." => "item-unavailable",
-            "That person doesn't exist." => "person-unavailable",
-            "Choose two different people." => "copy-target-required",
-            "Choose a person and a library, series or title." => "simulation-target-required",
-            "A simulation is already running." => "simulation-busy",
-            "The file contains no importable settings." or "The import file is empty." or "The file is empty." or "The file is missing." => "empty-import",
-            "The import file is not valid." or "The import file does not match the supported settings format." => "invalid-import",
-            "Library settings are saved with Me/Settings (libraries), not as an override." => "invalid-override-scope",
-            "This item has no season." or "This item has no series." or "Overrides are for shows and movies only." => "invalid-override-target",
-            "Name the collection with collectionId." or "This item is not in that collection." => "invalid-collection-target",
-            _ => errors.Count > 0 ? "invalid-settings" : "request-failed",
-        };
-    }
+    private static string DefaultCode(IReadOnlyList<ValidationError> errors) => errors.Count > 0 ? "invalid-settings" : "request-failed";
 
     /// <summary>Gets the field paths changed since the request's expected values.</summary>
     public IReadOnlyList<string>? ConflictingPaths { get; init; }
@@ -126,7 +108,18 @@ public sealed record AdminLibraryDto(string Id, string Name, string? CollectionT
 /// <param name="Defaults">What each row of the "Audio and subtitles" table resolves to when left on Default.</param>
 /// <param name="AdvancedDefaults">What every setting is when the person doesn't set it: resolved with no item and without their own everyday
 /// fields (their languages kept). The Advanced options show these when nothing is stored.</param>
-public sealed record MeSettingsResponse(PersonSettings Settings, EffectiveProfileDto Inherited, IReadOnlyList<LibraryInfoDto> Libraries, IReadOnlyList<AssumedLanguage> Assumed, TableDefaultsDto? Defaults = null, EffectiveProfileDto? AdvancedDefaults = null);
+public sealed record MeSettingsResponse(PersonSettings Settings, EffectiveProfileDto Inherited, IReadOnlyList<LibraryInfoDto> Libraries, IReadOnlyList<AssumedLanguage> Assumed, TableDefaultsDto? Defaults = null, EffectiveProfileDto? AdvancedDefaults = null)
+{
+    /// <summary>Gets what went wrong around a save that itself succeeded (<c>PUT Me/Settings</c>, <c>POST Me/Import</c>); null, and left out of the
+    /// JSON, when there is nothing to report.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ApiWarning>? Warnings { get; init; }
+}
+
+/// <summary>A warning about a save that succeeded, for example Jellyfin's remember flags not being updated.</summary>
+/// <param name="Code">The stable code: <c>remember-flags-not-changed</c> or <c>remember-flags-not-restored</c>.</param>
+/// <param name="Message">An English explanation; the pages show their own translation of the code.</param>
+public sealed record ApiWarning(string Code, string Message);
 
 /// <summary>The body of <c>POST Me/BurnedIn/{itemId}</c>.</summary>
 public sealed class BurnedInRequest
@@ -240,13 +233,6 @@ public sealed record CopySettingsResult(Guid SourceUserId, Guid TargetUserId, Pe
     /// <summary>Gets the recovery export file name inside Babelfin's backups folder.</summary>
     public string? BackupFile { get; init; }
 }
-
-/// <summary>The answer of <c>POST Admin/ResetAll</c>.</summary>
-/// <param name="BackupFile">The backup's file name: every setting as it was before the reset, in the <c>GET Admin/Export</c> format
-/// (<c>POST Admin/Import</c> restores it).</param>
-/// <param name="BackupPath">The backup's path relative to the Babelfin data folder.</param>
-/// <param name="People">How many people's settings were reset.</param>
-public sealed record ResetAllResult(string BackupFile, string BackupPath, int People);
 
 /// <summary>One row of <c>GET Admin/Apps</c>: an app as the per-app mode table holds it.</summary>
 /// <param name="Client">The client name as Jellyfin reports it.</param>

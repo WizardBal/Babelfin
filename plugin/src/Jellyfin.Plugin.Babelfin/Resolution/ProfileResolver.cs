@@ -52,7 +52,7 @@ public static class ProfileResolver
         var layers = new List<Entry>(16);
 
         // 1. Locks.
-        Add(layers, TableModes.WithoutTableFields(person.Locks), LockLabel);
+        Add(layers, TableModes.WithoutTableFields(person.Locks), LockLabel, SettingsOrigin.AdminLock);
 
         // 2–4a. Title, season, show.
         var itemId = context.ItemId;
@@ -85,7 +85,7 @@ public static class ProfileResolver
         // A genre row is deliberately limited to one positive Genre condition and table fields.
         AddRules(layers, person.SmartRules, context, isAdmin: false);
         if (!personPerLibrary)
-            Add(layers, AdminOnlyFields.Without(TableModes.TableOnly(person.Everyday)), "your settings for every library");
+            Add(layers, AdminOnlyFields.Without(TableModes.TableOnly(person.Everyday)), "your settings for every library", SettingsOrigin.PersonOther);
         for (var i = 0; i < context.LibraryIds.Count; i++)
         {
             var id = context.LibraryIds[i];
@@ -94,9 +94,9 @@ public static class ProfileResolver
             var theirs = admin.Libraries is null ? null : admin.FindLibrary(id);
             var name = i == 0 ? FirstNonBlank(context.LibraryName, context.Library?.Name, mine?.Name, theirs?.Name) : FirstNonBlank(mine?.Name, theirs?.Name);
             Add(layers, AdminOnlyFields.Without(personPerLibrary ? mine?.Settings : TableModes.WithoutTableFields(mine?.Settings)),
-                name is null ? "your settings for this library" : "your " + name + " library settings");
+                name is null ? "your settings for this library" : "your " + name + " library settings", SettingsOrigin.PersonOther);
         }
-        Add(layers, AdminOnlyFields.Without(TableModes.WithoutTableFields(person.Everyday)), PersonEverydayLabel);
+        Add(layers, AdminOnlyFields.Without(TableModes.WithoutTableFields(person.Everyday)), PersonEverydayLabel, SettingsOrigin.PersonEveryday);
         AddRules(layers, admin.SmartRules, context, isAdmin: true);
         for (var i = 0; i < context.LibraryIds.Count; i++)
         {
@@ -105,54 +105,57 @@ public static class ProfileResolver
             var theirs = admin.Libraries is null ? null : admin.FindLibrary(id);
             var name = i == 0 ? FirstNonBlank(context.LibraryName, context.Library?.Name, theirs?.Name) : FirstNonBlank(theirs?.Name);
             Add(layers, adminPerLibrary ? theirs?.Settings : TableModes.WithoutTableFields(theirs?.Settings),
-                name is null ? "the admin's defaults for this library" : "the admin's " + name + " library defaults");
+                name is null ? "the admin's defaults for this library" : "the admin's " + name + " library defaults", SettingsOrigin.AdminOther);
         }
-        Add(layers, adminPerLibrary ? TableModes.WithoutTableFields(admin.Everyday) : admin.Everyday, AdminEverydayLabel);
+        Add(layers, adminPerLibrary ? TableModes.WithoutTableFields(admin.Everyday) : admin.Everyday, AdminEverydayLabel, SettingsOrigin.AdminEveryday);
         var originalAudioLibrary = StarterRules.IsOriginalAudioLibrary(admin, context);
         if (starter.Enabled)
         {
-            if (originalAudioLibrary) Add(layers, StarterRules.OriginalAudioLayer, StarterRules.LibraryLabel);
+            if (originalAudioLibrary) Add(layers, StarterRules.OriginalAudioLayer, StarterRules.LibraryLabel, SettingsOrigin.StarterLibraryRule);
             else if (starter.GenreRule && StarterRules.HasOriginalAudioGenre(context.Genres, starter.OriginalAudioGenres))
-                Add(layers, StarterRules.OriginalAudioLayer, StarterRules.GenreLabel);
+                Add(layers, StarterRules.OriginalAudioLayer, StarterRules.GenreLabel, SettingsOrigin.StarterGenreRule);
         }
-        Add(layers, StarterRules.Defaults(starter.ForeignTitles), StarterRules.DefaultsLabel);
+        Add(layers, StarterRules.Defaults(starter.ForeignTitles), StarterRules.DefaultsLabel, SettingsOrigin.BabelfinDefaults);
         var sources = new Dictionary<string, string>(StringComparer.Ordinal);
-        var understood = Strings(Pick(layers, sources, SettingsFields.Understood)!.Understood);
-        var reads = Strings(Pick(layers, sources, SettingsFields.Reads)!.Reads);
-        var usesAudioDescription = Pick(layers, sources, SettingsFields.UsesAudioDescription)!.UsesAudioDescription!.Value;
-        var prefersSdh = Pick(layers, sources, SettingsFields.PrefersSdh)!.PrefersSdh!.Value;
-        var foreignTitles = Pick(layers, sources, SettingsFields.ForeignTitles)!.ForeignTitles!.Value;
-        var chainLayer = Pick(layers, sources, SettingsFields.AudioChain);
+        var origins = new Dictionary<string, SettingsOrigin>(StringComparer.Ordinal);
+        var understood = Strings(Pick(layers, sources, origins, SettingsFields.Understood)!.Understood);
+        var reads = Strings(Pick(layers, sources, origins, SettingsFields.Reads)!.Reads);
+        var usesAudioDescription = Pick(layers, sources, origins, SettingsFields.UsesAudioDescription)!.UsesAudioDescription!.Value;
+        var prefersSdh = Pick(layers, sources, origins, SettingsFields.PrefersSdh)!.PrefersSdh!.Value;
+        var foreignTitles = Pick(layers, sources, origins, SettingsFields.ForeignTitles)!.ForeignTitles!.Value;
+        var chainLayer = Pick(layers, sources, origins, SettingsFields.AudioChain);
         IReadOnlyList<AudioStep> chain;
-        if (chainLayer is null && string.Equals(sources[SettingsFields.ForeignTitles], StarterRules.DefaultsLabel, StringComparison.Ordinal))
+        if (chainLayer is null && origins[SettingsFields.ForeignTitles] == SettingsOrigin.BabelfinDefaults)
         {
             // Nobody chose an audio order or a rule for foreign titles: the audio is left to the video.
             chain = VideoDefaultChain;
             sources[SettingsFields.AudioChain] = StarterRules.DefaultsLabel;
+            origins[SettingsFields.AudioChain] = SettingsOrigin.BabelfinDefaults;
         }
         else if (chainLayer is null)
         {
             chain = StarterRules.ChainFor(foreignTitles);
             sources[SettingsFields.AudioChain] = sources[SettingsFields.ForeignTitles];
+            origins[SettingsFields.AudioChain] = origins[SettingsFields.ForeignTitles];
         }
         else
         {
             chain = Steps(chainLayer.AudioChain!);
         }
 
-        var avoidCommentary = Pick(layers, sources, SettingsFields.AvoidCommentary)!.AvoidCommentary!.Value;
-        var tieBreaks = (TieBreak[])Pick(layers, sources, SettingsFields.TieBreaks)!.TieBreaks!.Clone();
-        var unlabelled = Pick(layers, sources, SettingsFields.UnlabelledAudio)!;
-        var originalSource = Pick(layers, sources, SettingsFields.OriginalSource)!.OriginalSource!.Value;
-        var whenUnderstood = Pick(layers, sources, SettingsFields.WhenAudioUnderstood)!.WhenAudioUnderstood!.Value;
-        var whenNotUnderstood = Pick(layers, sources, SettingsFields.WhenAudioNotUnderstood)!.WhenAudioNotUnderstood!.Value;
-        var unknownUnderstood = Pick(layers, sources, SettingsFields.UnknownAudioCountsAsUnderstood)!.UnknownAudioCountsAsUnderstood!.Value;
-        var subtitleLanguages = Strings(Pick(layers, sources, SettingsFields.SubtitleLanguages)!.SubtitleLanguages);
-        var sdh = Pick(layers, sources, SettingsFields.Sdh)!.Sdh!.Value;
-        var format = Pick(layers, sources, SettingsFields.Format)!.Format!.Value;
-        var embedded = Pick(layers, sources, SettingsFields.Embedded)!.Embedded!.Value;
-        var ifNothing = Pick(layers, sources, SettingsFields.IfNothingMatches)!.IfNothingMatches!.Value;
-        _ = Pick(layers, sources, SettingsFields.Memory);
+        var avoidCommentary = Pick(layers, sources, origins, SettingsFields.AvoidCommentary)!.AvoidCommentary!.Value;
+        var tieBreaks = (TieBreak[])Pick(layers, sources, origins, SettingsFields.TieBreaks)!.TieBreaks!.Clone();
+        var unlabelled = Pick(layers, sources, origins, SettingsFields.UnlabelledAudio)!;
+        var originalSource = Pick(layers, sources, origins, SettingsFields.OriginalSource)!.OriginalSource!.Value;
+        var whenUnderstood = Pick(layers, sources, origins, SettingsFields.WhenAudioUnderstood)!.WhenAudioUnderstood!.Value;
+        var whenNotUnderstood = Pick(layers, sources, origins, SettingsFields.WhenAudioNotUnderstood)!.WhenAudioNotUnderstood!.Value;
+        var unknownUnderstood = Pick(layers, sources, origins, SettingsFields.UnknownAudioCountsAsUnderstood)!.UnknownAudioCountsAsUnderstood!.Value;
+        var subtitleLanguages = Strings(Pick(layers, sources, origins, SettingsFields.SubtitleLanguages)!.SubtitleLanguages);
+        var sdh = Pick(layers, sources, origins, SettingsFields.Sdh)!.Sdh!.Value;
+        var format = Pick(layers, sources, origins, SettingsFields.Format)!.Format!.Value;
+        var embedded = Pick(layers, sources, origins, SettingsFields.Embedded)!.Embedded!.Value;
+        var ifNothing = Pick(layers, sources, origins, SettingsFields.IfNothingMatches)!.IfNothingMatches!.Value;
+        var memoryScope = Pick(layers, sources, origins, SettingsFields.Memory)?.Memory ?? MemoryScope.RestOfShow;
 
         var profile = new ResolvedProfile(
             Understood: understood,
@@ -188,17 +191,22 @@ public static class ProfileResolver
             context.Library?.UsualOriginalLanguage,
             BurnedIn(person, admin, context, collections, languages),
             Manual(person, context, collections),
-            context);
+            context)
+        {
+            Origins = origins,
+            MemoryScope = memoryScope,
+        };
     }
 
-    /// <summary>Resolves the selected field's winning layer, records its label, and returns it (null when no layer sets the field).</summary>
-    private static SettingsLayer? Pick(List<Entry> layers, Dictionary<string, string> sources, string field)
+    /// <summary>Resolves the selected field's winning layer, records its label and origin, and returns it (null when no layer sets the field).</summary>
+    private static SettingsLayer? Pick(List<Entry> layers, Dictionary<string, string> sources, Dictionary<string, SettingsOrigin> origins, string field)
     {
         foreach (var entry in layers)
         {
             if (entry.Layer.IsSet(field))
             {
                 sources[field] = entry.Label;
+                origins[field] = entry.Origin;
                 return entry.Layer;
             }
         }
@@ -206,11 +214,11 @@ public static class ProfileResolver
         return null;
     }
 
-    private static void Add(List<Entry> layers, SettingsLayer? layer, string label)
+    private static void Add(List<Entry> layers, SettingsLayer? layer, string label, SettingsOrigin origin)
     {
         if (layer is not null)
         {
-            layers.Add(new Entry(layer, label));
+            layers.Add(new Entry(layer, label, origin));
         }
     }
 
@@ -218,12 +226,12 @@ public static class ProfileResolver
     {
         if (person.Overrides is not null)
         {
-            Add(layers, AdminOnlyFields.Without(person.FindOverride(id)?.Settings), "your settings for " + what);
+            Add(layers, AdminOnlyFields.Without(person.FindOverride(id)?.Settings), "your settings for " + what, SettingsOrigin.PersonOther);
         }
 
         if (admin.Titles is not null)
         {
-            Add(layers, TableModes.WithoutTableFields(admin.FindTitle(id)?.Settings), "the admin's defaults for " + what);
+            Add(layers, TableModes.WithoutTableFields(admin.FindTitle(id)?.Settings), "the admin's defaults for " + what, SettingsOrigin.AdminOther);
         }
     }
 
@@ -249,7 +257,7 @@ public static class ProfileResolver
             // Understood and Reads are already resolved when rules join the layers, so a rule never decides them. A person's rule
             // never sets an admin-only field.
             var table = TableModes.TableOnly(rule.Settings);
-            if (table is not null) target.Add(new Entry(table, label));
+            if (table is not null) target.Add(new Entry(table, label, isAdmin ? SettingsOrigin.AdminOther : SettingsOrigin.PersonOther));
         }
     }
 
@@ -477,5 +485,5 @@ public static class ProfileResolver
         return null;
     }
 
-    private readonly record struct Entry(SettingsLayer Layer, string Label);
+    private readonly record struct Entry(SettingsLayer Layer, string Label, SettingsOrigin Origin);
 }

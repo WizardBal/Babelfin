@@ -1,5 +1,6 @@
 """Generate the tiny sample library the integration rig needs: short MKV files whose tracks carry the shapes
-Babelfin must handle. Usage: python tools/rig/make_media.py <out folder>   (needs ffmpeg on PATH)."""
+Babelfin must handle, and one MP4 whose audio tracks differ only in codec. Usage: python tools/rig/make_media.py <out folder>
+(needs ffmpeg on PATH)."""
 import os
 import subprocess
 import sys
@@ -57,6 +58,31 @@ def make(path, audios, subs, duration=3, subtitle_first=False):
     return path
 
 
+def make_codecs(path, audios, duration=15):
+    """A file without subtitles whose audio tracks keep their own codecs (make() encodes every track as AAC).
+    audios: list of (codec, language or None, default). Every track is stereo at 48 kHz; -strict -2 lets the MP4 muxer take TrueHD."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [FFMPEG, "-y", "-loglevel", "error", "-f", "lavfi", "-i", f"color=c=black:s=320x240:d={duration}:r=10"]
+    for i, _ in enumerate(audios):
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency={220 * (i + 1)}:duration={duration}"]
+    cmd += ["-map", "0:v"]
+    for i in range(len(audios)):
+        cmd += ["-map", f"{i + 1}:a"]
+    cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-ac", "2", "-ar", "48000"]
+    for i, (codec, lang, default) in enumerate(audios):
+        cmd += [f"-c:a:{i}", codec]
+    cmd += ["-strict", "-2"]
+    for i, (codec, lang, default) in enumerate(audios):
+        if lang:
+            cmd += [f"-metadata:s:a:{i}", f"language={lang}"]
+    for i, (codec, lang, default) in enumerate(audios):
+        cmd += [f"-disposition:a:{i}", "default" if default else "0"]
+    cmd += [str(path)]
+    subprocess.run(cmd, check=True)
+    return path
+
+
 def main(out):
     out = Path(out)
     anime = out / "Anime"
@@ -98,7 +124,11 @@ def main(out):
     make(movies / "Harbour Test (2002)" / "Harbour Test (2002).mkv",
          [("chi", "國語", 2, True, None), ("chi", "粵語", 2, False, None)],
          [("chi", "简体", "srt", False, False, False), ("chi", "繁體", "srt", False, False, False), ("eng", None, "srt", False, False, False)])
-    count = sum(1 for _ in out.rglob("*.mkv"))
+    # Two English stereo tracks that match every preference equally: AAC first (Chrome plays only a file's first audio track without
+    # converting, so the playable one must come first) and lossless TrueHD second, flagged default. 15 seconds, so a browser that
+    # pauses after playback starts never reaches the end.
+    make_codecs(movies / "Device Test (2044)" / "Device Test (2044).mp4", [("aac", "eng", False), ("truehd", "eng", True)])
+    count = sum(1 for p in out.rglob("*") if p.suffix in (".mkv", ".mp4"))
     print(f"{count} files under {out}")
 
 

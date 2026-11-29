@@ -15,7 +15,7 @@ using Xunit;
 
 namespace Babelfin.Engine.Tests.Regression;
 
-[Collection("Preservation safety globals")]
+[Collection("Babelfin process globals")]
 public sealed class SettingsExpectedBodyTests
 {
     private static JsonElement Body(object value) => JsonSerializer.SerializeToElement(value, BabelfinJson.Options);

@@ -65,6 +65,7 @@
         assumed: [],
         initiallySet: new Set(),
         saving: false,
+        resetting: false,
         keepSaveFocus: false,
         burnedRemoving: new Set(),
         burnedFailures: new Map(),
@@ -181,6 +182,7 @@
         }
         // Never repair identity strings by changing their contents: omit unsafe/missing values so Jellyfin
         // inherits the original token identity (AuthorizationContext, Jellyfin 12.2).
+        /* eslint-disable-next-line no-control-regex */
         function safe(value) { return typeof value === 'string' && value && !/["\\,\x00-\x1f\x7f]/.test(value); }
         if (!safe(state.credentials.token)) {
             return null;
@@ -236,13 +238,8 @@
             } catch (ignored) { /* No readable response body. */ }
             const status = e && typeof e.status === 'number' ? e.status : 0;
             const message = data && typeof data === 'object' && (data.Message || data.message || data.title);
-            const error = new Error(message || (status === 0 && e && e.message) || ('HTTP ' + status));
-            error.name = 'BabelfinApiError';
-            error.status = status;
-            error.body = data;
-            error.errors = UI.problemErrors(data);
-            error.itemIds = (data && typeof data === 'object' && (data.ItemIds || data.itemIds)) || null;
-            throw error;
+            // The same error the standalone helper throws (status, body, errors, itemIds).
+            throw UI.apiError(status, data, message || (status === 0 && e && e.message));
         } finally {
             if (signal && onAbort) { signal.removeEventListener('abort', onAbort); }
         }
@@ -277,9 +274,8 @@
         return { t: t, languages: state.languages, uiLanguage: state.uiLanguage };
     }
 
-    function compactId(id) {
-        return String(id || '').replace(/-/g, '').toLowerCase();
-    }
+    const compactId = UI.compactId;
+    const deepCopy = UI.deepCopy;
 
     function pick(obj, name) {
         if (!obj) {
@@ -290,10 +286,6 @@
 
     function camel(name) {
         return name.charAt(0).toLowerCase() + name.slice(1);
-    }
-
-    function deepCopy(value) {
-        return value === null || value === undefined ? value : JSON.parse(JSON.stringify(value));
     }
 
     // A stable text form of the document: keys sorted, null and missing treated alike (decides whether there is anything to save).
@@ -488,7 +480,8 @@
         state.uiLanguage = translationTag(I18n.detectLanguage(state.credentials && state.credentials.userId));
         t = await I18n.load(baseUrl, state.uiLanguage, 'i18n', state.version);
         UI.setTranslator(t);
-        document.documentElement.lang = state.uiLanguage;
+        // The language of the text actually shown (a file that failed to load falls back, to English at the end), not the one asked for.
+        document.documentElement.lang = (typeof t.served === 'string' && t.served) || state.uiLanguage;
         document.title = t('app.title');
         if (!state.credentials || (pingError && (pingError.status === 401 || pingError.status === 403))) {
             renderSignIn();
@@ -890,6 +883,7 @@
                 h('button', {
                     type: 'button', class: 'bfui-btn bfui-btn-primary', text: t('languages.confirm'),
                     onclick: function () {
+                        if (state.saving || state.resetting) { return; }
                         state.doc.Seed = state.doc.Seed || {};
                         state.doc.Seed.Confirmed = true;
                         save();
@@ -973,26 +967,6 @@
         return Array.isArray(rows) ? rows : [];
     }
 
-    /**
-     * Fetches the summaries again (after a removal or a save, so an override added meanwhile from the ⋮ menu shows too) and redraws the
-     * section. A failure keeps what the page shows: the removal that came before it has happened anyway.
-     */
-    async function reloadOverrides() {
-        if (state.choiceStatus) { state.choiceStatus.refresh(); }
-        try {
-            state.overrides = await fetchOverrides();
-        } catch (e) {
-            return;
-        }
-        paintOverridesTitle();
-        if (overridesView) {
-            overridesView.refresh(state.overrides);
-        } else if (overridesGroup && overridesGroup.body.firstChild) {
-            // Built while the list had not loaded (the error and "Try again" are showing): the body gets its table now, like the title.
-            fillOverrides(overridesGroup.body);
-        }
-    }
-
     // Takes a removed override out of the page's copy of the document and out of its saved baseline: nothing is left to save for it, and
     // the next Save (which keeps the stored overrides) can't bring it back.
     function forgetStored(row) {
@@ -1003,38 +977,64 @@
         });
     }
 
-    // Removal acts at once (no save bar): DELETE Me/Overrides/{itemId}?scope=…, which takes out the explicit settings and the remembered change.
-    // A row without a real id (32 hex digits) is refused before making a single-override request.
-    async function removeOverride(row) {
-        const id = compactId(row.ItemId);
-        if (!/^[0-9a-f]{32}$/.test(id)) {
-            throw new Error('the override has no valid id');
-        }
-        try {
-            await api.deleteJSON('/Babelfin/Me/Overrides/' + id, { scope: row.Scope });
-        } catch (e) {
-            // Gone already (removed on another device): the list is brought up to date below all the same.
-            if (!e || e.status !== 404) {
-                throw e;
+    // The section's steps (and its stale-answer guard) are shared with the admin People editor; the requests and the repainting are this page's.
+    const overrideActions = UI.overridesActions({
+        beforeReload: function () { if (state.choiceStatus) { state.choiceStatus.refresh(); } },
+        load: fetchOverrides,
+        // A failure keeps what the page shows: the removal that came before it has happened anyway.
+        loaded: function (rows) {
+            state.overrides = rows;
+            paintOverridesTitle();
+            if (overridesView) {
+                overridesView.refresh(state.overrides);
+            } else if (overridesGroup && overridesGroup.body.firstChild) {
+                // Built while the list had not loaded (the error and "Try again" are showing): the body gets its table now, like the title.
+                fillOverrides(overridesGroup.body);
             }
+        },
+        // Removal acts at once (no save bar): DELETE Me/Overrides/{itemId}?scope=…, which takes out the explicit settings and the remembered
+        // change. A row without a real id (32 hex digits) is refused before making a single-override request. One gone already (removed
+        // on another device) counts as removed: the list is brought up to date all the same.
+        remove: async function (row) {
+            const id = compactId(row.ItemId);
+            if (!/^[0-9a-f]{32}$/.test(id)) {
+                throw new Error('the override has no valid id');
+            }
+            await api.deleteJSON('/Babelfin/Me/Overrides/' + id, { scope: row.Scope });
+        },
+        removed: function (row) {
+            forgetStored(row);
+            state.overrides = (state.overrides || []).filter(function (each) {
+                return !(compactId(each.ItemId) === compactId(row.ItemId) && String(each.Scope) === String(row.Scope));
+            });
+            paintOverridesTitle();
+            UI.toast(t('overrides.removed'));
+        },
+        removeAll: function () { return api.deleteJSON('/Babelfin/Me/Overrides/All'); },
+        removedAll: function () {
+            state.doc.Overrides = [];
+            state.base.Overrides = [];
+            state.overrides = [];
+            paintOverridesTitle();
+            UI.toast(t('overrides.removeAll.done'));
         }
-        forgetStored(row);
-        state.overrides = (state.overrides || []).filter(function (each) {
-            return !(compactId(each.ItemId) === compactId(row.ItemId) && String(each.Scope) === String(row.Scope));
-        });
-        paintOverridesTitle();
-        UI.toast(t('overrides.removed'));
-        await reloadOverrides();
+    });
+
+    /**
+     * Fetches the summaries again (after a removal or a save, so an override added meanwhile from the ⋮ menu shows too) and redraws the
+     * section. A failure keeps what the page shows: the removal that came before it has happened anyway. Only the answer to the latest
+     * request is shown (Save does not wait for its reload, so a removal right after it can overlap): an earlier one arriving later is stale.
+     */
+    function reloadOverrides() {
+        return overrideActions.reload();
     }
 
-    async function removeAllOverrides() {
-        await api.deleteJSON('/Babelfin/Me/Overrides/All');
-        state.doc.Overrides = [];
-        state.base.Overrides = [];
-        state.overrides = [];
-        paintOverridesTitle();
-        UI.toast(t('overrides.removeAll.done'));
-        await reloadOverrides();
+    function removeOverride(row) {
+        return overrideActions.remove(row);
+    }
+
+    function removeAllOverrides() {
+        return overrideActions.removeAll();
     }
 
     // The section's body: the help line, then the table (or, when the list couldn't be loaded, a line saying so with a way to try again).
@@ -1305,7 +1305,7 @@
     // Filter the current copies only after success: edits made while DELETE was pending stay intact.
     async function removeBurnedIn(flag, button) {
         const key = burnedKey(flag);
-        if (state.saving || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag)) { return; }
+        if (state.saving || state.resetting || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag)) { return; }
         const hadFocus = button && document.activeElement === button;
         const focusAt = state.doc.BurnedIn.findIndex(function (each) { return burnedKey(each) === key; });
         state.burnedRemoving.add(key);
@@ -1356,7 +1356,7 @@
                 const meta = [languageNames(flag.Languages || []), scopePhrase(flag.Scope, flag.ItemId)].filter(Boolean).join(' · ');
                 ul.appendChild(itemRow(displayName(flag.ItemId, flag.Name), meta, h('button', {
                     type: 'button', class: 'bfui-btn', text: t('common.remove'), 'aria-label': t('titles.removeFor', { name: displayName(flag.ItemId, flag.Name) }),
-                    disabled: state.saving || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag),
+                    disabled: state.saving || state.resetting || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag),
                     'aria-busy': state.burnedRemoving.has(key) ? 'true' : null,
                     'data-bf-burned-key': key,
                     onclick: function (e) { removeBurnedIn(flag, e.currentTarget); }
@@ -1394,17 +1394,28 @@
     function buildReset() {
         const reset = h('button', {
             type: 'button', class: 'bfui-btn bfui-btn-danger', text: t('startOver.button'),
+            disabled: state.resetting,
             onclick: async function () {
-                const ok = await UI.confirm({ t: t, title: t('startOver.confirm.title'), message: t('startOver.confirm.text'), okText: t('startOver.confirm.ok'), danger: true });
-                if (!ok) {
+                if (state.saving || state.resetting || state.burnedRemoving.size > 0) {
                     return;
                 }
+                const ok = await UI.confirm({ t: t, title: t('startOver.confirm.title'), message: t('startOver.confirm.text'), okText: t('startOver.confirm.ok'), danger: true });
+                if (!ok || state.saving || state.resetting || state.burnedRemoving.size > 0) {
+                    return;
+                }
+                state.resetting = true;
+                reset.disabled = true;
+                reset.setAttribute('aria-busy', 'true');
                 try {
                     await api.postJSON('/Babelfin/Me/Reset');
                     UI.toast(t('startOver.done'));
                     await load();
                 } catch (e) {
                     reportError(e);
+                } finally {
+                    state.resetting = false;
+                    reset.disabled = false;
+                    reset.removeAttribute('aria-busy');
                 }
             }
         });
@@ -1417,33 +1428,94 @@
         if (!saveBar) {
             return;
         }
-        UI.clear(saveBar);
         const dirty = isDirty();
         const keepFocus = tvLayout() && state.keepSaveFocus;
         const visible = dirty || state.saving || state.errors.length > 0 || keepFocus;
         saveBar.hidden = !visible;
         document.body.classList.toggle('bf-has-savebar', visible);
         if (!visible) {
+            UI.clear(saveBar);
             return;
         }
-        if (state.errors.length) {
-            saveBar.appendChild(h('div', { class: 'bf-savebar-errors', role: 'alert' },
-                h('p', { text: t('app.validation') }),
-                h('ul', null, state.errors.map(function (e) { return h('li', { text: e.message }); }))));
+        // Updated in place: the buttons stay the same nodes, so a focused Save or Discard keeps its focus.
+        const oldErrors = saveBar.querySelector('.bf-savebar-errors');
+        if (oldErrors) {
+            saveBar.removeChild(oldErrors);
         }
-        saveBar.appendChild(h('div', { class: 'bf-savebar-row' },
-            h('span', { class: 'bf-savebar-status', role: 'status', text: state.saving ? t('app.saving') : (dirty ? t('app.unsaved') : (keepFocus ? t('app.saved') : '')) }),
-            h('div', { class: 'bf-actions' },
-                h('button', { type: 'button', class: 'bfui-btn', text: t('app.discard'), disabled: state.saving || state.burnedRemoving.size > 0 || !dirty, onclick: discard }),
-                h('button', { type: 'button', class: 'bfui-btn bfui-btn-primary', text: t('app.save'), disabled: state.saving || state.burnedRemoving.size > 0 || (!dirty && !keepFocus), 'aria-disabled': !dirty ? 'true' : 'false', onclick: save }))));
+        if (state.errors.length) {
+            saveBar.insertBefore(h('div', { class: 'bf-savebar-errors', role: 'alert' },
+                h('p', { text: t('app.validation') }),
+                h('ul', null, state.errors.map(function (e) { return h('li', { text: e.message }); }))), saveBar.firstChild);
+        }
+        let row = saveBar.querySelector('.bf-savebar-row');
+        if (!row) {
+            row = h('div', { class: 'bf-savebar-row' },
+                h('span', { class: 'bf-savebar-status', role: 'status' }),
+                h('div', { class: 'bf-actions' },
+                    h('button', { type: 'button', class: 'bfui-btn', text: t('app.discard'), onclick: discard }),
+                    h('button', { type: 'button', class: 'bfui-btn bfui-btn-primary', text: t('app.save'), onclick: save })));
+            saveBar.appendChild(row);
+        }
+        const status = row.querySelector('.bf-savebar-status');
+        const text = state.saving ? t('app.saving') : (dirty ? t('app.unsaved') : (keepFocus ? t('app.saved') : ''));
+        if (status.textContent !== text) {
+            status.textContent = text;
+        }
+        const buttons = row.querySelectorAll('.bf-actions button');
+        buttons[0].disabled = state.saving || state.burnedRemoving.size > 0 || !dirty;
+        buttons[1].disabled = state.saving || state.burnedRemoving.size > 0 || (!dirty && !keepFocus);
+        buttons[1].setAttribute('aria-disabled', !dirty ? 'true' : 'false');
+    }
+
+    // Where focus is, when it is on one of the page's controls outside the save bar, so that the page drawn again can put it back.
+    const PAGE_CONTROLS = 'a[href], button, input, select, textarea, summary';
+
+    function focusSpot() {
+        const node = document.activeElement;
+        if (!node || node === document.body || !root.contains(node) || (saveBar && saveBar.contains(node))) {
+            return null;
+        }
+        return { id: node.id || null, tag: node.tagName, at: Array.prototype.indexOf.call(root.querySelectorAll(PAGE_CONTROLS), node) };
+    }
+
+    // After Save or Discard has drawn the page again (outside the TV layout): focus goes back to the control it was on (the same id, else
+    // the same place among the page's controls), else to the page's heading, which stays where it is; never left on the body. Focus the
+    // person has moved meanwhile to another live control is left alone.
+    function restoreFocus(spot) {
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected && !(saveBar && saveBar.contains(active))) {
+            return;
+        }
+        let target = spot && spot.id ? document.getElementById(spot.id) : null;
+        if (!target && spot && spot.at >= 0) {
+            const same = root.querySelectorAll(PAGE_CONTROLS)[spot.at];
+            target = same && same.tagName === spot.tag ? same : null;
+        }
+        if (!target || !root.contains(target) || target.disabled || target.closest('[hidden]')) {
+            // Edits made while saving leave the save bar up: its Save button, else the heading.
+            target = saveBar && !saveBar.hidden ? saveBar.querySelector('.bfui-btn-primary:not([disabled])') : null;
+        }
+        if (!target) {
+            target = root.querySelector('.bf-header h1');
+            if (target) {
+                target.setAttribute('tabindex', '-1');
+            }
+        }
+        if (target) {
+            target.focus();
+        }
     }
 
     async function discard() {
         if (state.saving || state.burnedRemoving.size > 0) { return; }
+        const spot = focusSpot();
         const ok = await UI.confirm({ t: t, title: t('app.discardConfirm.title'), message: t('app.discardConfirm.text'), okText: t('app.discard'), danger: true });
         if (ok) {
             state.doc = deepCopy(state.base);
             renderPage();
+            if (!tvLayout()) {
+                restoreFocus(spot);
+            }
         }
     }
 
@@ -1464,6 +1536,18 @@
             message = t('app.requestFailed', { message: (e && e.message) || '?' });
         }
         UI.toast(message, { kind: 'error' });
+    }
+
+    // A save that succeeded can come back with warnings ([{ Code, Message }]): each shows as a toast, in this page's words when the code is
+    // known, else in the server's.
+    function showWarnings(list) {
+        (Array.isArray(list) ? list : []).forEach(function (warning) {
+            const code = pick(warning, 'Code');
+            const key = 'warning.' + code;
+            const known = !!code && (typeof t.has === 'function' ? t.has(key) : t(key) !== key);
+            const text = known ? t(key) : (pick(warning, 'Message') || '');
+            if (text) { UI.toast(text); }
+        });
     }
 
     function clearErrors() {
@@ -1503,6 +1587,7 @@
     // Only editable paths that differ from the saved baseline express write intent.
     // The backend accepts everyday leaves, never the whole everyday object.
     const PERSON_FIELDS = ['Enabled', 'UseEverydayEverywhere', 'PerLibrary', 'HandleNextEpisode', 'Libraries', 'SmartRules', 'CollectionOrder'];
+    const LAYER_FIELDS = UI.FIELDS.map(function (field) { return field.name; }).concat(['UnlabelledAudioLanguage']);
     function changedFields(base, work) {
         const fields = [];
         PERSON_FIELDS.filter(function (key) { return key !== 'Libraries'; }).forEach(function (key) {
@@ -1513,15 +1598,15 @@
             if (!/^[0-9a-f]{32}$/.test(id) || id === '00000000000000000000000000000000') { return; }
             const old = before.find(function (row) { return compactId(row.LibraryId) === id; });
             const draft = after.find(function (row) { return compactId(row.LibraryId) === id; });
-            UI.FIELDS.forEach(function (field) {
-                const previous = old && old.Settings && old.Settings[field.name];
-                const value = draft && draft.Settings && draft.Settings[field.name];
-                if (canonical(previous) !== canonical(value)) { fields.push('libraries.' + id + '.settings.' + camel(field.name)); }
+            LAYER_FIELDS.forEach(function (fieldName) {
+                const previous = old && old.Settings && old.Settings[fieldName];
+                const value = draft && draft.Settings && draft.Settings[fieldName];
+                if (canonical(previous) !== canonical(value)) { fields.push('libraries.' + id + '.settings.' + camel(fieldName)); }
             });
         });
-        UI.FIELDS.forEach(function (field) {
-            if (canonical((base.Everyday || {})[field.name]) !== canonical((work.Everyday || {})[field.name])) {
-                fields.push('everyday.' + camel(field.name));
+        LAYER_FIELDS.forEach(function (fieldName) {
+            if (canonical((base.Everyday || {})[fieldName]) !== canonical((work.Everyday || {})[fieldName])) {
+                fields.push('everyday.' + camel(fieldName));
             }
         });
         if (canonical((base.Seed || {}).Confirmed) !== canonical((work.Seed || {}).Confirmed)) { fields.push('seed.confirmed'); }
@@ -1564,12 +1649,12 @@
             // Existing row metadata and hidden settings always come from the response.
             const latest = at < 0 ? { LibraryId: draft.LibraryId, Name: draft.Name } : result[at];
             const settings = deepCopy(latest.Settings || {});
-            UI.FIELDS.forEach(function (field) {
-                const previous = old && old.Settings && old.Settings[field.name];
-                const value = draft && draft.Settings && draft.Settings[field.name];
+            LAYER_FIELDS.forEach(function (fieldName) {
+                const previous = old && old.Settings && old.Settings[fieldName];
+                const value = draft && draft.Settings && draft.Settings[fieldName];
                 if (canonical(previous) === canonical(value)) { return; }
-                if (value === undefined) { delete settings[field.name]; }
-                else { settings[field.name] = deepCopy(value); }
+                if (value === undefined) { delete settings[fieldName]; }
+                else { settings[fieldName] = deepCopy(value); }
             });
             // Clearing an already-removed row is satisfied; an existing empty row keeps
             // its identity, so null/missing defaults cannot leave an unwritable dirty draft.
@@ -1586,6 +1671,22 @@
         PERSON_FIELDS.forEach(function (key) {
             if (canonical(base[key]) === canonical(work[key])) { return; }
             if (key === 'Libraries') { result[key] = mergeLibraries(base[key], work[key], result[key]); }
+            else if (key === 'SmartRules') {
+                const before = deepCopy(base.SmartRules || []);
+                const edited = deepCopy(work.SmartRules || []);
+                const freshRules = result.SmartRules || [];
+                before.forEach(function (rule) {
+                    if (rule.Id || !UI.isGenreRow(rule)) { return; }
+                    const genre = rule.Conditions[0].Values[0].trim().toLowerCase();
+                    const sameGenre = function (row) { return UI.isGenreRow(row) && row.Conditions[0].Values[0].trim().toLowerCase() === genre; };
+                    const matches = freshRules.filter(sameGenre);
+                    if (matches.length !== 1 || !matches[0].Id) { return; }
+                    [before, edited].forEach(function (list) {
+                        list.filter(function (row) { return !row.Id && sameGenre(row); }).forEach(function (row) { row.Id = matches[0].Id; });
+                    });
+                });
+                result.SmartRules = UI.mergeGenreRows(before, edited, freshRules);
+            }
             else if (work[key] === undefined) { delete result[key]; }
             else { result[key] = deepCopy(work[key]); }
         });
@@ -1622,7 +1723,7 @@
     function showConflict(problem) {
         const old = root.querySelector('.bf-conflict');
         if (old) { old.parentNode.removeChild(old); }
-        const paths = problem.ConflictingPaths || problem.conflictingPaths || [];
+        const paths = UI.conflictPaths(problem);
         const panel = UI.conflictPanel({ t: t, problem: problem,
             label: function (path) {
                 if (/understood$/.test(path)) { return t('languages.title'); }
@@ -1633,10 +1734,7 @@
             reload: async function () {
                 const response = await api.getJSON('/Babelfin/Me/Settings');
                 const fresh = response.Settings || response.settings || response;
-                paths.forEach(function (path) {
-                    UI.setFieldValue(state.doc, path, UI.fieldValue(fresh, path));
-                    UI.setFieldValue(state.base, path, UI.fieldValue(fresh, path));
-                });
+                UI.rebaseFields(fresh, paths, [state.doc, state.base]);
                 renderPage();
             },
             keep: function () { panel.parentNode.removeChild(panel); return save(true); },
@@ -1646,7 +1744,7 @@
     }
 
     async function save(force) {
-        if (state.saving || state.needsSignIn || state.burnedRemoving.size > 0) {
+        if (state.saving || state.resetting || state.needsSignIn || state.burnedRemoving.size > 0) {
             return;
         }
         if (tvLayout() && state.keepSaveFocus && !isDirty()) { return; }
@@ -1663,6 +1761,7 @@
         const baseline = deepCopy(state.base), work = deepCopy(state.doc);
         const fields = changedFields(baseline, work);
         if (!fields.length) { return; }
+        const spot = focusSpot();
         state.saving = true;
         if (paintBurnedIn) { paintBurnedIn(); }
         paintSaveBar();
@@ -1670,7 +1769,7 @@
             const body = intentBody(work, fields);
             // Field intent preserves server changes outside the edited paths. keepOverrides
             // also protects the stored overrides and burned-in flags from this page's copy.
-            const response = await api.putJSON('/Babelfin/Me/Settings', force === true ? body : UI.withExpected(body, baseline, fields), { keepOverrides: true, fields: fields.join(',') });
+            const response = await api.putJSON('/Babelfin/Me/Settings', UI.intentPayload(body, baseline, fields, force), { keepOverrides: true, fields: fields.join(',') });
             const later = deepCopy(state.doc);
             state.saving = false;
             applyResponse(response);
@@ -1678,11 +1777,12 @@
             state.keepSaveFocus = tvLayout();
             renderPage();
             UI.toast(t('app.saved'));
-            if (state.keepSaveFocus) { const button = root.querySelector('.bf-savebar .bfui-btn-primary'); if (button) { button.focus(); } }
+            showWarnings(pick(response, 'Warnings'));
+            if (state.keepSaveFocus) { const button = root.querySelector('.bf-savebar .bfui-btn-primary'); if (button) { button.focus(); } } else { restoreFocus(spot); }
             reloadOverrides();
         } catch (e) {
             state.saving = false;
-            if (e.status === 409 && e.body && (e.body.Code || e.body.code) === 'field-conflict') {
+            if (UI.isFieldConflict(e.status, e.body)) {
                 paintSaveBar();
                 showConflict(e.body);
                 return;
@@ -1694,11 +1794,24 @@
             if (paintBurnedIn) { paintBurnedIn(); }
             if (e.status === 400 || e.status === 403) {
                 showErrors(e.errors && e.errors.length ? e.errors : [{ path: '', message: UI.problemMessage(t, e.body, e.message) }], e.itemIds);
+                refocusAfterFailedSave();
                 return;
             }
             paintSaveBar();
             reportError(e);
+            refocusAfterFailedSave();
         }
+    }
+
+    // The Save button is disabled while saving, and a browser then moves focus off it to the body, where a TV remote can't move from. After
+    // a failed save in the TV layout focus goes to Save again (enabled: the edits are still there), else to the page's first control.
+    function refocusAfterFailedSave() {
+        if (!tvLayout()) { return; }
+        const active = document.activeElement;
+        if (active && active !== document.body && active.isConnected && !active.disabled) { return; }
+        const button = saveBar && !saveBar.hidden ? saveBar.querySelector('.bfui-btn-primary') : null;
+        const target = button && !button.disabled ? button : tvControls()[0];
+        if (target) { target.focus(); }
     }
 
         window.addEventListener('beforeunload', function (e) {

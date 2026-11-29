@@ -45,6 +45,7 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
     private readonly ICollectionManager _collectionManager;
     private readonly ILibraryFacts _facts;
     private readonly ILogger<ItemContextBuilder>? _logger;
+    private readonly IPersonStore? _store;
     private readonly ConcurrentDictionary<(Guid User, Guid Item), Lookups> _cache = new();
     private readonly ConcurrentDictionary<Guid, (BaseItem? Item, long ExpiresAt)> _series = new();
     private readonly ConcurrentDictionary<(Guid User, Guid Series), (BoxSet[] Collections, long ExpiresAt)> _seriesCollections = new();
@@ -59,7 +60,8 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
     /// <param name="collectionManager">Jellyfin's collection manager.</param>
     /// <param name="facts">The library facts.</param>
     /// <param name="logger">Optional logger.</param>
-    public ItemContextBuilder(ILibraryManager libraryManager, ICollectionManager collectionManager, ILibraryFacts facts, ILogger<ItemContextBuilder>? logger = null)
+    /// <param name="store">Optional person store used to skip collection queries when no collection rules apply.</param>
+    public ItemContextBuilder(ILibraryManager libraryManager, ICollectionManager collectionManager, ILibraryFacts facts, ILogger<ItemContextBuilder>? logger = null, IPersonStore? store = null)
     {
         ArgumentNullException.ThrowIfNull(libraryManager);
         ArgumentNullException.ThrowIfNull(collectionManager);
@@ -68,6 +70,7 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
         _collectionManager = collectionManager;
         _facts = facts;
         _logger = logger;
+        _store = store;
         _libraryManager.ItemAdded += OnItemChanged;
         _libraryManager.ItemUpdated += OnItemChanged;
         _libraryManager.ItemRemoved += OnItemChanged;
@@ -213,8 +216,8 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
                 foreach (var pair in _cache)
                     if (pair.Key.Item == item.Id || (seriesId.HasValue && pair.Value.SeriesId == seriesId))
                         _cache.TryRemove(pair.Key, out _);
-                foreach (var key in _seriesCollections.Keys)
-                    if (key.Series == item.Id || key.Series == seriesId) _seriesCollections.TryRemove(key, out _);
+                foreach (var pair in _seriesCollections)
+                    if (pair.Key.Series == item.Id || pair.Key.Series == seriesId) _seriesCollections.TryRemove(pair.Key, out _);
             }
         }
     }
@@ -258,16 +261,41 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
     {
         var key = (user.Id, item.Id);
         var now = Environment.TickCount64;
+        var needsCollections = NeedsCollections(user.Id);
+        Lookups? cached = null;
         long generation;
         lock (_seriesGate)
         {
-            if (_cache.TryGetValue(key, out var cached) && cached.ExpiresAt > now) return cached;
             generation = _seriesGeneration;
+            if (_cache.TryGetValue(key, out var entry) && entry.ExpiresAt > now)
+            {
+                if (!needsCollections || entry.CollectionsLoaded)
+                {
+                    return entry;
+                }
+
+                cached = entry;
+            }
         }
 
-        var (libraryIds, libraryNames) = Libraries(_libraryManager, item, TopParent);
-        var (collectionIds, collectionNames, ok) = Collections(item, user, seriesId);
-        var lookups = new Lookups(libraryIds, libraryNames, collectionIds, collectionNames, seriesId, now + CacheLifetimeMs);
+        var (libraryIds, libraryNames) = cached is not null
+            ? (cached.LibraryIds, cached.LibraryNames)
+            : Libraries(_libraryManager, item, TopParent);
+        Guid[] collectionIds;
+        string[] collectionNames;
+        bool ok;
+        if (needsCollections)
+        {
+            (collectionIds, collectionNames, ok) = Collections(item, user, seriesId);
+        }
+        else
+        {
+            collectionIds = Array.Empty<Guid>();
+            collectionNames = Array.Empty<string>();
+            ok = true;
+        }
+
+        var lookups = new Lookups(libraryIds, libraryNames, collectionIds, collectionNames, seriesId, cached?.ExpiresAt ?? (now + CacheLifetimeMs), needsCollections);
         if (ok)
         {
             lock (_seriesGate)
@@ -282,6 +310,32 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
         }
 
         return lookups;
+    }
+
+    private bool NeedsCollections(Guid userId)
+    {
+        if (_store is null)
+        {
+            return true;
+        }
+
+        var plugin = Plugin.Instance;
+        if (plugin is not null)
+        {
+            lock (plugin.ConfigLock)
+            {
+                if (plugin.Configuration.Titles?.Any(t => t?.Scope == OverrideScope.Collection) == true
+                    || plugin.Configuration.BurnedIn?.Any(b => b?.Scope == OverrideScope.Collection) == true)
+                {
+                    return true;
+                }
+            }
+        }
+
+        var person = _store.TryGet(userId);
+        return person is not null
+            && (person.Overrides?.Any(o => o?.Scope == OverrideScope.Collection) == true
+                || person.BurnedIn?.Any(b => b?.Scope == OverrideScope.Collection) == true);
     }
 
     /// <summary>The libraries (collection folders) an item belongs to, with their names; usually one. The override lists find an item's library the same way.</summary>
@@ -382,5 +436,5 @@ public sealed class ItemContextBuilder : IItemContextBuilder, IDisposable
         return collections;
     }
 
-    private sealed record Lookups(Guid[] LibraryIds, string[] LibraryNames, Guid[] CollectionIds, string[] CollectionNames, Guid? SeriesId, long ExpiresAt);
+    private sealed record Lookups(Guid[] LibraryIds, string[] LibraryNames, Guid[] CollectionIds, string[] CollectionNames, Guid? SeriesId, long ExpiresAt, bool CollectionsLoaded);
 }

@@ -136,7 +136,7 @@ public static class Coverage
     /// <param name="item">The item's names and numbers.</param>
     /// <param name="source">The media source (its id; its streams are read only when Babelfin made no decision).</param>
     /// <param name="record">The recorded decision for the person, item and source, or null.</param>
-    /// <param name="originalLanguage">The title's original language (any spelling the table resolves), or null when unknown.</param>
+    /// <param name="originalLanguage">The title's original language (the engine's code, or any metadata spelling: TMDb "cn" is Cantonese), or null when unknown.</param>
     /// <param name="libraryUsualLanguage">The library's usual original language, or null when unknown.</param>
     /// <param name="languages">The language table (null = the built-in table).</param>
     /// <returns>The row.</returns>
@@ -145,7 +145,7 @@ public static class Coverage
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(source);
         var table = languages ?? LanguageTable.Default;
-        var original = table.Resolve(originalLanguage);
+        var original = table.ResolveMetadataOriginalLanguage(originalLanguage);
         var flags = new List<string>();
         if (original is not null && table.Resolve(libraryUsualLanguage) is { } usual && !SameSpokenLanguage(original, usual))
         {
@@ -166,6 +166,9 @@ public static class Coverage
         bool Traced(string code) => trace.Any(l => string.Equals(l.Code, code, StringComparison.Ordinal));
 
         var burnedIn = Traced(TraceCodes.SubsBurnedIn);
+
+        // Subtitles remembered as turned off by hand are off, not missing.
+        var subtitlesWanted = engine.SubtitlesWanted && !Traced(TraceCodes.SubsManualOff);
         if (Traced(TraceCodes.AudioStepMatched))
         {
             flags.Add(CoverageFlags.WantedAudioFound);
@@ -186,7 +189,7 @@ public static class Coverage
             flags.Add(CoverageFlags.ImageSubtitles);
         }
 
-        if (engine.SubtitlesWanted && subtitle is null && !burnedIn)
+        if (subtitlesWanted && subtitle is null && !burnedIn)
         {
             flags.Add(CoverageFlags.NoSubtitles);
         }
@@ -212,7 +215,7 @@ public static class Coverage
             subtitle?.Language?.Code,
             subtitle is null ? null : KindWord(subtitle.SubtitleKind),
             subtitle?.Track.Codec,
-            engine.SubtitlesWanted,
+            subtitlesWanted,
             original?.Code,
             Ordered(flags),
             record.Decision?.Explanation);
@@ -334,7 +337,7 @@ public static class Coverage
         => index is null || source.MediaStreams is null ? null : source.MediaStreams.FirstOrDefault(s => s is not null && s.Index == index && s.Type == type);
 
     // An unlabelled audio track the engine assumed to be a language carries that language only in the trace.
-    private static LanguageTag? AssumedAudioLanguage(Decision engine, LanguageTable table)
+    internal static LanguageTag? AssumedAudioLanguage(Decision engine, LanguageTable table)
     {
         var line = engine.Trace?.FirstOrDefault(l => string.Equals(l.Code, TraceCodes.AudioUnlabelledAssumed, StringComparison.Ordinal) && l.TrackIndex == engine.AudioIndex);
         return line?.Args is not null && line.Args.TryGetValue("language", out var code) ? table.Resolve(code) : null;

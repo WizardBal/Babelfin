@@ -164,6 +164,7 @@ public sealed class StorageTests : IDisposable
     }
 
     // A file that doesn't parse is renamed *.corrupt-<ticks>, never deleted, and the person counts as having no settings.
+    // Until the damage is repaired, a seed is served from memory only: writing it would silently end the damage report.
     [Fact]
     public void CorruptFile_RenamedAndTreatedAsMissing()
     {
@@ -181,7 +182,8 @@ public sealed class StorageTests : IDisposable
 
         var created = store.GetOrCreate(id, () => Sample(Guid.Empty));
         Assert.Equal(id, created.UserId);
-        Assert.True(File.Exists(store.FilePath(id)));
+        Assert.False(File.Exists(store.FilePath(id)));
+        Assert.NotNull(store.Conflict(id, writing: false));
         Assert.Equal(Broken, File.ReadAllText(kept));
     }
 

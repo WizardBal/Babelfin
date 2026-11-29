@@ -106,6 +106,24 @@ public sealed class EngineServices
         }
     }
 
+    /// <summary>
+    /// Exists for tests only: forgets the cached engine and stops listening to the plugin instance it was built for, as in a fresh
+    /// process, so a plugin a test created and dropped is neither kept alive nor used by the next test. The server never calls it.
+    /// </summary>
+    internal static void ResetForTests()
+    {
+        lock (SyncRoot)
+        {
+            if (_subscribedPlugin is not null)
+            {
+                _subscribedPlugin.ConfigurationChanged -= OnConfigurationChanged;
+                _subscribedPlugin = null;
+            }
+
+            Volatile.Write(ref _binding, null);
+        }
+    }
+
     private static void OnConfigurationChanged(object? sender, MediaBrowser.Model.Plugins.BasePluginConfiguration args) => Reset();
     private sealed record Binding(Plugin? Plugin, EngineServices Services);
 }

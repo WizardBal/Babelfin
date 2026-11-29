@@ -25,10 +25,7 @@ using static Babelfin.Engine.Tests.Selection.Fx;
 namespace Babelfin.Engine.Tests.Regression;
 
 // Global EngineServices / Plugin restoration tests must not overlap other test classes.
-[CollectionDefinition("Selection cache globals", DisableParallelization = true)]
-public sealed class SelectionCacheGlobalCollection { }
-
-[Collection("Selection cache globals")]
+[Collection("Babelfin process globals")]
 public class ClassificationCacheTests
 {
     private static TrackSelector NewSelector() => new EngineServices(null).Selector;

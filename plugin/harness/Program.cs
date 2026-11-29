@@ -1,4 +1,4 @@
-// Babelfin integration test host. Runs the plugin's DI wrapper, IMediaSourceManager decorator, index.html middleware,
+// Babelfin integration test host. Runs the plugin's DI wrapper, runtime-built IMediaSourceManager wrapper, index.html middleware,
 // controller and PlaybackInfo action filter the way Jellyfin 12.2 wires them, with fake server services and the
 // a self-contained companion middleware fixture. Usage: dotnet run -c Release -- <outdir>
 using System.IO.Compression;
@@ -191,15 +191,17 @@ foreach (var kind in new[] { "type", "factory", "instance" })
     var descriptors = services.Count(d => d.ServiceType == typeof(IMediaSourceManager));
     using var sp = services.BuildServiceProvider();
     var resolved = sp.GetRequiredService<IMediaSourceManager>();
-    var dec = resolved as BabelfinMediaSourceManager;
+    var dec = (object)resolved as BabelfinMediaSourceProxy;
     var stats = sp.GetRequiredService<DecoratorStats>();
     var all = sp.GetServices<IMediaSourceManager>().ToList();
     Check(descriptors == 1, $"[{kind}] exactly one IMediaSourceManager descriptor remains ({descriptors})");
-    Check(dec is not null && dec.Inner is FakeInnerMediaSourceManager && (kind != "instance" || ReferenceEquals(dec.Inner, instance)),
-        $"[{kind}] resolves to BabelfinMediaSourceManager wrapping the fake ({resolved.GetType().Name} -> {dec?.Inner.GetType().Name})");
+    Check(dec is not null && BabelfinMediaSourceProxy.IsBabelfin(resolved) && dec.Inner is FakeInnerMediaSourceManager && (kind != "instance" || ReferenceEquals(dec.Inner, instance)),
+        $"[{kind}] resolves to BabelfinMediaSourceProxy wrapping the fake ({resolved.GetType().Name} -> {dec?.Inner.GetType().Name})");
     Check(all.Count == 1 && ReferenceEquals(all[0], resolved), $"[{kind}] IEnumerable<IMediaSourceManager> yields one element ({all.Count})");
     Check(ReferenceEquals(resolved, sp.GetRequiredService<IMediaSourceManager>()), $"[{kind}] singleton kept (same instance twice)");
-    var lazy = typeof(BabelfinMediaSourceManager).GetField("_decider", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(dec) as LazyTrackDecider;
+    // The decider sits in the wrapper's TrackChoiceApplier.
+    var applier = typeof(BabelfinMediaSourceProxy).GetField("_applier", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(dec);
+    var lazy = typeof(TrackChoiceApplier).GetField("_decider", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(applier) as LazyTrackDecider;
     Check(lazy is { IsResolved: false }, $"[{kind}] the decider is not created with the manager (its graph needs IMediaSourceManager: an eager startup dependency cycle)");
     var collectionsResolved = sp.GetRequiredService<ICollectionManager>();
     Check(collectionsResolved is not null && lazy is { IsResolved: false }, $"[{kind}] a service whose graph needs IMediaSourceManager resolves without a cycle");
@@ -212,10 +214,11 @@ foreach (var kind in new[] { "type", "factory", "instance" })
     OtherPlugin.Wrap(services);
     new BfRegistrator().RegisterServices(services, fakeHost);
     using var sp = services.BuildServiceProvider();
-    var dec = sp.GetRequiredService<IMediaSourceManager>() as BabelfinMediaSourceManager;
+    var resolved = sp.GetRequiredService<IMediaSourceManager>();
+    var dec = (object)resolved as BabelfinMediaSourceProxy;
     var other = (object?)dec?.Inner as OtherPluginDecorator;
     var inner = other?.Inner as FakeInnerMediaSourceManager;
-    var sources = dec?.GetStaticMediaSources(slv, true, viewerOne);
+    var sources = dec is null ? null : resolved.GetStaticMediaSources(slv, true, viewerOne);
     Check(services.Count(d => d.ServiceType == typeof(IMediaSourceManager)) == 1 && dec is not null && other is not null && inner is not null,
         "chain of three: Babelfin -> OtherPluginDecorator -> FakeInner, one descriptor");
     Check(sources?.Count == 1 && other!.StaticCalls == 1 && inner!.Calls.Any(c => c.Name == "GetStaticMediaSources"), "calls go through every link of the chain");
@@ -254,7 +257,7 @@ foreach (var kind in new[] { "type", "factory", "instance" })
     var services = CoreServices(s => s.AddSingleton<IMediaSourceManager, FakeInnerMediaSourceManager>());
     new BfRegistrator().RegisterServices(services, fakeHost);
     var sp = services.BuildServiceProvider();
-    var inner = (FakeInnerMediaSourceManager)((BabelfinMediaSourceManager)sp.GetRequiredService<IMediaSourceManager>()).Inner;
+    var inner = (FakeInnerMediaSourceManager)((BabelfinMediaSourceProxy)(object)sp.GetRequiredService<IMediaSourceManager>()).Inner;
     var beforeDispose = inner.DisposeCount;
     sp.Dispose();
     Check(beforeDispose == 0 && inner.DisposeCount == 1, $"disposing the provider disposes the wrapped inner once ({inner.DisposeCount})");
@@ -272,8 +275,8 @@ ServiceProvider BuildDecorated(Action<IServiceCollection>? after = null)
 
 using (var sp = BuildDecorated())
 {
-    var msm = (BabelfinMediaSourceManager)sp.GetRequiredService<IMediaSourceManager>();
-    var fake = (FakeInnerMediaSourceManager)msm.Inner;
+    var msm = sp.GetRequiredService<IMediaSourceManager>();
+    var fake = (FakeInnerMediaSourceManager)((BabelfinMediaSourceProxy)(object)msm).Inner;
     var stats = sp.GetRequiredService<DecoratorStats>();
     string Idx(MediaSourceInfo s) => $"{s.DefaultAudioStreamIndex}/{s.DefaultSubtitleStreamIndex}";
 
@@ -342,11 +345,13 @@ using (var sp = BuildDecorated())
     await msm.CloseLiveStream("live-42");
     Check(fake.Last("CloseLiveStream") is { } c6 && (string)c6.Args[0]! == "live-42", "forwards CloseLiveStream(id)");
 
-    var map = typeof(BabelfinMediaSourceManager).GetInterfaceMap(typeof(IMediaSourceManager));
-    var interfaceMembers = typeof(IMediaSourceManager).GetMembers().Length;
-    var missing = map.InterfaceMethods.Where((m, i) => map.TargetMethods[i].DeclaringType != typeof(BabelfinMediaSourceManager) || !map.TargetMethods[i].IsPublic).Select(m => m.Name).ToList();
-    Check(interfaceMembers == map.InterfaceMethods.Length && missing.Count == 0,
-        $"decorator declares a public method for all {map.InterfaceMethods.Length} IMediaSourceManager members ({interfaceMembers} members by reflection){(missing.Count > 0 ? " missing: " + string.Join(", ", missing) : string.Empty)}");
+    // Jellyfin rejects a whole plugin whose types don't match its interfaces; the wrapper's type is therefore built at runtime
+    // against the server's IMediaSourceManager, and no plugin type implements the interface itself.
+    var implementing = typeof(BfPlugin).Assembly.GetTypes().Where(t => typeof(IMediaSourceManager).IsAssignableFrom(t)).Select(t => t.FullName).ToList();
+    Check(implementing.Count == 0 && msm.GetType().Assembly.IsDynamic && msm.GetType().IsSubclassOf(typeof(BabelfinMediaSourceProxy)),
+        $"no plugin type implements IMediaSourceManager{(implementing.Count > 0 ? " (found " + string.Join(", ", implementing) + ")" : string.Empty)}; the wrapper is a runtime-built {msm.GetType().Name} from {msm.GetType().Assembly.GetName().Name}");
+    var opened = await msm.OpenLiveStream(new LiveStreamRequest { UserId = viewerOne.Id, ItemId = slvId }, CancellationToken.None);
+    Check(opened is null && fake.Last("OpenLiveStream") is { } c7 && c7.Args[0] is LiveStreamRequest, "forwards OpenLiveStream(request) and returns the inner response (null here) unchanged");
 }
 
 using (var sp = BuildDecorated(s => s.AddSingleton<ITrackDecider, ThrowingDecider>()))
@@ -478,7 +483,7 @@ async Task<Resp> Send(TestHost h, HttpMethod method, string url, Dictionary<stri
     return new Resp((int)res.StatusCode, all, bytes);
 }
 
-const string Tag = "<script src=\"/Babelfin/client.js?v=0.20.0.0\" defer></script>";
+const string Tag = "<script src=\"/Babelfin/client.js?v=0.21.0.0\" defer></script>";
 int Count(string text, string what) => Regex.Matches(text, Regex.Escape(what)).Count;
 
 foreach (var variant in new[] { "plain", "companion-after", "companion-before" })
@@ -546,10 +551,10 @@ foreach (var variant in new[] { "plain", "companion-after", "companion-before" }
     var hb = await StartAsync(variant, baseUrl: "jellyfin/");
     var rb = await Send(hb, HttpMethod.Get, "/jellyfin/web/");
     Save($"{variant}_baseurl.html", rb.Body);
-    Check(rb.Status == 200 && Count(rb.Text, "<script src=\"/jellyfin/Babelfin/client.js?v=0.20.0.0\" defer></script>") == 1 && (!withCompanion || rb.Text.Contains("<!-- Companion -->")),
+    Check(rb.Status == 200 && Count(rb.Text, "<script src=\"/jellyfin/Babelfin/client.js?v=0.21.0.0\" defer></script>") == 1 && (!withCompanion || rb.Text.Contains("<!-- Companion -->")),
         $"[{variant}] base URL: /jellyfin/web/ injected with /jellyfin/Babelfin/client.js");
     Check((await Send(hb, HttpMethod.Get, "/web/")).Status == 404, $"[{variant}] base URL: bare /web/ left alone (404)");
-    Check((await Send(hb, HttpMethod.Get, "/jellyfin/Babelfin/client.js?v=0.20.0.0")).Status == 200, $"[{variant}] base URL: script served at /jellyfin/Babelfin/client.js");
+    Check((await Send(hb, HttpMethod.Get, "/jellyfin/Babelfin/client.js?v=0.21.0.0")).Status == 200, $"[{variant}] base URL: script served at /jellyfin/Babelfin/client.js");
     await hb.DisposeAsync();
 
     // Web client not hosted / HTTPS required
@@ -572,15 +577,15 @@ Section("C. Controller");
     var user = new Dictionary<string, string> { ["X-Fake-User"] = viewerOne.Id.ToString("N") };
     var admin = new Dictionary<string, string> { ["X-Fake-User"] = viewerOne.Id.ToString("N"), ["X-Fake-Admin"] = "1" };
 
-    var js = await Send(h, HttpMethod.Get, "/Babelfin/client.js?v=0.20.0.0");
+    var js = await Send(h, HttpMethod.Get, "/Babelfin/client.js?v=0.21.0.0");
     Save("client.js", js.Body);
     Check(js.Status == 200 && js.H("Content-Type").StartsWith("text/javascript") && js.Text.Contains("jellyfin_credentials")
-        && js.H("Cache-Control").Contains("immutable") && js.H("Cache-Control").Contains("max-age=31536000"), $"GET /Babelfin/client.js?v=0.20.0.0: 200 text/javascript, immutable ({js.H("Cache-Control")})");
+        && js.H("Cache-Control").Contains("immutable") && js.H("Cache-Control").Contains("max-age=31536000"), $"GET /Babelfin/client.js?v=0.21.0.0: 200 text/javascript, immutable ({js.H("Cache-Control")})");
     var jsNoV = await Send(h, HttpMethod.Get, "/Babelfin/client.js");
     Check(jsNoV.Status == 200 && jsNoV.H("Cache-Control") == "no-cache", $"GET /Babelfin/client.js without v: no-cache ({jsNoV.H("Cache-Control")})");
-    var js304 = await Send(h, HttpMethod.Get, "/Babelfin/client.js?v=0.20.0.0", new() { ["If-None-Match"] = js.H("ETag") });
+    var js304 = await Send(h, HttpMethod.Get, "/Babelfin/client.js?v=0.21.0.0", new() { ["If-None-Match"] = js.H("ETag") });
     Check(js304.Status == 304 && js304.Body.Length == 0, $"client.js 304 on matching ETag {js.H("ETag")}");
-    var jsBr = await Send(h, HttpMethod.Get, "/Babelfin/client.js?v=0.20.0.0", new() { ["Accept-Encoding"] = "br" });
+    var jsBr = await Send(h, HttpMethod.Get, "/Babelfin/client.js?v=0.21.0.0", new() { ["Accept-Encoding"] = "br" });
     Check(jsBr.H("Content-Encoding") == "br" && Decode(jsBr.Body, "br").SequenceEqual(js.Body), "client.js brotli decodes to the same script");
 
     var appPage = await Send(h, HttpMethod.Get, "/Babelfin/app");
@@ -591,7 +596,7 @@ Section("C. Controller");
     var ping = await Send(h, HttpMethod.Get, "/Babelfin/Ping", user);
     Save("ping.json", ping.Body);
     Check(ping401.Status == 401, $"GET /Babelfin/Ping without a user: 401 ({ping401.Status})");
-    Check(ping.Status == 200 && ping.Text.Contains("\"wrapped\":true") && ping.Text.Contains("\"version\":\"0.20.0.0\""), "GET /Babelfin/Ping signed in: 200 " + ping.Text);
+    Check(ping.Status == 200 && ping.Text.Contains("\"wrapped\":true") && ping.Text.Contains("\"version\":\"0.21.0.0\""), "GET /Babelfin/Ping signed in: 200 " + ping.Text);
 
     SetConfig("jpn", "eng");
     var explain = await Send(h, HttpMethod.Get, $"/Babelfin/Me/Explain?itemId={slvId:N}", user);
@@ -617,6 +622,9 @@ Section("C. Controller");
         && new[] { "playbackCalls", "setDefaultsCalls", "dryRunDecisions", "passedThrough", "errors", "decisionsCached" }.All(k => st.TryGetProperty(k, out _))
         && !st.TryGetProperty("lastUpgradeNote", out _) && st.GetProperty("personFiles").GetInt32() >= 1 && st.GetProperty("unknownAppMode").GetString() == "Trust",
         "GET /Babelfin/Admin/Status as admin: 200 with counters " + status.Text);
+    // The stand-in request body is typed like Jellyfin's, so the startup contract probe finds every member it checks.
+    var contractProblems = ContractProbe.Run(h.App.Services, h.Stats, NullLogger.Instance);
+    Check(contractProblems.Count == 0, $"ContractProbe.Run on the host: no contract problem ({string.Join("; ", contractProblems)})");
 
     // ── Action filter on POST /Items/{id}/PlaybackInfo ──
     Section("C. PlaybackInfo action filter");
@@ -2472,7 +2480,9 @@ public class PlaybackInfoDto
     public int? SubtitleStreamIndex { get; set; }
     public string? MediaSourceId { get; set; }
     public Guid? UserId { get; set; }
-    public object? DeviceProfile { get; set; }
+    public MediaBrowser.Model.Dlna.DeviceProfile? DeviceProfile { get; set; }
+    public int? MaxStreamingBitrate { get; set; }
+    public bool? EnableDirectPlay { get; set; }
 }
 
 static class Fx
@@ -2623,18 +2633,17 @@ public class FakeUserManager : DispatchProxy
         => targetMethod!.Name switch
         {
             "GetUserById" => Users.FirstOrDefault(u => u.Id == (Guid)args![0]!),
+            "GetUserDto" => JellyfinUserModel.Dto((User)args![0]!),
             "GetUsers" => Users.AsEnumerable(),
             "GetUsersIds" => Users.Select(u => u.Id),
             "UpdateConfigurationAsync" => UpdateConfiguration((Guid)args![0]!, (UserConfiguration)args[1]!),
             _ => throw new NotSupportedException("FakeUserManager." + targetMethod.Name),
         };
 
-    // Only the two remember flags are applied: the part of a user's configuration Babelfin changes (and puts back).
+    // Every field is applied, as Jellyfin's UserManager does, so a setting Babelfin's write dropped would show.
     private Task UpdateConfiguration(Guid userId, UserConfiguration config)
     {
-        var user = Users.First(u => u.Id == userId);
-        user.RememberAudioSelections = config.RememberAudioSelections;
-        user.RememberSubtitleSelections = config.RememberSubtitleSelections;
+        JellyfinUserModel.Apply(Users.First(u => u.Id == userId), config);
         return Task.CompletedTask;
     }
 }
@@ -2733,6 +2742,10 @@ public class FakeLibraryManager : DispatchProxy
 
                 return result;
             }
+
+            case "get_IsScanRunning":
+                // The missing-titles report asks Jellyfin's own scan flag; no scan runs in the harness.
+                return false;
 
             case "GetVirtualFolders":
                 return Folders.Select(f => new VirtualFolderInfo { Name = f.Name, ItemId = f.Id.ToString("N"), CollectionType = f.CollectionType is null ? null : (MediaBrowser.Model.Entities.CollectionTypeOptions?)Enum.Parse<MediaBrowser.Model.Entities.CollectionTypeOptions>(f.CollectionType.Value.ToString(), true), Locations = Array.Empty<string>() }).ToList();

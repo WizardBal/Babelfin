@@ -1,6 +1,6 @@
 # Security
 
-Babelfin is beta software. Use the latest beta with a supported Jellyfin server and keep backups. Native applications and physical devices have not all been verified; the README identifies the tested paths.
+Babelfin is beta software. Only the latest published release (currently a beta) receives fixes, so use it with a supported Jellyfin server and keep backups. Native applications and physical devices have not all been verified; the README identifies the tested paths.
 
 ## Report a vulnerability privately
 

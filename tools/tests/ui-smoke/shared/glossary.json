@@ -1,0 +1,99 @@
+{
+  "_about": "Required terms for concepts where a wrong word changes the meaning. A string whose English matches a concept's pattern must contain one of the locale's terms (case-insensitive substring; several terms only for grammatical forms). pt and zh are checked with the rules of the files they mirror.",
+  "aliases": {
+    "pt": "pt-PT",
+    "zh": "zh-Hans"
+  },
+  "concepts": {
+    "library": {
+      "english": "\\blibrar(?:y|ies)\\b",
+      "terms": {
+        "de": ["Mediathek"],
+        "es": ["bibliotec"],
+        "fr": ["bibliothèque"],
+        "it": ["librer"],
+        "ja": ["ライブラリ"],
+        "ko": ["라이브러리"],
+        "nl": ["bibliothe"],
+        "pl": ["bibliotek", "bibliotec"],
+        "pt-BR": ["bibliotec"],
+        "pt-PT": ["bibliotec"],
+        "ru": ["библиотек"],
+        "zh-Hans": ["媒体库"],
+        "zh-Hant": ["媒體庫"]
+      }
+    },
+    "collection": {
+      "english": "\\bcollections?\\b",
+      "terms": {
+        "de": ["Sammlung"],
+        "es": ["colecci"],
+        "fr": ["collection"],
+        "it": ["raccolt"],
+        "ja": ["コレクション"],
+        "ko": ["컬렉션"],
+        "nl": ["collectie"],
+        "pl": ["kolekcj"],
+        "pt-BR": ["coleç"],
+        "pt-PT": ["coleç"],
+        "ru": ["коллекци"],
+        "zh-Hans": ["合集"],
+        "zh-Hant": ["合集"]
+      }
+    },
+    "embedded": {
+      "english": "\\bembedded\\b",
+      "terms": {
+        "de": ["eingebettet"],
+        "es": ["integrad"],
+        "fr": ["intégr"],
+        "it": ["incorporat"],
+        "ja": ["埋め込み"],
+        "ko": ["내장"],
+        "nl": ["ingesloten"],
+        "pl": ["wbudowan"],
+        "pt-BR": ["embutid"],
+        "pt-PT": ["incorporad"],
+        "ru": ["встроенн"],
+        "zh-Hans": ["内封"],
+        "zh-Hant": ["內建"]
+      }
+    },
+    "burned-in": {
+      "english": "\\bburned-in\\b",
+      "terms": {
+        "de": ["eingebrannt"],
+        "es": ["incrustad"],
+        "fr": ["incrusté"],
+        "it": ["impress"],
+        "ja": ["焼き付け"],
+        "ko": ["하드코딩"],
+        "nl": ["ingebrand"],
+        "pl": ["wtopion"],
+        "pt-BR": ["gravadas na imagem"],
+        "pt-PT": ["gravadas na imagem"],
+        "ru": ["вшит"],
+        "zh-Hans": ["内嵌硬字幕"],
+        "zh-Hant": ["內嵌硬字幕"]
+      }
+    },
+    "signs and songs": {
+      "english": "\\bsigns and songs\\b",
+      "terms": {
+        "de": ["Signs & Songs"],
+        "es": ["carteles y canciones"],
+        "fr": ["panneaux et chansons"],
+        "it": ["cartelli e canzoni"],
+        "ja": ["看板・歌詞"],
+        "ko": ["화면 글자·가사"],
+        "nl": ["signs & songs"],
+        "pl": ["plansze i piosenki", "plansz i piosenek"],
+        "pt-BR": ["letreiros e músicas"],
+        "pt-PT": ["letreiros e canções"],
+        "ru": ["надписи и песни", "надписей и песен"],
+        "zh-Hans": ["画面文字和歌词"],
+        "zh-Hant": ["畫面文字和歌詞"]
+      }
+    }
+  }
+}

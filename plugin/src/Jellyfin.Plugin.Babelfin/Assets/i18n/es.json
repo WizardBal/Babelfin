@@ -260,8 +260,12 @@
   "api.empty-import": "El archivo no contiene ajustes para importar.",
   "api.invalid-import": "El formato o la estructura de la importación no son válidos. Revisa el archivo.",
   "api.invalid-override-scope": "Configura las preferencias de biblioteca en Ajustes.",
-  "api.invalid-override-target": "Elige una serie, temporada, película o vídeo que admita un ajuste específico.",
+  "api.invalid-override-target": "Elige una serie, temporada, película o vídeo que admita una excepción.",
   "api.invalid-collection-target": "Elige una colección y un título que pertenezca a ella.",
   "api.burned-in-limit": "Se alcanzó el límite de 200 marcas de subtítulos incrustados.",
-  "api.override-limit": "Se alcanzó el límite de 500 ajustes específicos."
+  "api.override-limit": "Se alcanzó el límite de 500 excepciones.",
+  "api.request-too-large": "El archivo o la solicitud es demasiado grande.",
+  "api.request-failed": "No se pudo procesar la solicitud. Inténtalo de nuevo.",
+  "warning.remember-flags-not-changed": "Tus ajustes se guardaron, pero no se pudieron cambiar los ajustes de pistas «basados en el elemento anterior» del propio Jellyfin. Babelfin lo volverá a intentar la próxima vez que guardes.",
+  "warning.remember-flags-not-restored": "Tus ajustes se guardaron, pero no se pudieron restaurar los ajustes de pistas «basados en el elemento anterior» del propio Jellyfin. Babelfin lo volverá a intentar la próxima vez que guardes."
 }

@@ -1,0 +1,981 @@
+{
+  "totals": {
+    "files": 121,
+    "lines": 11937,
+    "covered_lines": 10625,
+    "uncovered_lines": 1312,
+    "branches": 9928,
+    "covered_branches": 8171,
+    "uncovered_branches": 1757
+  },
+  "files": {
+    "plugin/src/Jellyfin.Plugin.Babelfin/Activity/ActivityLog.cs": {
+      "lines": 36,
+      "covered_lines": 34,
+      "uncovered_lines": 2,
+      "branches": 40,
+      "covered_branches": 38,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Admin/Coverage.cs": {
+      "lines": 157,
+      "covered_lines": 156,
+      "uncovered_lines": 1,
+      "branches": 180,
+      "covered_branches": 161,
+      "uncovered_branches": 19
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Admin/Simulator.cs": {
+      "lines": 189,
+      "covered_lines": 114,
+      "uncovered_lines": 75,
+      "branches": 116,
+      "covered_branches": 56,
+      "uncovered_branches": 60
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/AdminController.Diagnostics.cs": {
+      "lines": 38,
+      "covered_lines": 14,
+      "uncovered_lines": 24,
+      "branches": 52,
+      "covered_branches": 16,
+      "uncovered_branches": 36
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/AdminController.ImportExport.cs": {
+      "lines": 195,
+      "covered_lines": 173,
+      "uncovered_lines": 22,
+      "branches": 120,
+      "covered_branches": 97,
+      "uncovered_branches": 23
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/AdminController.People.cs": {
+      "lines": 164,
+      "covered_lines": 102,
+      "uncovered_lines": 62,
+      "branches": 126,
+      "covered_branches": 42,
+      "uncovered_branches": 84
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/AdminController.cs": {
+      "lines": 84,
+      "covered_lines": 74,
+      "uncovered_lines": 10,
+      "branches": 54,
+      "covered_branches": 43,
+      "uncovered_branches": 11
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/ApiDtos.cs": {
+      "lines": 82,
+      "covered_lines": 70,
+      "uncovered_lines": 12,
+      "branches": 16,
+      "covered_branches": 2,
+      "uncovered_branches": 14
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/AssetsController.cs": {
+      "lines": 37,
+      "covered_lines": 31,
+      "uncovered_lines": 6,
+      "branches": 16,
+      "covered_branches": 9,
+      "uncovered_branches": 7
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/BabelfinController.cs": {
+      "lines": 202,
+      "covered_lines": 144,
+      "uncovered_lines": 58,
+      "branches": 206,
+      "covered_branches": 88,
+      "uncovered_branches": 118
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/ChoiceStatusController.cs": {
+      "lines": 71,
+      "covered_lines": 69,
+      "uncovered_lines": 2,
+      "branches": 146,
+      "covered_branches": 119,
+      "uncovered_branches": 27
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/ClaimsHelper.cs": {
+      "lines": 5,
+      "covered_lines": 5,
+      "uncovered_lines": 0,
+      "branches": 8,
+      "covered_branches": 8,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/ImportExport.cs": {
+      "lines": 237,
+      "covered_lines": 227,
+      "uncovered_lines": 10,
+      "branches": 120,
+      "covered_branches": 108,
+      "uncovered_branches": 12
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/ImportFileFormat.cs": {
+      "lines": 27,
+      "covered_lines": 22,
+      "uncovered_lines": 5,
+      "branches": 18,
+      "covered_branches": 17,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/ImportStructure.cs": {
+      "lines": 25,
+      "covered_lines": 25,
+      "uncovered_lines": 0,
+      "branches": 36,
+      "covered_branches": 36,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/LanguagesController.cs": {
+      "lines": 25,
+      "covered_lines": 0,
+      "uncovered_lines": 25,
+      "branches": 14,
+      "covered_branches": 0,
+      "uncovered_branches": 14
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/LibraryQueries.cs": {
+      "lines": 4,
+      "covered_lines": 4,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/LibraryUnavailableException.cs": {
+      "lines": 1,
+      "covered_lines": 1,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/MeController.cs": {
+      "lines": 367,
+      "covered_lines": 243,
+      "uncovered_lines": 124,
+      "branches": 259,
+      "covered_branches": 103,
+      "uncovered_branches": 156
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/MigrationController.cs": {
+      "lines": 32,
+      "covered_lines": 31,
+      "uncovered_lines": 1,
+      "branches": 32,
+      "covered_branches": 27,
+      "uncovered_branches": 5
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/OverrideSummaries.cs": {
+      "lines": 44,
+      "covered_lines": 42,
+      "uncovered_lines": 2,
+      "branches": 56,
+      "covered_branches": 49,
+      "uncovered_branches": 7
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/OverrideTargets.cs": {
+      "lines": 28,
+      "covered_lines": 21,
+      "uncovered_lines": 7,
+      "branches": 50,
+      "covered_branches": 44,
+      "uncovered_branches": 6
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/PersonDocuments.cs": {
+      "lines": 240,
+      "covered_lines": 206,
+      "uncovered_lines": 34,
+      "branches": 262,
+      "covered_branches": 210,
+      "uncovered_branches": 52
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/PersonLookups.cs": {
+      "lines": 49,
+      "covered_lines": 48,
+      "uncovered_lines": 1,
+      "branches": 32,
+      "covered_branches": 26,
+      "uncovered_branches": 6
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/PersonSettingsSave.cs": {
+      "lines": 49,
+      "covered_lines": 46,
+      "uncovered_lines": 3,
+      "branches": 58,
+      "covered_branches": 48,
+      "uncovered_branches": 10
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/PersonStorageAccess.cs": {
+      "lines": 20,
+      "covered_lines": 17,
+      "uncovered_lines": 3,
+      "branches": 28,
+      "covered_branches": 24,
+      "uncovered_branches": 4
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/PersonStorageConflictException.cs": {
+      "lines": 2,
+      "covered_lines": 2,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/PlaybackInfoFilter.cs": {
+      "lines": 745,
+      "covered_lines": 707,
+      "uncovered_lines": 38,
+      "branches": 796,
+      "covered_branches": 694,
+      "uncovered_branches": 102
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/SettingsConflictException.cs": {
+      "lines": 2,
+      "covered_lines": 2,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/SettingsIntent.cs": {
+      "lines": 171,
+      "covered_lines": 168,
+      "uncovered_lines": 3,
+      "branches": 280,
+      "covered_branches": 239,
+      "uncovered_branches": 41
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/SettingsUpdateRequest.cs": {
+      "lines": 23,
+      "covered_lines": 20,
+      "uncovered_lines": 3,
+      "branches": 26,
+      "covered_branches": 23,
+      "uncovered_branches": 3
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/SettingsValidationException.cs": {
+      "lines": 2,
+      "covered_lines": 2,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/SettingsValidator.cs": {
+      "lines": 372,
+      "covered_lines": 339,
+      "uncovered_lines": 33,
+      "branches": 288,
+      "covered_branches": 229,
+      "uncovered_branches": 59
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/SimulateController.cs": {
+      "lines": 60,
+      "covered_lines": 20,
+      "uncovered_lines": 40,
+      "branches": 32,
+      "covered_branches": 11,
+      "uncovered_branches": 21
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/StorageApiErrorsAttribute.cs": {
+      "lines": 30,
+      "covered_lines": 24,
+      "uncovered_lines": 6,
+      "branches": 32,
+      "covered_branches": 24,
+      "uncovered_branches": 8
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Api/TableDefaults.cs": {
+      "lines": 44,
+      "covered_lines": 43,
+      "uncovered_lines": 1,
+      "branches": 22,
+      "covered_branches": 20,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Compat/CompatibilityWriter.cs": {
+      "lines": 302,
+      "covered_lines": 282,
+      "uncovered_lines": 20,
+      "branches": 162,
+      "covered_branches": 138,
+      "uncovered_branches": 24
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Compat/RememberFlags.cs": {
+      "lines": 169,
+      "covered_lines": 156,
+      "uncovered_lines": 13,
+      "branches": 84,
+      "covered_branches": 69,
+      "uncovered_branches": 15
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Configuration/PluginConfiguration.Apps.cs": {
+      "lines": 23,
+      "covered_lines": 23,
+      "uncovered_lines": 0,
+      "branches": 36,
+      "covered_branches": 33,
+      "uncovered_branches": 3
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Configuration/PluginConfiguration.Retired.cs": {
+      "lines": 59,
+      "covered_lines": 59,
+      "uncovered_lines": 0,
+      "branches": 54,
+      "covered_branches": 41,
+      "uncovered_branches": 13
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Configuration/PluginConfiguration.cs": {
+      "lines": 198,
+      "covered_lines": 193,
+      "uncovered_lines": 5,
+      "branches": 120,
+      "covered_branches": 88,
+      "uncovered_branches": 32
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/DeviceCapabilityProbe.cs": {
+      "lines": 141,
+      "covered_lines": 141,
+      "uncovered_lines": 0,
+      "branches": 182,
+      "covered_branches": 176,
+      "uncovered_branches": 6
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/EngineServices.cs": {
+      "lines": 50,
+      "covered_lines": 49,
+      "uncovered_lines": 1,
+      "branches": 42,
+      "covered_branches": 38,
+      "uncovered_branches": 4
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/EngineTrackDecider.cs": {
+      "lines": 113,
+      "covered_lines": 109,
+      "uncovered_lines": 4,
+      "branches": 106,
+      "covered_branches": 94,
+      "uncovered_branches": 12
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/LazyTrackDecider.cs": {
+      "lines": 24,
+      "covered_lines": 24,
+      "uncovered_lines": 0,
+      "branches": 10,
+      "covered_branches": 8,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/NoTranscoderSupport.cs": {
+      "lines": 4,
+      "covered_lines": 4,
+      "uncovered_lines": 0,
+      "branches": 8,
+      "covered_branches": 4,
+      "uncovered_branches": 4
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/PlaybackDevice.cs": {
+      "lines": 42,
+      "covered_lines": 42,
+      "uncovered_lines": 0,
+      "branches": 18,
+      "covered_branches": 17,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/StreamMapper.cs": {
+      "lines": 99,
+      "covered_lines": 92,
+      "uncovered_lines": 7,
+      "branches": 114,
+      "covered_branches": 96,
+      "uncovered_branches": 18
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Decisions/TrackDecision.cs": {
+      "lines": 25,
+      "covered_lines": 22,
+      "uncovered_lines": 3,
+      "branches": 8,
+      "covered_branches": 8,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Classification/KeywordTables.cs": {
+      "lines": 67,
+      "covered_lines": 67,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Classification/Track.cs": {
+      "lines": 18,
+      "covered_lines": 18,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Classification/TrackClassifier.cs": {
+      "lines": 158,
+      "covered_lines": 157,
+      "uncovered_lines": 1,
+      "branches": 146,
+      "covered_branches": 143,
+      "uncovered_branches": 3
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/AliasTable.cs": {
+      "lines": 124,
+      "covered_lines": 124,
+      "uncovered_lines": 0,
+      "branches": 40,
+      "covered_branches": 40,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/IsoLanguages.Extra.cs": {
+      "lines": 44,
+      "covered_lines": 44,
+      "uncovered_lines": 0,
+      "branches": 10,
+      "covered_branches": 10,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/LanguageEntry.cs": {
+      "lines": 10,
+      "covered_lines": 10,
+      "uncovered_lines": 0,
+      "branches": 10,
+      "covered_branches": 10,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/LanguageTable.cs": {
+      "lines": 367,
+      "covered_lines": 361,
+      "uncovered_lines": 6,
+      "branches": 328,
+      "covered_branches": 310,
+      "uncovered_branches": 18
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/LanguageTag.cs": {
+      "lines": 23,
+      "covered_lines": 23,
+      "uncovered_lines": 0,
+      "branches": 22,
+      "covered_branches": 17,
+      "uncovered_branches": 5
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/TextMatcher.cs": {
+      "lines": 61,
+      "covered_lines": 60,
+      "uncovered_lines": 1,
+      "branches": 96,
+      "covered_branches": 93,
+      "uncovered_branches": 3
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Languages/VarietyKeywordTable.cs": {
+      "lines": 75,
+      "covered_lines": 75,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/ClassifiedTrackCache.cs": {
+      "lines": 26,
+      "covered_lines": 23,
+      "uncovered_lines": 3,
+      "branches": 16,
+      "covered_branches": 16,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/Decision.cs": {
+      "lines": 11,
+      "covered_lines": 11,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/ExplanationText.cs": {
+      "lines": 72,
+      "covered_lines": 72,
+      "uncovered_lines": 0,
+      "branches": 115,
+      "covered_branches": 114,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/ResolvedProfile.cs": {
+      "lines": 29,
+      "covered_lines": 29,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/SelectionInputs.cs": {
+      "lines": 22,
+      "covered_lines": 21,
+      "uncovered_lines": 1,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/TraceCodes.cs": {
+      "lines": 8,
+      "covered_lines": 8,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/TraceReasons.cs": {
+      "lines": 2,
+      "covered_lines": 2,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/TraceRecorder.cs": {
+      "lines": 197,
+      "covered_lines": 196,
+      "uncovered_lines": 1,
+      "branches": 58,
+      "covered_branches": 56,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/TraceText.cs": {
+      "lines": 163,
+      "covered_lines": 158,
+      "uncovered_lines": 5,
+      "branches": 129,
+      "covered_branches": 122,
+      "uncovered_branches": 7
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/TrackDescriptor.cs": {
+      "lines": 51,
+      "covered_lines": 51,
+      "uncovered_lines": 0,
+      "branches": 68,
+      "covered_branches": 67,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/TrackSelector.cs": {
+      "lines": 516,
+      "covered_lines": 509,
+      "uncovered_lines": 7,
+      "branches": 567,
+      "covered_branches": 542,
+      "uncovered_branches": 25
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Engine/Selection/VideoSubtitleSelector.cs": {
+      "lines": 29,
+      "covered_lines": 29,
+      "uncovered_lines": 0,
+      "branches": 46,
+      "covered_branches": 40,
+      "uncovered_branches": 6
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/BabelfinMediaSourceProxy.cs": {
+      "lines": 95,
+      "covered_lines": 94,
+      "uncovered_lines": 1,
+      "branches": 66,
+      "covered_branches": 59,
+      "uncovered_branches": 7
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/DecoratorStats.cs": {
+      "lines": 212,
+      "covered_lines": 194,
+      "uncovered_lines": 18,
+      "branches": 190,
+      "covered_branches": 171,
+      "uncovered_branches": 19
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/InterceptedMembers.cs": {
+      "lines": 50,
+      "covered_lines": 48,
+      "uncovered_lines": 2,
+      "branches": 40,
+      "covered_branches": 39,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/ItemContextBuilder.cs": {
+      "lines": 216,
+      "covered_lines": 200,
+      "uncovered_lines": 16,
+      "branches": 236,
+      "covered_branches": 198,
+      "uncovered_branches": 38
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/LibraryFacts.cs": {
+      "lines": 148,
+      "covered_lines": 0,
+      "uncovered_lines": 148,
+      "branches": 66,
+      "covered_branches": 0,
+      "uncovered_branches": 66
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/LibraryFactsCalculator.cs": {
+      "lines": 48,
+      "covered_lines": 48,
+      "uncovered_lines": 0,
+      "branches": 42,
+      "covered_branches": 39,
+      "uncovered_branches": 3
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/LibraryFactsTask.cs": {
+      "lines": 14,
+      "covered_lines": 0,
+      "uncovered_lines": 14,
+      "branches": 2,
+      "covered_branches": 0,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/MediaSourceChain.cs": {
+      "lines": 16,
+      "covered_lines": 14,
+      "uncovered_lines": 2,
+      "branches": 16,
+      "covered_branches": 16,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/OverridePruneTask.cs": {
+      "lines": 62,
+      "covered_lines": 51,
+      "uncovered_lines": 11,
+      "branches": 24,
+      "covered_branches": 22,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Library/TrackChoiceApplier.cs": {
+      "lines": 108,
+      "covered_lines": 95,
+      "uncovered_lines": 13,
+      "branches": 94,
+      "covered_branches": 80,
+      "uncovered_branches": 14
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/PlayRegistry.cs": {
+      "lines": 281,
+      "covered_lines": 280,
+      "uncovered_lines": 1,
+      "branches": 174,
+      "covered_branches": 161,
+      "uncovered_branches": 13
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/PlayStreamState.cs": {
+      "lines": 62,
+      "covered_lines": 62,
+      "uncovered_lines": 0,
+      "branches": 34,
+      "covered_branches": 32,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/PlayStreams.cs": {
+      "lines": 34,
+      "covered_lines": 34,
+      "uncovered_lines": 0,
+      "branches": 20,
+      "covered_branches": 20,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/PlaybackMonitor.cs": {
+      "lines": 481,
+      "covered_lines": 439,
+      "uncovered_lines": 42,
+      "branches": 616,
+      "covered_branches": 541,
+      "uncovered_branches": 75
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/TrackChangeRecorder.cs": {
+      "lines": 177,
+      "covered_lines": 173,
+      "uncovered_lines": 4,
+      "branches": 178,
+      "covered_branches": 164,
+      "uncovered_branches": 14
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/TrackComparer.cs": {
+      "lines": 9,
+      "covered_lines": 9,
+      "uncovered_lines": 0,
+      "branches": 12,
+      "covered_branches": 12,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Playback/TrackIndices.cs": {
+      "lines": 3,
+      "covered_lines": 3,
+      "uncovered_lines": 0,
+      "branches": 12,
+      "covered_branches": 12,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Plugin.cs": {
+      "lines": 142,
+      "covered_lines": 114,
+      "uncovered_lines": 28,
+      "branches": 88,
+      "covered_branches": 72,
+      "uncovered_branches": 16
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Resolution/CachedProfileResolver.cs": {
+      "lines": 95,
+      "covered_lines": 87,
+      "uncovered_lines": 8,
+      "branches": 78,
+      "covered_branches": 55,
+      "uncovered_branches": 23
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Resolution/ProfileResolver.cs": {
+      "lines": 231,
+      "covered_lines": 225,
+      "uncovered_lines": 6,
+      "branches": 270,
+      "covered_branches": 241,
+      "uncovered_branches": 29
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Resolution/RuleMatcher.cs": {
+      "lines": 10,
+      "covered_lines": 10,
+      "uncovered_lines": 0,
+      "branches": 12,
+      "covered_branches": 12,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Resolution/StarterRules.cs": {
+      "lines": 69,
+      "covered_lines": 69,
+      "uncovered_lines": 0,
+      "branches": 52,
+      "covered_branches": 50,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Seeding/NewUserTemplateConsumer.cs": {
+      "lines": 39,
+      "covered_lines": 37,
+      "uncovered_lines": 2,
+      "branches": 18,
+      "covered_branches": 12,
+      "uncovered_branches": 6
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Seeding/PersonSeeder.cs": {
+      "lines": 75,
+      "covered_lines": 75,
+      "uncovered_lines": 0,
+      "branches": 34,
+      "covered_branches": 33,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/AdminOnlyFields.cs": {
+      "lines": 8,
+      "covered_lines": 8,
+      "uncovered_lines": 0,
+      "branches": 6,
+      "covered_branches": 6,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/BabelfinJson.cs": {
+      "lines": 9,
+      "covered_lines": 9,
+      "uncovered_lines": 0,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/Contracts.cs": {
+      "lines": 33,
+      "covered_lines": 20,
+      "uncovered_lines": 13,
+      "branches": 0,
+      "covered_branches": 0,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/ExplicitPersonUpdates.cs": {
+      "lines": 1,
+      "covered_lines": 1,
+      "uncovered_lines": 0,
+      "branches": 2,
+      "covered_branches": 2,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/ItemContext.cs": {
+      "lines": 34,
+      "covered_lines": 31,
+      "uncovered_lines": 3,
+      "branches": 2,
+      "covered_branches": 2,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/OverrideEdits.cs": {
+      "lines": 26,
+      "covered_lines": 26,
+      "uncovered_lines": 0,
+      "branches": 44,
+      "covered_branches": 43,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/PersonMigrations.cs": {
+      "lines": 155,
+      "covered_lines": 155,
+      "uncovered_lines": 0,
+      "branches": 176,
+      "covered_branches": 158,
+      "uncovered_branches": 18
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/PersonSettings.cs": {
+      "lines": 173,
+      "covered_lines": 167,
+      "uncovered_lines": 6,
+      "branches": 56,
+      "covered_branches": 48,
+      "uncovered_branches": 8
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/SettingsLayer.cs": {
+      "lines": 98,
+      "covered_lines": 95,
+      "uncovered_lines": 3,
+      "branches": 186,
+      "covered_branches": 108,
+      "uncovered_branches": 78
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/SmartRule.cs": {
+      "lines": 23,
+      "covered_lines": 23,
+      "uncovered_lines": 0,
+      "branches": 2,
+      "covered_branches": 2,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Settings/TableModes.cs": {
+      "lines": 16,
+      "covered_lines": 16,
+      "uncovered_lines": 0,
+      "branches": 18,
+      "covered_branches": 16,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/AtomicJsonFile.cs": {
+      "lines": 152,
+      "covered_lines": 136,
+      "uncovered_lines": 16,
+      "branches": 42,
+      "covered_branches": 37,
+      "uncovered_branches": 5
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/BackupRetention.cs": {
+      "lines": 23,
+      "covered_lines": 14,
+      "uncovered_lines": 9,
+      "branches": 16,
+      "covered_branches": 8,
+      "uncovered_branches": 8
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/DirectorySync.cs": {
+      "lines": 51,
+      "covered_lines": 15,
+      "uncovered_lines": 36,
+      "branches": 52,
+      "covered_branches": 14,
+      "uncovered_branches": 38
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/MissingItemReporter.cs": {
+      "lines": 63,
+      "covered_lines": 60,
+      "uncovered_lines": 3,
+      "branches": 56,
+      "covered_branches": 44,
+      "uncovered_branches": 12
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/PersonStore.cs": {
+      "lines": 439,
+      "covered_lines": 404,
+      "uncovered_lines": 35,
+      "branches": 350,
+      "covered_branches": 300,
+      "uncovered_branches": 50
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/PersonStoreInventory.cs": {
+      "lines": 1,
+      "covered_lines": 1,
+      "uncovered_lines": 0,
+      "branches": 2,
+      "covered_branches": 2,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/PersonWriteActor.cs": {
+      "lines": 11,
+      "covered_lines": 11,
+      "uncovered_lines": 0,
+      "branches": 16,
+      "covered_branches": 15,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/PluginDisableCleanup.cs": {
+      "lines": 48,
+      "covered_lines": 35,
+      "uncovered_lines": 13,
+      "branches": 10,
+      "covered_branches": 10,
+      "uncovered_branches": 0
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Storage/UserDataLifecycle.cs": {
+      "lines": 43,
+      "covered_lines": 39,
+      "uncovered_lines": 4,
+      "branches": 28,
+      "covered_branches": 26,
+      "uncovered_branches": 2
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Web/BabelfinMiddleware.cs": {
+      "lines": 151,
+      "covered_lines": 128,
+      "uncovered_lines": 23,
+      "branches": 72,
+      "covered_branches": 58,
+      "uncovered_branches": 14
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Web/BabelfinStartupFilter.cs": {
+      "lines": 148,
+      "covered_lines": 99,
+      "uncovered_lines": 49,
+      "branches": 78,
+      "covered_branches": 48,
+      "uncovered_branches": 30
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Web/ContractProbe.cs": {
+      "lines": 89,
+      "covered_lines": 77,
+      "uncovered_lines": 12,
+      "branches": 52,
+      "covered_branches": 51,
+      "uncovered_branches": 1
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Web/HostSettings.cs": {
+      "lines": 52,
+      "covered_lines": 45,
+      "uncovered_lines": 7,
+      "branches": 36,
+      "covered_branches": 24,
+      "uncovered_branches": 12
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Web/ResponseWriter.cs": {
+      "lines": 91,
+      "covered_lines": 91,
+      "uncovered_lines": 0,
+      "branches": 82,
+      "covered_branches": 77,
+      "uncovered_branches": 5
+    },
+    "plugin/src/Jellyfin.Plugin.Babelfin/Web/ServiceRegistrator.cs": {
+      "lines": 141,
+      "covered_lines": 68,
+      "uncovered_lines": 73,
+      "branches": 54,
+      "covered_branches": 30,
+      "uncovered_branches": 24
+    }
+  }
+}

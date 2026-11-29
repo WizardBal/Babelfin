@@ -237,7 +237,7 @@
   "conflict.reload": "Ricarica",
   "conflict.keep": "Mantieni le mie",
   "api.invalid-settings": "Controlla le impostazioni e riprova.",
-  "api.library-unavailable": "La raccolta non è disponibile. Riprova più tardi.",
+  "api.library-unavailable": "La libreria non è disponibile. Riprova più tardi.",
   "api.storage-unavailable": "L’archivio delle impostazioni non è disponibile. Riprova più tardi.",
   "api.newer-format": "Queste impostazioni usano un formato più recente. Aggiorna prima Babelfin.",
   "api.account-recreated": "Questo account è stato ricreato. Ricarica prima di salvare.",
@@ -259,9 +259,13 @@
   "api.simulation-busy": "È già in corso una verifica del titolo. Riprova più tardi.",
   "api.empty-import": "Il file non contiene impostazioni da importare.",
   "api.invalid-import": "Il formato o la struttura dell’importazione non sono validi. Controlla il file.",
-  "api.invalid-override-scope": "Imposta le preferenze della raccolta nelle Impostazioni.",
-  "api.invalid-override-target": "Scegli una serie, stagione, un film o un video che supporti una preferenza specifica.",
-  "api.invalid-collection-target": "Scegli una collezione e un titolo che ne faccia parte.",
+  "api.invalid-override-scope": "Imposta le preferenze della libreria nelle Impostazioni.",
+  "api.invalid-override-target": "Scegli una serie, una stagione, un film o un video che supporti un'eccezione.",
+  "api.invalid-collection-target": "Scegli una raccolta e un titolo che ne faccia parte.",
   "api.burned-in-limit": "È stato raggiunto il limite di 200 indicazioni di sottotitoli impressi.",
-  "api.override-limit": "È stato raggiunto il limite di 500 preferenze specifiche."
+  "api.override-limit": "È stato raggiunto il limite di 500 eccezioni.",
+  "api.request-too-large": "Il file o la richiesta è troppo grande.",
+  "api.request-failed": "Impossibile elaborare la richiesta. Riprova.",
+  "warning.remember-flags-not-changed": "Le impostazioni sono state salvate, ma non è stato possibile modificare le impostazioni delle tracce «sulla base dell'elemento precedente» di Jellyfin. Babelfin riproverà al prossimo salvataggio.",
+  "warning.remember-flags-not-restored": "Le impostazioni sono state salvate, ma non è stato possibile ripristinare le impostazioni delle tracce «sulla base dell'elemento precedente» di Jellyfin. Babelfin riproverà al prossimo salvataggio."
 }

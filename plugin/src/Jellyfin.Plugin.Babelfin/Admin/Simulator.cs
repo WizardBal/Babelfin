@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
@@ -13,6 +14,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Model.Dto;
 using Microsoft.Extensions.Logging;
 using JellyfinUser = Jellyfin.Database.Implementations.Entities.User;
 
@@ -39,6 +41,7 @@ public sealed class SimulationJob : IDisposable
         RootId = rootId;
         RootName = rootName;
         StartedAt = startedAt;
+        Token = _cancel.Token;
     }
 
     /// <summary>Gets the job id.</summary>
@@ -90,7 +93,7 @@ public sealed class SimulationJob : IDisposable
     /// <summary>Gets the rows (empty until the job is done; the partial rows of a cancelled job are kept).</summary>
     public IReadOnlyList<CoverageRow> Rows => _rows;
 
-    internal CancellationToken Token => _cancel.Token;
+    internal CancellationToken Token { get; }
 
     /// <summary>Asks the job to stop; it stops before the next item.</summary>
     public void Cancel()
@@ -144,6 +147,8 @@ public sealed class Simulator : IDisposable
     public const int MaxItems = 100_000;
 
     private const int MaxJobsKept = 20;
+
+    private static int _staticSourcesChangedWarned;
 
     private readonly ILibraryManager _libraryManager;
     private readonly IUserManager _userManager;
@@ -247,7 +252,12 @@ public sealed class Simulator : IDisposable
             foreach (var job in _jobs.Values)
             {
                 job.Cancel();
+                job.Dispose();
             }
+
+            _running?.Dispose();
+            _running = null;
+            _jobs.Clear();
         }
 
     }
@@ -293,7 +303,22 @@ public sealed class Simulator : IDisposable
             var item = items[i];
             try
             {
-                var sources = _mediaSourceManager.GetStaticMediaSources(item, true, user);
+                IReadOnlyList<MediaSourceInfo>? sources;
+                try
+                {
+                    sources = StaticSources(item, user);
+                }
+                catch (Exception ex) when (ex is MissingMethodException || ex is MissingMemberException || ex is TypeLoadException)
+                {
+                    // Jellyfin changed the member: no sources, so no rows for this item, as for an item without media sources.
+                    if (Interlocked.Exchange(ref _staticSourcesChangedWarned, 1) == 0)
+                    {
+                        _logger.LogWarning(ex, "[Babelfin] Jellyfin changed IMediaSourceManager.GetStaticMediaSources; the simulator and the coverage report find no media sources until Babelfin is updated");
+                    }
+
+                    sources = null;
+                }
+
                 if (sources is not null)
                 {
                     var facts = Describe(item);
@@ -304,7 +329,7 @@ public sealed class Simulator : IDisposable
                             continue;
                         }
 
-                        var record = _stats.GetDecision(user.Id, item.Id, source.Id);
+                        var record = (_stats.DecisionFor(source) ?? _stats.GetDecision(user.Id, item.Id, source.Id))?.DeviceFreeView();
                         var original = Coverage.OriginalLanguageOf(record?.Decision?.Engine) ?? RawOriginalLanguage(item);
                         rows.Add(Coverage.BuildRow(facts, source, record, original, libraryUsualLanguage, languages));
                     }
@@ -319,6 +344,12 @@ public sealed class Simulator : IDisposable
             job?.SetProgress(5 + (int)(95L * (i + 1) / Math.Max(1, items.Count)));
         }
     }
+
+    // The call into Jellyfin's interface is bound when this method is compiled; kept apart so a member Jellyfin changed throws
+    // MissingMethodException at the caller's try instead of failing the whole walk.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IReadOnlyList<MediaSourceInfo>? StaticSources(BaseItem item, JellyfinUser user)
+        => _mediaSourceManager.GetStaticMediaSources(item, true, user);
 
     private List<BaseItem> Collect(JellyfinUser user, BaseItem root, CancellationToken cancellationToken)
     {

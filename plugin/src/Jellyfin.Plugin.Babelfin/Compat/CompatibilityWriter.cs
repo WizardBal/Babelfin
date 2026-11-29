@@ -213,6 +213,11 @@ public static class CompatLedgerLogic
 /// <item>Undo drops entries whose person or item no longer exists (nothing to restore), keeps entries whose write to Jellyfin failed (a
 /// later undo retries them) and, when cancelled, keeps the entries it didn't reach.</item>
 /// <item>Both methods return to the caller at once and do their work on the thread pool; they never throw (failures are logged).</item>
+/// <item>Lookups go through an index over the ledger, rebuilt whenever it is loaded or saved. Undo and prune apply their removals in
+/// memory and save the ledger once per run, in a <c>finally</c> (completed, cancelled or failed); a write between their batches saves
+/// the removals made so far with its own record. A run whose final save is lost is safe to repeat: an entry already restored is left
+/// alone and dropped the next time.</item>
+/// <item>A write starts the prune at most once a day; a prune still running is never started twice.</item>
 /// </list>
 /// </remarks>
 public sealed class CompatibilityWriter : ICompatibilityWriter
@@ -226,14 +231,21 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
     /// <summary>Pruning checks older entries but never removes one still needed for undo.</summary>
     public static readonly TimeSpan PruneAge = TimeSpan.FromDays(30);
 
+    /// <summary>How often a write starts the prune: at most once a day.</summary>
+    public static readonly TimeSpan PruneInterval = TimeSpan.FromDays(1);
+
     private long _nextPruneTicks;
+    private int _pruneRunning;
     private readonly IUserDataManager _userDataManager;
     private readonly IUserManager _userManager;
     private readonly ILibraryManager _libraryManager;
     private readonly IActivityLog _activity;
     private readonly ILogger<CompatibilityWriter> _logger;
     private readonly object _gate = new();
+    private readonly Dictionary<(Guid UserId, Guid ItemId), CompatEntry> _index = new();
+    private readonly HashSet<CompatEntry> _removed = new(ReferenceEqualityComparer.Instance);
     private CompatLedger? _ledger;
+    private bool _dirty;
     private bool _unreadable;
     private int _writesStopped;
 
@@ -276,6 +288,9 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
         }
     }
 
+    /// <summary>Gets how many times this instance saved the ledger file (tests).</summary>
+    internal int LedgerSaves { get; private set; }
+
     /// <inheritdoc />
     public void StopWrites() => Interlocked.Exchange(ref _writesStopped, 1);
 
@@ -297,9 +312,17 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
         {
             var nowTicks = DateTime.UtcNow.Ticks;
             var nextPrune = Interlocked.Read(ref _nextPruneTicks);
-            if (nowTicks >= nextPrune && Interlocked.CompareExchange(ref _nextPruneTicks, nowTicks + TimeSpan.FromHours(1).Ticks, nextPrune) == nextPrune)
+            if (nowTicks >= nextPrune && Interlocked.CompareExchange(ref _nextPruneTicks, nowTicks + PruneInterval.Ticks, nextPrune) == nextPrune
+                && Interlocked.CompareExchange(ref _pruneRunning, 1, 0) == 0)
             {
-                await PruneAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    await PruneAsync(cancellationToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Volatile.Write(ref _pruneRunning, 0);
+                }
             }
 
             CompatWritePlan plan;
@@ -321,7 +344,8 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
                     return;
                 }
 
-                plan = CompatLedgerLogic.PlanWrite(ledger.Find(user.Id, item.Id), user.Id, item.Id, data.AudioStreamIndex, data.SubtitleStreamIndex, audioIndex, subtitleIndex, DateTime.UtcNow);
+                var existing = Find(user.Id, item.Id);
+                plan = CompatLedgerLogic.PlanWrite(existing, user.Id, item.Id, data.AudioStreamIndex, data.SubtitleStreamIndex, audioIndex, subtitleIndex, DateTime.UtcNow);
                 if (!plan.Write)
                 {
                     return;
@@ -330,7 +354,6 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
                 var previousAudio = data.AudioStreamIndex;
                 var previousSubtitle = data.SubtitleStreamIndex;
                 var prepared = plan.Entry!;
-                var existing = ledger.Find(user.Id, item.Id);
                 var priorUndo = existing is null ? null : CompatLedgerLogic.PlanUndo(existing, previousAudio, previousSubtitle);
                 prepared.PendingWrite = true;
                 prepared.PendingPreviousAudio = previousAudio;
@@ -454,112 +477,178 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
             snapshot = ledger.Entries.Where(e => undo || e.WrittenAt < DateTime.UtcNow - PruneAge).ToList();
         }
 
-        int restored = 0, leftAlone = 0, gone = 0, failed = 0, reached = 0;
-        foreach (var batch in snapshot.Chunk(BatchSize))
+        var counts = new RunCounts();
+        var users = new Dictionary<Guid, User?>();
+        try
         {
-            // Writers and diagnostics can proceed between batches. Fresh writes are merged, never replaced by the old snapshot.
-            await Task.Yield();
+            foreach (var batch in snapshot.Chunk(BatchSize))
+            {
+                // Writers and diagnostics can proceed between batches. Fresh writes are merged, never replaced by the old snapshot.
+                await Task.Yield();
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                lock (_gate)
+                {
+                    ProcessBatch(batch, undo, users, counts, cancellationToken);
+                }
+            }
+        }
+        finally
+        {
+            // One save per run, whether it completed, was cancelled or failed. A write between batches may already have saved the removals.
+            lock (_gate)
+            {
+                if (_dirty)
+                {
+                    SaveLedger(Ledger());
+                }
+            }
+        }
+
+        return (counts.Restored, counts.LeftAlone, counts.Gone, counts.Failed, snapshot.Count - counts.Reached);
+    }
+
+    /// <summary>Inspects (prune) or restores (undo) one batch under the ledger lock. Removals are applied in memory only.</summary>
+    private void ProcessBatch(CompatEntry[] batch, bool undo, Dictionary<Guid, User?> users, RunCounts counts, CancellationToken cancellationToken)
+    {
+        Load();
+        foreach (var entry in batch)
+        {
             if (cancellationToken.IsCancellationRequested)
             {
                 break;
             }
 
-            lock (_gate)
+            counts.Reached++;
+            if (!ReferenceEquals(Find(entry.UserId, entry.ItemId), entry))
             {
-                var ledger = Ledger();
-                var remove = new HashSet<CompatEntry>();
-                foreach (var entry in batch)
+                continue;
+            }
+
+            try
+            {
+                // One lookup per person per run: Jellyfin reads the user from its database on every call.
+                if (!users.TryGetValue(entry.UserId, out var user))
                 {
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        break;
-                    }
-
-                    reached++;
-                    if (!ReferenceEquals(ledger.Find(entry.UserId, entry.ItemId), entry))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        var user = _userManager.GetUserById(entry.UserId);
-                        var item = user is null ? null : _libraryManager.GetItemById(entry.ItemId);
-                        if (user is null || item is null)
-                        {
-                            remove.Add(entry);
-                            gone++;
-                            continue;
-                        }
-
-                        var data = _userDataManager.GetUserData(user, item);
-                        if (data is null)
-                        {
-                            // Missing user data can be a transient read failure; preserve the only undo record.
-                            failed++;
-                            continue;
-                        }
-
-                        var plan = CompatLedgerLogic.PlanUndo(entry, data.AudioStreamIndex, data.SubtitleStreamIndex);
-                        if (!plan.Write)
-                        {
-                            remove.Add(entry);
-                            leftAlone++;
-                            continue;
-                        }
-
-                        if (!undo)
-                        {
-                            continue;
-                        }
-
-                        var oldAudio = data.AudioStreamIndex;
-                        var oldSubtitle = data.SubtitleStreamIndex;
-                        try
-                        {
-                            data.AudioStreamIndex = plan.Audio;
-                            data.SubtitleStreamIndex = plan.Subtitle;
-                            _userDataManager.SaveUserData(user, item, data, UserDataSaveReason.UpdateUserData, CancellationToken.None);
-                        }
-                        catch
-                        {
-                            data.AudioStreamIndex = oldAudio;
-                            data.SubtitleStreamIndex = oldSubtitle;
-                            throw;
-                        }
-
-                        remove.Add(entry);
-                        restored++;
-                    }
-                    catch (Exception ex)
-                    {
-                        failed++;
-                        _logger.LogWarning(ex, "[Babelfin] Couldn't inspect or restore item {Item}; its recovery record is kept", entry.ItemId);
-                    }
+                    user = _userManager.GetUserById(entry.UserId);
+                    users[entry.UserId] = user;
                 }
 
-                if (remove.Count > 0)
+                var item = user is null ? null : _libraryManager.GetItemById(entry.ItemId);
+                if (user is null || item is null)
                 {
-                    SaveLedger(new CompatLedger { Entries = ledger.Entries.Where(e => !remove.Contains(e)).ToList() });
+                    Remove(entry);
+                    counts.Gone++;
+                    continue;
                 }
+
+                var data = _userDataManager.GetUserData(user, item);
+                if (data is null)
+                {
+                    // Missing user data can be a transient read failure; preserve the only undo record.
+                    counts.Failed++;
+                    continue;
+                }
+
+                var plan = CompatLedgerLogic.PlanUndo(entry, data.AudioStreamIndex, data.SubtitleStreamIndex);
+                if (!plan.Write)
+                {
+                    Remove(entry);
+                    counts.LeftAlone++;
+                    continue;
+                }
+
+                if (!undo)
+                {
+                    continue;
+                }
+
+                var oldAudio = data.AudioStreamIndex;
+                var oldSubtitle = data.SubtitleStreamIndex;
+                try
+                {
+                    data.AudioStreamIndex = plan.Audio;
+                    data.SubtitleStreamIndex = plan.Subtitle;
+                    _userDataManager.SaveUserData(user, item, data, UserDataSaveReason.UpdateUserData, CancellationToken.None);
+                }
+                catch
+                {
+                    data.AudioStreamIndex = oldAudio;
+                    data.SubtitleStreamIndex = oldSubtitle;
+                    throw;
+                }
+
+                Remove(entry);
+                counts.Restored++;
+            }
+            catch (Exception ex)
+            {
+                counts.Failed++;
+                _logger.LogWarning(ex, "[Babelfin] Couldn't inspect or restore item {Item}; its recovery record is kept", entry.ItemId);
             }
         }
+    }
 
-        return (restored, leftAlone, gone, failed, snapshot.Count - reached);
+    /// <summary>Removes an entry in memory; the ledger is saved at the end of the run, or earlier by a write. Callers hold the lock.</summary>
+    private void Remove(CompatEntry entry)
+    {
+        _removed.Add(entry);
+        if (_index.TryGetValue((entry.UserId, entry.ItemId), out var indexed) && ReferenceEquals(indexed, entry))
+        {
+            _index.Remove((entry.UserId, entry.ItemId));
+        }
+
+        _dirty = true;
     }
 
     private void SaveLedger(CompatLedger next)
     {
         AtomicJsonFile.Write(FilePath, next, BabelfinJson.Options);
+        LedgerSaves++;
         _ledger = next;
+        _removed.Clear();
+        _dirty = false;
+        RebuildIndex();
     }
 
     private static string Format(int? value) => value?.ToString(CultureInfo.InvariantCulture) ?? "none";
 
+    /// <summary>The entry for a person and item through the index: the first one in the ledger, like <see cref="CompatLedger.Find"/>.</summary>
+    private CompatEntry? Find(Guid userId, Guid itemId) => _index.TryGetValue((userId, itemId), out var entry) ? entry : null;
+
+    private void RebuildIndex()
+    {
+        _index.Clear();
+        foreach (var entry in _ledger?.Entries ?? Enumerable.Empty<CompatEntry>())
+        {
+            _index.TryAdd((entry.UserId, entry.ItemId), entry);
+        }
+    }
+
+    /// <summary>Loads the ledger when needed, without applying the removals of a running batch (the index already leaves them out).</summary>
+    private void Load()
+    {
+        if (_ledger is null || _unreadable)
+        {
+            Ledger();
+        }
+    }
+
+    /// <summary>The ledger with every in-memory removal applied (it stays unsaved until <see cref="SaveLedger"/>). Callers hold the lock.</summary>
     private CompatLedger Ledger()
     {
         if (_ledger is not null && !_unreadable)
         {
+            if (_removed.Count > 0)
+            {
+                _ledger = new CompatLedger { Entries = _ledger.Entries.Where(e => !_removed.Contains(e)).ToList() };
+                _removed.Clear();
+                RebuildIndex();
+            }
+
             return _ledger;
         }
 
@@ -569,6 +658,22 @@ public sealed class CompatibilityWriter : ICompatibilityWriter
         ledger.Entries ??= new List<CompatEntry>();
         ledger.Entries.RemoveAll(e => e is null);
         _ledger = ledger;
+        _removed.Clear();
+        _dirty = false;
+        RebuildIndex();
         return ledger;
+    }
+
+    private sealed class RunCounts
+    {
+        public int Restored { get; set; }
+
+        public int LeftAlone { get; set; }
+
+        public int Gone { get; set; }
+
+        public int Failed { get; set; }
+
+        public int Reached { get; set; }
     }
 }

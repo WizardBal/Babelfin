@@ -29,7 +29,10 @@ public sealed class ActivityLog : IActivityLog
                 if (_ring.Count > RingSize) _ring.Dequeue();
             }
         }
-        catch (Exception) { }
+        catch (Exception)
+        {
+            // Activity logging must never break playback or settings saves.
+        }
     }
 
     /// <inheritdoc />

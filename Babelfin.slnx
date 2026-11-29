@@ -1,0 +1,23 @@
+<Solution>
+  <Folder Name="/plugin/" />
+  <Folder Name="/plugin/bindtest/" />
+  <Folder Name="/plugin/bindtest/app/">
+    <Project Path="plugin/bindtest/app/App.csproj" />
+  </Folder>
+  <Folder Name="/plugin/harness/">
+    <Project Path="plugin/harness/Harness.csproj" />
+  </Folder>
+  <Folder Name="/plugin/src/">
+    <Project Path="plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj" />
+  </Folder>
+  <Folder Name="/plugin/tests/">
+    <Project Path="plugin/tests/Babelfin.Engine.Tests/Babelfin.Engine.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/" />
+  <Folder Name="/tools/native-policy-check/">
+    <Project Path="tools/native-policy-check/NativePolicyCheck.csproj" />
+  </Folder>
+  <Folder Name="/tools/release-identity/">
+    <Project Path="tools/release-identity/ReleaseIdentity.csproj" />
+  </Folder>
+</Solution>

@@ -260,8 +260,12 @@
   "api.empty-import": "Plik nie zawiera ustawień do zaimportowania.",
   "api.invalid-import": "Format lub struktura importu są nieprawidłowe. Sprawdź plik.",
   "api.invalid-override-scope": "Ustaw preferencje biblioteki w Ustawieniach.",
-  "api.invalid-override-target": "Wybierz serial, sezon, film lub wideo obsługujące osobne ustawienia.",
+  "api.invalid-override-target": "Wybierz serial, sezon, film lub wideo, dla którego można ustawić wyjątek.",
   "api.invalid-collection-target": "Wybierz kolekcję i należący do niej tytuł.",
   "api.burned-in-limit": "Osiągnięto limit 200 oznaczeń wtopionych napisów.",
-  "api.override-limit": "Osiągnięto limit 500 osobnych ustawień."
+  "api.override-limit": "Osiągnięto limit 500 wyjątków.",
+  "api.request-too-large": "Plik lub żądanie jest za duże.",
+  "api.request-failed": "Nie udało się przetworzyć żądania. Spróbuj ponownie.",
+  "warning.remember-flags-not-changed": "Ustawienia zostały zapisane, ale nie udało się zmienić własnych ustawień ścieżek Jellyfin „na podstawie poprzedniego elementu”. Babelfin spróbuje ponownie przy następnym zapisie.",
+  "warning.remember-flags-not-restored": "Ustawienia zostały zapisane, ale nie udało się przywrócić własnych ustawień ścieżek Jellyfin „na podstawie poprzedniego elementu”. Babelfin spróbuje ponownie przy następnym zapisie."
 }

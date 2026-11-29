@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Reflection;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Babelfin.Web;
@@ -11,6 +13,8 @@ namespace Jellyfin.Plugin.Babelfin.Web;
 /// </summary>
 public sealed class HostSettings
 {
+    private const string NetworkConfigurationMember = "the \"network\" configuration (IConfigurationManager.GetConfiguration)";
+
     /// <summary>Gets the base URL ("" or "/something", no trailing slash).</summary>
     public string BaseUrl { get; init; } = string.Empty;
 
@@ -21,6 +25,12 @@ public sealed class HostSettings
     public bool Resolved { get; init; }
 
     /// <summary>
+    /// Gets the Jellyfin members that were missing (or of another type) when the settings were read. A missing setting reads as
+    /// empty or false, so the web client may be left alone silently; <see cref="ContractProbe"/> reports these at startup.
+    /// </summary>
+    public IReadOnlyList<string> MissingMembers { get; init; } = Array.Empty<string>();
+
+    /// <summary>
     /// Reads the settings from Jellyfin's application host.
     /// </summary>
     /// <param name="applicationHost">The IServerApplicationHost passed to the plugin.</param>
@@ -28,6 +38,7 @@ public sealed class HostSettings
     /// <returns>The settings.</returns>
     public static HostSettings Read(object? applicationHost, ILogger? logger = null)
     {
+        var missing = new List<string>();
         try
         {
             if (applicationHost is null)
@@ -37,27 +48,54 @@ public sealed class HostSettings
 
             var hostType = applicationHost.GetType();
             var configManager = hostType.GetProperty("ConfigurationManager")?.GetValue(applicationHost)
-                ?? throw new InvalidOperationException("ConfigurationManager not found");
+                ?? throw Missing(missing, "IServerApplicationHost.ConfigurationManager", "ConfigurationManager not found");
             var getConfiguration = configManager.GetType().GetMethod("GetConfiguration", new[] { typeof(string) })
-                ?? throw new InvalidOperationException("GetConfiguration(string) not found");
-            var network = getConfiguration.Invoke(configManager, new object[] { "network" })
-                ?? throw new InvalidOperationException("network configuration missing");
+                ?? throw Missing(missing, "IConfigurationManager.GetConfiguration(string)", "GetConfiguration(string) not found");
+            object? network;
+            try
+            {
+                network = getConfiguration.Invoke(configManager, new object[] { "network" });
+            }
+            catch (TargetInvocationException)
+            {
+                // Jellyfin throws for a configuration key it doesn't know.
+                missing.Add(NetworkConfigurationMember);
+                throw;
+            }
+
+            if (network is null)
+            {
+                throw Missing(missing, NetworkConfigurationMember, "network configuration missing");
+            }
+
             var networkType = network.GetType();
-            var baseUrl = networkType.GetProperty("BaseUrl")?.GetValue(network) as string ?? string.Empty;
-            var requireHttps = networkType.GetProperty("RequireHttps")?.GetValue(network) as bool? ?? false;
-            var listenWithHttps = hostType.GetProperty("ListenWithHttps")?.GetValue(applicationHost) as bool? ?? false;
+            var baseUrlProperty = networkType.GetProperty("BaseUrl");
+            var requireHttpsProperty = networkType.GetProperty("RequireHttps");
+            var listenWithHttpsProperty = hostType.GetProperty("ListenWithHttps");
+            Note(missing, baseUrlProperty?.PropertyType == typeof(string), "NetworkConfiguration.BaseUrl");
+            Note(missing, requireHttpsProperty?.PropertyType == typeof(bool), "NetworkConfiguration.RequireHttps");
+            Note(missing, listenWithHttpsProperty?.PropertyType == typeof(bool), "IServerApplicationHost.ListenWithHttps");
+            var baseUrl = baseUrlProperty?.GetValue(network) as string ?? string.Empty;
+            var requireHttps = requireHttpsProperty?.GetValue(network) as bool? ?? false;
+            var listenWithHttps = listenWithHttpsProperty?.GetValue(applicationHost) as bool? ?? false;
+            foreach (var member in missing)
+            {
+                // Read as empty or false, which can leave the web client alone without any error.
+                logger?.LogWarning("[Babelfin] Jellyfin no longer has {Member}; Babelfin may not be added to the web client", member);
+            }
 
             return new HostSettings
             {
                 BaseUrl = Normalize(baseUrl),
                 RedirectsToHttps = requireHttps && listenWithHttps,
                 Resolved = true,
+                MissingMembers = missing.ToArray(),
             };
         }
         catch (Exception ex)
         {
             logger?.LogWarning(ex, "[Babelfin] Couldn't read the server's base URL settings; Babelfin will leave the web client unchanged");
-            return new HostSettings { Resolved = false };
+            return new HostSettings { Resolved = false, MissingMembers = missing.ToArray() };
         }
     }
 
@@ -79,5 +117,19 @@ public sealed class HostSettings
         }
 
         return value.TrimEnd('/');
+    }
+
+    private static InvalidOperationException Missing(List<string> missing, string member, string message)
+    {
+        missing.Add(member);
+        return new InvalidOperationException(message);
+    }
+
+    private static void Note(List<string> missing, bool present, string member)
+    {
+        if (!present)
+        {
+            missing.Add(member);
+        }
     }
 }

@@ -118,6 +118,7 @@ const SAME_WORDS = {
     'people.name': ['Name', 'de'],
     'backup.matched.name': ['Name', 'de'],
     'apps.title': ['Apps', 'de nl pt-BR'],
+    'backup.section.appModes': ['Apps', 'de nl pt-BR'],
     'apps.app': ['App', 'de it nl pt-BR'],
     'tracknames.SdhWords': ['SDH', '*'], 'kind.sdh': ['SDH', '*'],
     'backup.matched.id': ['ID', '*'], 'backup.action': ['Action', 'fr']
@@ -140,6 +141,9 @@ for (const [label, dir] of [['Assets/i18n', A], ['Assets/i18n-admin', ADMIN]]) {
         }
     }
 }
+
+// Each locale names library, collection, embedded, burned-in and signs and songs with one glossary term.
+require('../shared/glossary-check').checkGlossary(A, 'Assets/i18n', fail);
 
 console.log(files.length + ' files, ' + enKeys.length + ' keys each, ' + (bad ? bad + ' problems' : 'all valid'));
 process.exit(bad ? 1 : 0);
