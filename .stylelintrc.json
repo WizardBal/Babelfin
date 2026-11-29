@@ -1,0 +1,10 @@
+{
+  "defaultSeverity": "warning",
+  "extends": ["stylelint-config-standard"],
+  "plugins": ["stylelint-order", "stylelint-plugin-logical-css"],
+  "rules": {
+    "declaration-no-important": [true, { "severity": "warning" }],
+    "logical-css/require-logical-properties": [true, { "severity": "warning" }],
+    "logical-css/require-logical-units": [true, { "severity": "warning" }]
+  }
+}

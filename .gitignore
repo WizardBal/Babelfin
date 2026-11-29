@@ -14,6 +14,11 @@
 **/__pycache__/
 *.py[cod]
 *.log
+/node_modules/
+/.ruff_cache/
+/tools/test-deps/
+/playwright-report/
+/test-results/
 
 # Local runtimes, verification evidence and release staging
 /.rig/

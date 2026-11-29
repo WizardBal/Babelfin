@@ -89,7 +89,7 @@ jobs:
               stream.write('CHROME_PATH=' + chrome + '\n')
           PY
 
-      # All Node/Python checks use the standard libraries; no npm/pip install or server credentials.
+      # Standard-library Node/Python checks run without server credentials; pinned dev linters run in separate steps below.
       - name: Auth and UI regressions
         timeout-minutes: 5
         env:
@@ -120,6 +120,25 @@ jobs:
       - name: Repository ignore and tracked-file hygiene
         timeout-minutes: 5
         run: python -I tools/test_gitignore.py
+
+      - name: Install pinned JS/CSS lint tooling
+        timeout-minutes: 5
+        run: npm ci --ignore-scripts
+
+      - name: Verify JS/CSS quality ratchet
+        timeout-minutes: 5
+        run: npm run lint:check
+
+      - name: Verify Python lint rules
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps ruff==0.17.6
+          python -m ruff check tools
+
+      - name: Verify C# formatting
+        timeout-minutes: 5
+        run: dotnet format whitespace plugin/src/Jellyfin.Plugin.Babelfin/Jellyfin.Plugin.Babelfin.csproj --verify-no-changes
 
       - name: Build the plugin
         timeout-minutes: 10

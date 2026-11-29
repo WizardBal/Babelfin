@@ -9,3 +9,102 @@ indent_size = 4
 
 [*.{json,yml,yaml,csproj,props,targets,xml}]
 indent_size = 2
+
+[plugin/src/**.cs]
+# High-value safety, concurrency, disposal, and security analyzers (promoted to errors via TreatWarningsAsErrors)
+dotnet_diagnostic.CA1001.severity = warning
+dotnet_diagnostic.CA1816.severity = warning
+dotnet_diagnostic.CA1827.severity = warning
+dotnet_diagnostic.CA2002.severity = warning
+dotnet_diagnostic.CA2007.severity = warning
+dotnet_diagnostic.CA2012.severity = warning
+dotnet_diagnostic.CA2213.severity = warning
+dotnet_diagnostic.CA2215.severity = warning
+dotnet_diagnostic.CA5350.severity = warning
+dotnet_diagnostic.CA5351.severity = warning
+dotnet_diagnostic.CA5394.severity = warning
+dotnet_diagnostic.MT1001.severity = warning
+dotnet_diagnostic.MT1012.severity = warning
+dotnet_diagnostic.S108.severity = warning
+dotnet_diagnostic.S1871.severity = warning
+dotnet_diagnostic.S2259.severity = warning
+dotnet_diagnostic.S2486.severity = warning
+dotnet_diagnostic.S3966.severity = warning
+dotnet_diagnostic.S3973.severity = warning
+dotnet_diagnostic.S6667.severity = warning
+
+# Explicitly suppress bulk cosmetic / style-churn rules across Roslyn, StyleCop, and Sonar
+dotnet_diagnostic.CA1068.severity = none
+dotnet_diagnostic.CA1711.severity = none
+dotnet_diagnostic.CA1716.severity = none
+dotnet_diagnostic.CA1822.severity = none
+dotnet_diagnostic.CA1826.severity = none
+dotnet_diagnostic.CA1845.severity = none
+dotnet_diagnostic.CA1848.severity = none
+dotnet_diagnostic.CA1859.severity = none
+dotnet_diagnostic.CA1861.severity = none
+dotnet_diagnostic.CA1870.severity = none
+dotnet_diagnostic.CA1873.severity = none
+
+# Plugin.ConfigLock is intentionally an internal lock object shared across controllers/filter/builder
+dotnet_diagnostic.MT1000.severity = none
+
+# Existing StyleCop stylistic/ordering/documentation conventions outside scope of Wave 2
+dotnet_diagnostic.SA0001.severity = none
+dotnet_diagnostic.SA1101.severity = none
+dotnet_diagnostic.SA1107.severity = none
+dotnet_diagnostic.SA1116.severity = none
+dotnet_diagnostic.SA1117.severity = none
+dotnet_diagnostic.SA1118.severity = none
+dotnet_diagnostic.SA1128.severity = none
+dotnet_diagnostic.SA1129.severity = none
+dotnet_diagnostic.SA1143.severity = none
+dotnet_diagnostic.SA1200.severity = none
+dotnet_diagnostic.SA1201.severity = none
+dotnet_diagnostic.SA1202.severity = none
+dotnet_diagnostic.SA1203.severity = none
+dotnet_diagnostic.SA1204.severity = none
+dotnet_diagnostic.SA1208.severity = none
+dotnet_diagnostic.SA1210.severity = none
+dotnet_diagnostic.SA1214.severity = none
+dotnet_diagnostic.SA1309.severity = none
+dotnet_diagnostic.SA1401.severity = none
+dotnet_diagnostic.SA1402.severity = none
+dotnet_diagnostic.SA1408.severity = none
+dotnet_diagnostic.SA1413.severity = none
+dotnet_diagnostic.SA1501.severity = none
+dotnet_diagnostic.SA1502.severity = none
+dotnet_diagnostic.SA1503.severity = none
+dotnet_diagnostic.SA1504.severity = none
+dotnet_diagnostic.SA1507.severity = none
+dotnet_diagnostic.SA1508.severity = none
+dotnet_diagnostic.SA1513.severity = none
+dotnet_diagnostic.SA1515.severity = none
+dotnet_diagnostic.SA1516.severity = none
+dotnet_diagnostic.SA1519.severity = none
+dotnet_diagnostic.SA1520.severity = none
+dotnet_diagnostic.SA1633.severity = none
+dotnet_diagnostic.SA1649.severity = none
+
+# Existing Sonar stylistic/structural rules outside scope of Wave 2 (or false positives like S1144 on record copy ctors)
+dotnet_diagnostic.S1066.severity = none
+dotnet_diagnostic.S1144.severity = none
+dotnet_diagnostic.S127.severity = none
+dotnet_diagnostic.S1699.severity = none
+dotnet_diagnostic.S1854.severity = none
+dotnet_diagnostic.S1994.severity = none
+dotnet_diagnostic.S2139.severity = none
+dotnet_diagnostic.S2325.severity = none
+dotnet_diagnostic.S3218.severity = none
+dotnet_diagnostic.S3267.severity = none
+dotnet_diagnostic.S3358.severity = none
+dotnet_diagnostic.S3398.severity = none
+dotnet_diagnostic.S3400.severity = none
+dotnet_diagnostic.S3871.severity = none
+dotnet_diagnostic.S3881.severity = none
+dotnet_diagnostic.S4275.severity = none
+dotnet_diagnostic.S6960.severity = none
+dotnet_diagnostic.S6964.severity = none
+dotnet_diagnostic.S8949.severity = none
+dotnet_diagnostic.S9422.severity = none
+

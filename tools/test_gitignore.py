@@ -33,6 +33,11 @@ class RepositoryIgnoreTests(unittest.TestCase):
             "plugin/harness/interop/CompanionFixture.dll",
             "harness/interop/CompanionFixture.dll",
             "tools/__pycache__/example.cpython-314.pyc",
+            "node_modules/eslint/index.js",
+            ".ruff_cache/0.17.6/cache",
+            "tools/test-deps/dotnet/coverlet",
+            "playwright-report/index.html",
+            "test-results/.last-run.json",
         ]
         self.assertEqual(set(paths), self.ignored(paths))
 
