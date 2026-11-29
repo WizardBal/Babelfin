@@ -118,36 +118,69 @@ internal static class DeviceCapabilityProbe
     [MethodImpl(MethodImplOptions.NoInlining)]
     internal static bool SourceCanDirectPlay(DeviceProfile profile, MediaSourceInfo source, PlaybackLimits limits)
     {
+        if (!source.SupportsDirectPlay || limits.DirectPlayDisabled || !PassesSourceAndBitrateChecks(profile, source, limits, out var video))
+        {
+            return false;
+        }
+
+        if (!VideoCodecPasses(profile, source, video))
+        {
+            return false;
+        }
+
+        return VideoDirectPlayProfiles(profile, source, video).Count > 0;
+    }
+
+    /// <summary>Whether this app could direct-stream (remux with video copy) this source when direct play is unavailable.</summary>
+    /// <param name="profile">The app's device profile.</param>
+    /// <param name="source">The media source.</param>
+    /// <param name="limits">The request's limits.</param>
+    /// <returns>True when the source can copy the video stream via a streaming transcoding profile.</returns>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static bool SourceCanDirectStream(DeviceProfile profile, MediaSourceInfo source, PlaybackLimits limits)
+    {
+        if (!source.SupportsDirectStream || !source.SupportsTranscoding || limits.DirectPlayDisabled || limits.DirectStreamDisabled
+            || !PassesSourceAndBitrateChecks(profile, source, limits, out var video))
+        {
+            return false;
+        }
+
+        if (!VideoCodecPasses(profile, source, video))
+        {
+            return false;
+        }
+
+        return VideoDirectStreamProfiles(profile, video).Count > 0;
+    }
+
+    private static bool PassesSourceAndBitrateChecks(DeviceProfile profile, MediaSourceInfo source, PlaybackLimits limits, out MediaStream video)
+    {
+        video = null!;
         // A stream list that is missing or has a gap is not one Jellyfin could build a stream from either.
-        if (!source.SupportsDirectPlay || string.IsNullOrEmpty(source.Container) || source.MediaStreams is not { } streams || streams.Any(s => s is null))
+        if (string.IsNullOrEmpty(source.Container) || source.MediaStreams is not { } streams || streams.Any(s => s is null))
         {
             return false;
         }
 
-        var video = source.VideoStream;
-        if (video is null)
+        if (source.VideoStream is not { } foundVideo)
         {
             return false;
         }
 
+        video = foundVideo;
         // Jellyfin remuxes or converts disc folders, and never hands a manifest to an app as a file.
         if (source.VideoType is VideoType.Dvd or VideoType.BluRay || IsManifest(source.Container))
         {
             return false;
         }
 
-        if (limits.DirectPlayDisabled)
-        {
-            return false;
-        }
-
         // The request's limit, else the profile's, as Jellyfin passes it on; a remote file is never held to it.
         var max = limits.MaxStreamingBitrate ?? profile.MaxStreamingBitrate;
-        if (max > 0 && !source.IsRemote && (source.Bitrate ?? UnknownBitrate) > max)
-        {
-            return false;
-        }
+        return !(max > 0 && !source.IsRemote && (source.Bitrate ?? UnknownBitrate) > max);
+    }
 
+    private static bool VideoCodecPasses(DeviceProfile profile, MediaSourceInfo source, MediaStream video)
+    {
         var containerFails = (profile.ContainerProfiles ?? Array.Empty<ContainerProfile>())
             .Any(p => p is not null
                 && p.Type == DlnaProfileType.Video
@@ -159,21 +192,15 @@ internal static class DeviceCapabilityProbe
         }
 
         // A codec profile counts only when the source meets all of its apply conditions, as in Jellyfin.
-        var videoFails = (profile.CodecProfiles ?? Array.Empty<CodecProfile>())
+        return !(profile.CodecProfiles ?? Array.Empty<CodecProfile>())
             .Any(p => p is not null
                 && p.Type == CodecType.Video
                 && p.ContainsAnyCodec(video.Codec, source.Container)
                 && (p.ApplyConditions ?? Array.Empty<ProfileCondition>()).All(c => c is null || Satisfied(c, source, video))
                 && (p.Conditions ?? Array.Empty<ProfileCondition>()).Any(c => Fails(c, source, video)));
-        if (videoFails)
-        {
-            return false;
-        }
-
-        return VideoDirectPlayProfiles(profile, source, video).Count > 0;
     }
 
-    /// <summary>The audio streams the app can direct-play with that stream pinned.</summary>
+    /// <summary>The audio streams the app can direct-play or direct-stream (remux audio-copy) with that stream pinned.</summary>
     /// <param name="profile">The app's device profile.</param>
     /// <param name="source">The media source.</param>
     /// <param name="limits">The request's limits.</param>
@@ -183,7 +210,9 @@ internal static class DeviceCapabilityProbe
     {
         try
         {
-            if (!SourceCanDirectPlay(profile, source, limits))
+            var directPlayMode = SourceCanDirectPlay(profile, source, limits);
+            var directStreamMode = !directPlayMode && SourceCanDirectStream(profile, source, limits);
+            if (!directPlayMode && !directStreamMode)
             {
                 return null;
             }
@@ -195,7 +224,8 @@ internal static class DeviceCapabilityProbe
                 return null;
             }
 
-            var directPlay = VideoDirectPlayProfiles(profile, source, source.VideoStream);
+            var directPlay = directPlayMode ? VideoDirectPlayProfiles(profile, source, source.VideoStream!) : null;
+            var directStream = directStreamMode ? VideoDirectStreamProfiles(profile, source.VideoStream!) : null;
             var codecProfiles = (profile.CodecProfiles ?? Array.Empty<CodecProfile>()).Where(p => p is not null && p.Type == CodecType.VideoAudio).ToList();
             var playable = new HashSet<int>();
             foreach (var a in audio)
@@ -209,7 +239,10 @@ internal static class DeviceCapabilityProbe
                 var conditionsMet = codecProfiles
                     .Where(p => p.ContainsAnyCodec(a.Codec, source.Container) && (p.ApplyConditions ?? Array.Empty<ProfileCondition>()).All(Met))
                     .All(p => (p.Conditions ?? Array.Empty<ProfileCondition>()).All(Met));
-                if (conditionsMet && !a.IsExternal && directPlay.Any(p => p.SupportsAudioCodec(a.Codec)))
+                var codecSupported = directPlayMode
+                    ? directPlay!.Any(p => p.SupportsAudioCodec(a.Codec))
+                    : directStream!.Any(p => SupportsCodec(p.AudioCodec, a.Codec));
+                if (conditionsMet && !a.IsExternal && codecSupported)
                 {
                     playable.Add(a.Index);
                 }
@@ -265,6 +298,19 @@ internal static class DeviceCapabilityProbe
         => (profile.DirectPlayProfiles ?? Array.Empty<DirectPlayProfile>())
             .Where(p => p is not null && p.Type == DlnaProfileType.Video && p.SupportsContainer(source.Container) && p.SupportsVideoCodec(video.Codec))
             .ToList();
+
+    private static List<TranscodingProfile> VideoDirectStreamProfiles(DeviceProfile profile, MediaStream video)
+        => (profile.TranscodingProfiles ?? Array.Empty<TranscodingProfile>())
+            .Where(p => p is not null
+                && p.Type == DlnaProfileType.Video
+                && p.Context == EncodingContext.Streaming
+                && SupportsCodec(p.VideoCodec, video.Codec))
+            .ToList();
+
+    private static bool SupportsCodec(string? codecList, string? codec)
+        => !string.IsNullOrWhiteSpace(codecList)
+            && !string.IsNullOrWhiteSpace(codec)
+            && codecList.Split(',').Any(c => string.Equals(c.Trim(), codec.Trim(), StringComparison.OrdinalIgnoreCase));
 
     // The manifest containers Jellyfin never direct-plays, matched the way it matches them: each comma-separated part as it is.
     private static bool IsManifest(string container)

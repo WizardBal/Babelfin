@@ -300,6 +300,7 @@ public static class AtomicJsonFile
                 try
                 {
                     File.Move(temp, path, overwrite: false);
+                    DirectorySync.TrySync(folder);
                     return path;
                 }
                 catch (IOException) when (File.Exists(path))
@@ -333,11 +334,21 @@ public static class AtomicJsonFile
         {
             File.Move(path, target);
             logger.LogError(error, "[Babelfin] {File} couldn't be read as settings; it was kept as {Kept} and Babelfin starts from defaults for it", path, target);
+            BackupRetention.PruneNewest(Path.GetDirectoryName(path), Path.GetFileName(path) + ".corrupt-*", logger: logger);
             return target;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            logger.LogError(error ?? ex, "[Babelfin] {File} couldn't be read as settings and couldn't be renamed ({Reason}); it was left as it is", path, ex.Message);
+            if (error is not null)
+            {
+                logger.LogDebug(ex, "[Babelfin] Quarantine rename failed for damaged {File}", path);
+                logger.LogError(error, "[Babelfin] {File} couldn't be read as settings and couldn't be renamed ({Reason}); it was left as it is", path, ex.Message);
+            }
+            else
+            {
+                logger.LogError(ex, "[Babelfin] {File} couldn't be read as settings and couldn't be renamed ({Reason}); it was left as it is", path, ex.Message);
+            }
+
             return null;
         }
     }

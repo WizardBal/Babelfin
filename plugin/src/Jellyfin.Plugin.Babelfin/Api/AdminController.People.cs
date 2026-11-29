@@ -93,8 +93,11 @@ public partial class AdminController
             if (targetObserved != JsonSerializer.Serialize(latest, BabelfinJson.Options))
                 throw new PersonStorageConflictException("The target settings changed while the copy was prepared. Reload the settings and retry; nothing was copied.");
             var document = new ExportDocument { BabelfinVersion = Plugin.VersionString, ExportedAt = DateTime.UtcNow, Users = new List<PersonSettings> { latest.Clone() } };
-            var name = "copy-" + target.Id.ToString("N") + "-" + DateTime.UtcNow.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
-            backupFile = Path.GetFileName(AtomicJsonFile.WriteNew(Path.Combine(_store.DataFolder, "backups"), name, document, BabelfinJson.Options));
+            var backupsFolder = Path.Combine(_store.DataFolder, "backups");
+            var prefix = "copy-" + target.Id.ToString("N") + "-";
+            var name = prefix + DateTime.UtcNow.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
+            backupFile = Path.GetFileName(AtomicJsonFile.WriteNew(backupsFolder, name, document, BabelfinJson.Options));
+            BackupRetention.PruneNewest(backupsFolder, prefix + "*.json", logger: _logger);
             merged = MergeCopy(latest);
             return merged;
         });
@@ -331,7 +334,7 @@ public partial class AdminController
             return NotFound();
         }
 
-        lock (plugin)
+        lock (plugin.ConfigLock)
         {
             var config = ImportPlanner.CloneAdmin(plugin.Configuration);
             SettingsValidator.PrepareAdmin(config);

@@ -78,7 +78,7 @@ const SPEC = {
     adminRemoved: ['Rules for everyone', 'Show and movie defaults', 'Burned-in subtitles reported by people', 'Original-language libraries', 'Timing',
         /^Test mode/, 'If there are no full subtitles', 'Coverage', 'Preview', 'Show only', 'Download CSV'],
     // Troubleshooting and the separate Back up and restore section.
-    toolsGroups: ['Check a title', 'Activity'],
+    toolsGroups: ['Check a title', 'Activity', 'Diagnostic summary'],
     chosen: 'Chosen by Babelfin',
     videoMark: 'Video default',
     capRows: 50,

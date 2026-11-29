@@ -229,7 +229,7 @@
             } else if (key === 'Libraries') {
                 const rows = function (list, baseline) {
                     const byId = {};
-                    (list || []).forEach(function (row, index) {
+                    (list || []).forEach(function (row) {
                         const id = row && normId(row.LibraryId);
                         const duplicate = id && (list || []).filter(function (entry) { return entry && normId(entry.LibraryId) === id; }).length > 1;
                         if (!row || typeof row.LibraryId !== 'string' || !/^(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(row.LibraryId) || /^0+$/.test(id) || duplicate) {
@@ -532,7 +532,7 @@
 
     /** The warning codes of an answer's X-Babelfin-Warning header (a save that succeeded with something to say). */
     function warningCodes(response) {
-        let header = null;
+        let header;
         try {
             header = response.headers && typeof response.headers.get === 'function' ? response.headers.get('X-Babelfin-Warning') : null;
         } catch (e) {
@@ -1888,20 +1888,22 @@
             }
             const toName = target.options[target.selectedIndex].text;
             confirmAsync(t('people.copyConfirm', { from: name, to: toName })).then(function (ok) {
-                if (!ok) {
+                if (!ok || !current(state, revision) || state.person !== editor) {
                     return;
                 }
                 clearProblem(box);
                 busy(copyGo, true);
                 api.post('Babelfin/Admin/Users/' + encodeURIComponent(u.UserId) + '/CopyTo/' + encodeURIComponent(to)).then(function (result) {
                     busy(copyGo, false);
-                    const skipped = (result && (result.SkippedItemIds || result.skippedItemIds)) || [];
-                    toast(skipped.length ? t('people.copiedSkipped', { count: skipped.length }) : t('people.copied'));
                     invalidate('users');
                     if (S.choiceStatus) { S.choiceStatus.refresh(); }
+                    if (!current(state, revision)) { return; }
+                    const skipped = (result && (result.SkippedItemIds || result.skippedItemIds)) || [];
+                    toast(skipped.length ? t('people.copiedSkipped', { count: skipped.length }) : t('people.copied'));
                     renderPeople(u.UserId);
                 }, function (err) {
                     busy(copyGo, false);
+                    if (!current(state, revision) || state.person !== editor) { return; }
                     showErrors(err, box, []);
                 });
             });
@@ -1940,6 +1942,7 @@
             // Only the answer to the latest request is shown: an earlier one that arrives after it is stale.
             load: function () { return api.get(overridesPath(u.UserId)); },
             loaded: function (rows) {
+                if (!current(state, revision) || state.person !== editor) { return; }
                 overrideRows = rows;
                 overridesError = null;
                 paintOverridesTitle();
@@ -1947,7 +1950,10 @@
                     overridesView.refresh(overrideRows);
                 }
             },
-            failed: function (err) { overridesError = err; },
+            failed: function (err) {
+                if (!current(state, revision) || state.person !== editor) { return; }
+                overridesError = err;
+            },
             beforeRemove: function () { clearProblem(box); },
             // DELETE Admin/Users/{id}/Overrides/{itemId}?scope=…: the explicit settings and the remembered track change go together.
             // Inside a promise, so a row overridesPath refuses (no real id) comes back as a rejection and nothing is sent. One gone
@@ -1958,6 +1964,7 @@
                 });
             },
             removed: function (row) {
+                if (!current(state, revision) || state.person !== editor) { return; }
                 [work, original].forEach(function (each) {
                     if (Array.isArray(each.Overrides)) {
                         each.Overrides = each.Overrides.filter(function (o) { return !sameOverride(o, row); });
@@ -1970,6 +1977,7 @@
             },
             removeAll: function () { return api.del(overridesPath(u.UserId) + '/All'); },
             removedAll: function () {
+                if (!current(state, revision) || state.person !== editor) { return; }
                 work.Overrides = [];
                 original.Overrides = [];
                 overrideRows = [];
@@ -2004,7 +2012,10 @@
             if (!overrideRows) {
                 showLoadError(listHost, overridesError);
                 append(listHost, smallButton(t('common.refresh'), function () {
-                    reloadOverrides().then(function () { fillOverrides(body); });
+                    reloadOverrides().then(function () {
+                        if (!current(state, revision) || state.person !== editor) { return; }
+                        fillOverrides(body);
+                    });
                 }));
                 return;
             }
@@ -2092,7 +2103,7 @@
             }).catch(function (err) {
                 if (!current(state, revision) || state.person !== editor) { return; }
                 if (committed) {
-                    state.person = { id: editor.id, dirty: false };
+                    state.person = { id: editor.id, row: editor.row, dirty: false };
                     clear(host);
                     personEditor(host, u, committedDocument, defaults, libs, { rows: overrideRows, error: overridesError });
                     append(host, hint(t('common.savedReload')));
@@ -2220,6 +2231,11 @@
         return enumName('AppModeKind', row ? row.Mode : shipped.UnknownAppMode) || 'Trust';
     }
 
+    /** Whether a client remembers pre-play choices by default when no explicit setting overrides it. */
+    function shippedRememberPrePlay(client) {
+        return /^(jellyfin web|jellyfin media player|jellyfin desktop|jellyfin android|jellyfin for android)$/i.test(String(client || '').trim());
+    }
+
     /** The per-app table, "Apps not listed", and the three playback switches. */
     function appsGroup(host) {
         const state = S, revision = S.revision;
@@ -2239,7 +2255,7 @@
                 const initial = enumName('AppModeKind', app.Mode) || 'Trust';
                 const sel = dropdown(modeChoices, initial, t('apps.mode') + ' · ' + app.Client);
                 const rememberInitial = typeof app.RememberPrePlayChoices === 'boolean' ? app.RememberPrePlayChoices
-                    : /^(jellyfin web|jellyfin media player|jellyfin desktop|jellyfin android|jellyfin for android)$/i.test(app.Client);
+                    : shippedRememberPrePlay(app.Client);
                 const remember = h('input', { type: 'checkbox', checked: rememberInitial, 'aria-label': t('apps.rememberPrePlay') + ' · ' + app.Client });
                 const tr = h('tr', null, [h('th', { scope: 'row' }, [h('span', { text: app.Client }), fieldErrorBox()]), h('td', { 'data-label': t('apps.mode') }, sel), h('td', { 'data-label': t('apps.rememberPrePlay') }, remember)]);
                 const rememberChanged = function () {
@@ -2256,7 +2272,7 @@
                 S.restorers.push(function (shipped) {
                     const row = (shipped.AppModes || []).find(function (a) { return a && String(a.Client).trim().toLowerCase() === String(app.Client).trim().toLowerCase(); });
                     remember.checked = row && typeof row.RememberPrePlayChoices === 'boolean' ? row.RememberPrePlayChoices
-                        : /^(jellyfin web|jellyfin media player|jellyfin desktop|jellyfin android|jellyfin for android)$/i.test(app.Client);
+                        : shippedRememberPrePlay(app.Client);
                     rememberChanged();
                 });
                 const changed = function () {
@@ -2534,13 +2550,14 @@
         return r;
     }
 
-    /* ---------- Troubleshooting: Check a title, Activity ---------- */
+    /* ---------- Troubleshooting: Check a title, Activity, Diagnostic summary ---------- */
 
     function renderTools() {
         S.rendered.tools = true;
         const body = clear(q('#bfTools'));
         foldGroup(body, 'check', t('check.title'), checkTool);
         foldGroup(body, 'activity', t('activity.title'), activityTool, true);
+        foldGroup(body, 'diagnostics', t('diag.title'), diagnosticsTool, true);
     }
 
     /* ---------- Back up and restore: its own section, last on the page ---------- */
@@ -2808,6 +2825,214 @@
             }
             (S.userList || []).forEach(function (u) { append(person, option(u.UserId, u.Name)); });
         }, function () { /* the filter offers everyone only */ }).then(load);
+    }
+
+    function pickValue(primary, secondary) {
+        return primary === undefined ? secondary : primary;
+    }
+
+    function keepJsonValue(_key, value) {
+        return value;
+    }
+
+    function buildStatusSummary(status) {
+        const s = status && typeof status === 'object' ? status : {};
+        const problems = pickValue(s.contractProblems, s.ContractProblems);
+        const problemList = Array.isArray(problems)
+            ? problems.filter(function (entry) { return typeof entry === 'string' && entry.length > 0; })
+            : [];
+        return {
+            version: pickValue(s.version, s.Version) || 'unknown',
+            jellyfinVersion: pickValue(s.jellyfinVersion, s.JellyfinVersion) || 'unknown',
+            wrapped: Boolean(pickValue(s.wrapped, s.Wrapped)),
+            innerType: pickValue(s.innerType, s.InnerType) || undefined,
+            enabled: Boolean(pickValue(s.enabled, s.Enabled)),
+            dryRun: Boolean(pickValue(s.dryRun, s.DryRun)),
+            unknownAppMode: pickValue(s.unknownAppMode, s.UnknownAppMode) || undefined,
+            correctAfterStart: pickValue(s.correctAfterStart, s.CorrectAfterStart) || undefined,
+            compatibilityMode: Boolean(pickValue(s.compatibilityMode, s.CompatibilityMode)),
+            hostsWebClient: Boolean(pickValue(s.hostsWebClient, s.HostsWebClient)),
+            hostSettingsRead: Boolean(pickValue(s.hostSettingsRead, s.HostSettingsRead)),
+            personFiles: Number(pickValue(s.personFiles, s.PersonFiles) || 0),
+            decisionsCached: Number(pickValue(s.decisionsCached, s.DecisionsCached) || 0),
+            counters: {
+                staticCalls: Number(pickValue(s.staticCalls, s.StaticCalls) || 0),
+                playbackCalls: Number(pickValue(s.playbackCalls, s.PlaybackCalls) || 0),
+                setDefaultsCalls: Number(pickValue(s.setDefaultsCalls, s.SetDefaultsCalls) || 0),
+                applied: Number(pickValue(s.applied, s.Applied) || 0),
+                dryRunDecisions: Number(pickValue(s.dryRunDecisions, s.DryRunDecisions) || 0),
+                passedThrough: Number(pickValue(s.passedThrough, s.PassedThrough) || 0),
+                errors: Number(pickValue(s.errors, s.Errors) || 0)
+            },
+            contractProblems: problemList
+        };
+    }
+
+    function buildConfigSummary(settings) {
+        const c = settings && typeof settings === 'object' ? settings : {};
+        const modes = Array.isArray(c.AppModes) ? c.AppModes : [];
+        const appModes = [];
+        for (const row of modes) {
+            if (!row || typeof row !== 'object') {
+                continue;
+            }
+            appModes.push({
+                client: row.Client || '',
+                mode: enumName('AppModeKind', row.Mode) || String(row.Mode || ''),
+                seen: Boolean(row.Seen)
+            });
+        }
+        return {
+            configVersion: c.ConfigVersion,
+            enabled: Boolean(c.Enabled),
+            dryRun: Boolean(c.DryRun),
+            unknownAppMode: enumName('AppModeKind', c.UnknownAppMode) || String(c.UnknownAppMode || ''),
+            correctAfterStart: enumName('CorrectAfterStartMode', c.CorrectAfterStart) || String(c.CorrectAfterStart || ''),
+            compatibilityMode: Boolean(c.CompatibilityMode),
+            preferPlayableTracks: Boolean(c.PreferPlayableTracks),
+            appModes: appModes,
+            counts: {
+                libraries: Array.isArray(c.Libraries) ? c.Libraries.length : 0,
+                smartRules: Array.isArray(c.SmartRules) ? c.SmartRules.length : 0,
+                titleRules: Array.isArray(c.Titles) ? c.Titles.length : 0,
+                burnedIn: Array.isArray(c.BurnedIn) ? c.BurnedIn.length : 0
+            }
+        };
+    }
+
+    function buildActivitySummary(activity) {
+        const list = Array.isArray(activity) ? activity : [];
+        const kindCounts = new Map();
+        const recent = [];
+        for (const entry of list) {
+            if (!entry || typeof entry !== 'object') {
+                continue;
+            }
+            const kind = typeof entry.Kind === 'string' && entry.Kind ? entry.Kind : 'unknown';
+            kindCounts.set(kind, (kindCounts.get(kind) || 0) + 1);
+            if (recent.length < 20) {
+                recent.push({
+                    at: entry.At || '',
+                    kind: kind,
+                    scope: entry.UserId ? 'user' : 'server'
+                });
+            }
+        }
+        const byKind = [];
+        for (const [kind, count] of kindCounts) {
+            byKind.push({ kind: kind, count: count });
+        }
+        return {
+            sampled: list.length,
+            byKind: byKind,
+            recent: recent
+        };
+    }
+
+    function buildSanitizedDiagnosticSummary(status, settings, activity) {
+        return {
+            generatedAt: new Date().toISOString(),
+            babelfin: buildStatusSummary(status),
+            settings: buildConfigSummary(settings),
+            recentActivity: buildActivitySummary(activity)
+        };
+    }
+
+    function selectOutputText(output) {
+        if (typeof output.focus === 'function') {
+            output.focus();
+        }
+        if (typeof output.select === 'function') {
+            output.select();
+        }
+    }
+
+    async function copySummaryText(text, output, messageNode) {
+        output.value = text;
+        if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            let copied;
+            try {
+                await navigator.clipboard.writeText(text);
+                copied = true;
+            } catch (error) {
+                copied = Boolean(error && error.copied);
+            }
+            if (copied) {
+                messageNode.textContent = t('diag.copied');
+                return;
+            }
+        }
+        messageNode.textContent = t('diag.copyFallback');
+        selectOutputText(output);
+    }
+
+    async function loadDiagnosticStatus(state) {
+        let status = state && state.status;
+        try {
+            status = await api.get('Babelfin/Admin/Status');
+        } catch (error) {
+            if (error && error.status === 0) {
+                return state && state.status;
+            }
+        }
+        return status;
+    }
+
+    async function loadDiagnosticActivity() {
+        let entries = [];
+        try {
+            entries = await api.get('Babelfin/Admin/Activity', { limit: 50 });
+        } catch (error) {
+            if (error && error.status === 0) {
+                return [];
+            }
+        }
+        return entries;
+    }
+
+    function diagnosticsTool(host) {
+        const statusLine = hint('');
+        statusLine.classList.add('hide');
+        const output = h('textarea', {
+            class: 'bf-textarea bf-diag-output',
+            readonly: true,
+            rows: 10,
+            'aria-label': t('diag.outputLabel')
+        });
+        let revision = 0;
+        const refresh = async function (copyAfterLoad) {
+            const state = S;
+            const revisionId = ++revision;
+            const [status, activity] = await Promise.all([loadDiagnosticStatus(state), loadDiagnosticActivity()]);
+            if (revisionId !== revision || !current(state)) {
+                return;
+            }
+            const summary = JSON.stringify(buildSanitizedDiagnosticSummary(status, state.config, activity), keepJsonValue, 2);
+            output.value = summary;
+            if (!copyAfterLoad) {
+                return;
+            }
+            statusLine.classList.remove('hide');
+            await copySummaryText(summary, output, statusLine);
+        };
+        const copyButton = smallButton(t('diag.copy'), async function () {
+            const state = S;
+            busy(copyButton, true);
+            try {
+                await refresh(true);
+            } finally {
+                if (current(state)) {
+                    busy(copyButton, false);
+                }
+            }
+        });
+        append(host, [
+            hint(t('diag.help')),
+            h('div', { class: 'bf-actions' }, [copyButton]),
+            statusLine,
+            output
+        ]);
+        refresh(false);
     }
 
     /** Back up and restore: download every setting, or restore from a file after seeing what would change. */
@@ -3235,7 +3460,7 @@
         // A popstate of the entry the browser is on, as the browser sends one, so the host router follows it.
         function replay() {
             if (typeof window.dispatchEvent !== 'function') { return; }
-            let event = null;
+            let event;
             try {
                 event = typeof PopStateEvent === 'function' ? new PopStateEvent('popstate', { state: history.state }) : new Event('popstate');
             } catch (e) {

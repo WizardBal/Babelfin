@@ -59,7 +59,7 @@ public sealed class RememberFlagsWarningTests
         using var host = new LocalStorageTestHost();
         host.CreatePlugin(new PluginConfiguration { ConfigVersion = PluginConfiguration.CurrentVersion });
         var (store, user) = SwitchedOff();
-        var flags = new ApiSafetyFlags { ReportFailure = fail };
+        var flags = new ApiSafetyFlags { ReportFailure = fail, Store = store };
         var me = Me(store, user, flags);
 
         var response = await me.PutSettings(TurnOn(store, user.Id), true);
@@ -108,7 +108,7 @@ public sealed class RememberFlagsWarningTests
         var store = new ApiSafetyStore();
         var user = ApiSafetyHost.Person();
         store.Inner.Save(new PersonSettings { UserId = user.Id, HandleNextEpisode = true, JellyfinChanges = new JellyfinChanges { RememberAudioSelections = true } });
-        var flags = new ApiSafetyFlags { ReportFailure = fail };
+        var flags = new ApiSafetyFlags { ReportFailure = fail, Store = store };
         var admin = ApiSafetyHost.Admin(store, flags, user);
         admin.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
         var body = store.TryGet(user.Id)!.Clone();

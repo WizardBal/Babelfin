@@ -315,6 +315,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
                     var kept = path + ".deleted-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N");
                     File.Move(path, kept);
                     _logger.LogInformation("[Babelfin] Settings of deleted person {UserId} archived as {Kept}; recovery copies require manual review and removal", userId, kept);
+                    BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".deleted-*", logger: _logger);
                 }
             }
         }
@@ -631,6 +632,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
             if (onDisk is not null && onDisk.SchemaVersion != PersonSettings.CurrentSchemaVersion)
             {
                 AtomicJsonFile.CopyDurably(path, path + ".schema-" + onDisk.SchemaVersion.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
+                BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".schema-*.bak", logger: _logger);
             }
         }
 
@@ -644,6 +646,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         {
             var backup = path + ".schema-" + newer.ToString(CultureInfo.InvariantCulture) + "-" + now.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak";
             AtomicJsonFile.CopyDurably(path, backup);
+            BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".schema-*.bak", logger: _logger);
             _logger.LogWarning("[Babelfin] Settings of person {UserId} were written by a newer Babelfin (schema {Version}); a copy was kept as {Backup}", userId, newer, backup);
         }
 
@@ -737,7 +740,10 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
             var kept = Directory.EnumerateFiles(_usersFolder, userId.ToString("N") + ".json.repaired-*.bak")
                 .Any(backup => SHA256.HashData(File.ReadAllBytes(backup)).SequenceEqual(hash));
             if (!kept)
+            {
                 AtomicJsonFile.CopyDurably(path, path + ".repaired-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
+                BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".repaired-*.bak", logger: _logger);
+            }
         }
         Migrate(settings, out var dropped);
         settings.UserId = userId;
@@ -819,6 +825,7 @@ public sealed class PersonStore : IPersonStore, IExplicitPersonUpdates, IPersonS
         var stamp = Stamp(path);
         if (_migrationBackups.TryGetValue(userId, out var kept) && kept == stamp) return;
         AtomicJsonFile.CopyDurably(path, path + ".schema-" + schema.ToString(CultureInfo.InvariantCulture) + "-" + DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".bak");
+        BackupRetention.PruneNewest(_usersFolder, Path.GetFileName(path) + ".schema-*.bak", logger: _logger);
         _migrationBackups[userId] = stamp;
     }
 

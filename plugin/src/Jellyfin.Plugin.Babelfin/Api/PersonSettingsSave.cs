@@ -145,7 +145,7 @@ internal static class PersonSettingsSave
         resolver.Invalidate(user.Id);
         record(rules.ActivityText);
         // The settings are saved either way; a flags failure is reported with the 200 (header, and the body where the view carries it).
-        var code = await PersonDocuments.SyncRememberFlagsAsync(rememberFlags, user, saved.Before, saved.Merged).ConfigureAwait(false);
+        var code = await PersonDocuments.SyncRememberFlagsAsync(rememberFlags, user, saved.Before, saved.Merged, store).ConfigureAwait(false);
         IReadOnlyList<ApiWarning>? warnings = null;
         if (code is not null)
         {

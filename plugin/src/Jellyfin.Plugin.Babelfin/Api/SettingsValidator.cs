@@ -537,11 +537,7 @@ public static class SettingsValidator
 
             Defined(layer.ForeignTitles, Join(path, "foreignTitles"));
             Defined(layer.UnlabelledAudio, Join(path, "unlabelledAudio"));
-            if (layer.UnlabelledAudio == UnlabelledAudioRule.SpecificLanguage)
-            {
-                Language(layer.UnlabelledAudioLanguage, Join(path, "unlabelledAudioLanguage"));
-            }
-            else if (!string.IsNullOrWhiteSpace(layer.UnlabelledAudioLanguage))
+            if (layer.UnlabelledAudio == UnlabelledAudioRule.SpecificLanguage || !string.IsNullOrWhiteSpace(layer.UnlabelledAudioLanguage))
             {
                 Language(layer.UnlabelledAudioLanguage, Join(path, "unlabelledAudioLanguage"));
             }
@@ -620,7 +616,7 @@ public static class SettingsValidator
 
             var values = condition.Values ?? new List<string>();
             Count(values.Count, MaxValuesPerCondition, path + ".values", "values");
-            if (condition.Kind != ConditionKind.OriginalLanguageUnderstood && values.Count(v => !string.IsNullOrWhiteSpace(v)) == 0)
+            if (condition.Kind != ConditionKind.OriginalLanguageUnderstood && !values.Any(v => !string.IsNullOrWhiteSpace(v)))
             {
                 Add(path + ".values", "this condition needs at least one value");
             }

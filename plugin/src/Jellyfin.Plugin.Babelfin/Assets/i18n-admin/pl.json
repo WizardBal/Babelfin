@@ -219,5 +219,11 @@
   "api.request-failed": "Nie udało się przetworzyć żądania. Spróbuj ponownie.",
   "warning.remember-flags-not-changed": "Ustawienia zostały zapisane, ale nie udało się zmienić własnych ustawień ścieżek Jellyfin „na podstawie poprzedniego elementu”. Babelfin spróbuje ponownie przy następnym zapisie.",
   "warning.remember-flags-not-restored": "Ustawienia zostały zapisane, ale nie udało się przywrócić własnych ustawień ścieżek Jellyfin „na podstawie poprzedniego elementu”. Babelfin spróbuje ponownie przy następnym zapisie.",
-  "activity.sessionHint": "Pokazuje aktywność od ostatniego uruchomienia Jellyfin. Wcześniejsze zdarzenia znajdują się w dziennikach Jellyfin (Panel administracyjny → Dzienniki)."
+  "activity.sessionHint": "Pokazuje aktywność od ostatniego uruchomienia Jellyfin. Wcześniejsze zdarzenia znajdują się w dziennikach Jellyfin (Panel administracyjny → Dzienniki).",
+  "diag.title": "Podsumowanie diagnostyczne",
+  "diag.help": "Tworzy oczyszczone podsumowanie do zgłoszeń błędów. Adresy URL serwera, ścieżki folderów, tokeny, nazwy kont i tytuły są pomijane.",
+  "diag.copy": "Kopiuj oczyszczone podsumowanie diagnostyczne",
+  "diag.copied": "Podsumowanie diagnostyczne skopiowano do schowka.",
+  "diag.copyFallback": "Skopiuj podsumowanie diagnostyczne z pola poniżej.",
+  "diag.outputLabel": "Oczyszczone podsumowanie diagnostyczne"
 }

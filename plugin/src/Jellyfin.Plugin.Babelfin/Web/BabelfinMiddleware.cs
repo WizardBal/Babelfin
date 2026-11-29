@@ -144,19 +144,22 @@ public sealed class BabelfinMiddleware
         }
 
         var originalBody = response.Body;
-        await using var buffer = new MemoryStream();
-        response.Body = buffer;
-        try
+        var buffer = new MemoryStream();
+        await using (buffer.ConfigureAwait(false))
         {
-            await _next(context).ConfigureAwait(false);
-        }
-        finally
-        {
-            response.Body = originalBody;
-            request.Method = originalMethod;
-            RestoreHeader(request, "Accept-Encoding", acceptEncoding);
-            RestoreHeader(request, "If-None-Match", ifNoneMatch);
-            RestoreHeader(request, "If-Modified-Since", ifModifiedSince);
+            response.Body = buffer;
+            try
+            {
+                await _next(context).ConfigureAwait(false);
+            }
+            finally
+            {
+                response.Body = originalBody;
+                request.Method = originalMethod;
+                RestoreHeader(request, "Accept-Encoding", acceptEncoding);
+                RestoreHeader(request, "If-None-Match", ifNoneMatch);
+                RestoreHeader(request, "If-Modified-Since", ifModifiedSince);
+            }
         }
 
         byte[] inner = buffer.ToArray();
@@ -191,7 +194,7 @@ public sealed class BabelfinMiddleware
             response.Headers.Remove("Last-Modified");
             response.Headers.Remove("Accept-Ranges");
             response.Headers.ContentLength = null;
-            await ResponseWriter.WriteAsync(context, page.Payload, page.ETag, "no-cache", acceptEncoding.ToString(), ifNoneMatch.ToString()).ConfigureAwait(false);
+            await ResponseWriter.WriteAsync(context, page.Payload, page.ETag, "no-cache", acceptEncoding.ToString(), ifNoneMatch.ToString(), restrictFraming: false).ConfigureAwait(false);
         }
         catch (Exception) when (context.RequestAborted.IsCancellationRequested)
         {

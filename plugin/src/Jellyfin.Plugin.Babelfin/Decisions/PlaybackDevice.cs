@@ -7,10 +7,11 @@ namespace Jellyfin.Plugin.Babelfin.Decisions;
 /// <summary>What a PlaybackInfo request says about playback besides the profile (read by the filter).</summary>
 /// <param name="DirectPlayDisabled">The request asked for no direct play (query enableDirectPlay or body EnableDirectPlay false).</param>
 /// <param name="MaxStreamingBitrate">The request's maximum streaming bitrate (query or body), or null.</param>
-internal sealed record PlaybackLimits(bool DirectPlayDisabled, int? MaxStreamingBitrate)
+/// <param name="DirectStreamDisabled">The request disallowed direct streaming / remux video or audio stream copy.</param>
+internal sealed record PlaybackLimits(bool DirectPlayDisabled, int? MaxStreamingBitrate, bool DirectStreamDisabled = false)
 {
     /// <summary>Gets the limits of a request that names none.</summary>
-    internal static PlaybackLimits None { get; } = new(false, null);
+    internal static PlaybackLimits None { get; } = new(false, null, false);
 }
 
 /// <summary>The app's playback profile for the PlaybackInfo request being handled, flowing with the request's async context.</summary>

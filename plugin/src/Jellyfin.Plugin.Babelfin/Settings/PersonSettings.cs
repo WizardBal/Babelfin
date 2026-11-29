@@ -486,6 +486,10 @@ public class PersonSettings
         UseEverydayEverywhere = template.UseEverydayEverywhere;
         PerLibrary = template.PerLibrary;
         Seed ??= new SeedRecord { SeededAt = DateTime.UtcNow };
+        foreach (var field in template.Everyday.SetFields())
+        {
+            Seed.Assumed.RemoveAll(a => string.Equals(a.Field, field, StringComparison.OrdinalIgnoreCase));
+        }
         Seed.FromTemplate = true;
     }
 

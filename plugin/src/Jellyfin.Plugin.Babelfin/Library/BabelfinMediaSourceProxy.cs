@@ -102,6 +102,8 @@ public class BabelfinMediaSourceProxy : DispatchProxy, IDisposable
         {
             disposable.Dispose();
         }
+
+        GC.SuppressFinalize(this);
     }
 
     /// <inheritdoc />

@@ -153,7 +153,7 @@ public class BabelfinController : ControllerBase
             .Where(s => string.IsNullOrEmpty(mediaSourceId) || string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase))
             .Select(s =>
             {
-                var record = _stats.GetDecision(user.Id, item.Id, s.Id)?.DeviceFreeView();
+                var record = (_stats.DecisionFor(s) ?? _stats.GetDecision(user.Id, item.Id, s.Id))?.DeviceFreeView();
                 var decision = record?.Decision;
                 return new
                 {
@@ -279,7 +279,7 @@ public class BabelfinController : ControllerBase
         item = forItem;
         var result = sources.Where(s => string.IsNullOrEmpty(mediaSourceId) || string.Equals(s.Id, mediaSourceId, StringComparison.OrdinalIgnoreCase)).Select(s =>
         {
-            var record = _stats.GetDecision(user.Id, item.Id, s.Id)?.DeviceFreeView();
+            var record = (_stats.DecisionFor(s) ?? _stats.GetDecision(user.Id, item.Id, s.Id))?.DeviceFreeView();
             var engine = record?.Decision?.Engine;
             if (engine is null && record is { Outcome: DecisionOutcome.PassedThrough })
             {
@@ -305,14 +305,15 @@ public class BabelfinController : ControllerBase
                     item.Id.ToString("N"));
             }
 
-            var audio = engine?.Tracks.FirstOrDefault(t => t.Track.Index == engine.AudioIndex);
-            var subtitle = engine?.Tracks.FirstOrDefault(t => t.Track.Index == engine.SubtitleIndex);
+            var audio = engine?.Tracks.FirstOrDefault(t => t.Track.Type == Jellyfin.Plugin.Babelfin.Engine.Classification.TrackType.Audio && t.Track.Index == engine.AudioIndex);
+            var audioLanguage = audio?.Language ?? (engine is null ? null : Admin.Coverage.AssumedAudioLanguage(engine, languages));
+            var subtitle = engine?.Tracks.FirstOrDefault(t => t.Track.Type == Jellyfin.Plugin.Babelfin.Engine.Classification.TrackType.Subtitle && t.Track.Index == engine.SubtitleIndex);
             return new ChoiceDto(
                 s.Id,
                 record?.Outcome.ToString() ?? "None",
                 engine?.AudioIndex,
-                audio?.Language?.Code,
-                audio?.Language is null ? null : languages.EnglishName(audio.Language),
+                audioLanguage?.Code,
+                audioLanguage is null ? null : languages.EnglishName(audioLanguage),
                 engine?.SubtitleIndex,
                 subtitle?.Language?.Code,
                 subtitle?.Language is null ? null : languages.EnglishName(subtitle.Language),
@@ -336,6 +337,7 @@ public class BabelfinController : ControllerBase
         return Ok(new
         {
             version = Plugin.VersionString,
+            jellyfinVersion = typeof(ILibraryManager).Assembly.GetName().Version?.ToString() ?? "unknown",
             wrapped = _stats.Wrapped,
             innerType = _stats.InnerTypeName,
             staticCalls = _stats.StaticCalls,

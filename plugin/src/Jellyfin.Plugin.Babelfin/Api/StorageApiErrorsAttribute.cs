@@ -40,7 +40,8 @@ public sealed class StorageApiErrorsAttribute : ExceptionFilterAttribute
             // The web server's own refusal (a body over the route's size limit is 413) keeps its status: it derives from IOException but is no storage failure.
             var tooLarge = badRequest.StatusCode == StatusCodes.Status413PayloadTooLarge;
             context.Result = new ObjectResult(new ApiProblem(tooLarge ? "The request is too large." : "The request could not be read.", Array.Empty<ValidationError>())
-            { Code = tooLarge ? "request-too-large" : "request-failed" }) { StatusCode = badRequest.StatusCode };
+            { Code = tooLarge ? "request-too-large" : "request-failed" })
+            { StatusCode = badRequest.StatusCode };
             context.ExceptionHandled = true;
             return;
         }

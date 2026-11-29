@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.Babelfin.Configuration;
@@ -22,6 +23,7 @@ namespace Jellyfin.Plugin.Babelfin;
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
     private readonly object _configurationWriteGate = new();
+    internal object ConfigLock { get; } = new();
     private int? _preservationVersion;
     private bool _explicitConfigurationSave;
     private bool _configurationLoadFailed;
@@ -96,10 +98,55 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
         var folder = BackupsFolder;
         Directory.CreateDirectory(folder);
         var label = _preserveUnreadableOriginal ? "unreadable" : "version" + version;
-        var target = Path.Combine(folder, $"settings-{label}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}.xml");
-        AtomicJsonFile.CopyDurably(ConfigurationFilePath, target);
+        var pattern = $"settings-{label}-*.xml";
+        var sourceBytes = File.ReadAllBytes(ConfigurationFilePath);
+        if (!HasIdenticalBackup(folder, pattern, sourceBytes))
+        {
+            var target = Path.Combine(folder, $"settings-{label}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fffffff}.xml");
+            AtomicJsonFile.CopyDurably(ConfigurationFilePath, target);
+            BackupRetention.PruneNewest(folder, pattern);
+        }
+
         _preservationVersion = null;
         _preserveUnreadableOriginal = false;
+    }
+
+    private static bool HasIdenticalBackup(string folder, string pattern, byte[] sourceBytes)
+    {
+        var sourceHash = SHA256.HashData(sourceBytes);
+        string[] existingFiles;
+        try
+        {
+            existingFiles = Directory.GetFiles(folder, pattern);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        foreach (var existing in existingFiles)
+        {
+            try
+            {
+                var info = new FileInfo(existing);
+                if (!info.Exists || info.Length != sourceBytes.LongLength)
+                {
+                    continue;
+                }
+
+                var candidateHash = SHA256.HashData(File.ReadAllBytes(existing));
+                if (candidateHash.AsSpan().SequenceEqual(sourceHash))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Unreadable backup candidate: proceed as non-matching so a clean copy can still be written.
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Preserves the original before any explicit administrative replacement, including a failed startup upgrade.</summary>

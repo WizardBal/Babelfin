@@ -160,8 +160,6 @@ public sealed class PlaybackMonitor : IHostedService
         r.Playing = true;
         r.LastProgressAt = now;
         r.ExpireCommands(now);
-        // Audio can be left to Jellyfin and can change in the same report as a subtitle reset.
-        r.ObserveAudio(audio, now);
         // Even indexless reports must notice a new target, so an older acknowledgement
         // cannot survive a target change and later make its first application look manual.
         SyncExpectedTargets(r);
@@ -169,6 +167,15 @@ public sealed class PlaybackMonitor : IHostedService
         {
             return default;
         }
+
+        // Do not stamp baseline indices or skip startup correction while the initial choice lookup is in flight.
+        if (r.ChoiceLookupPending && !r.HasExpected)
+        {
+            return default;
+        }
+
+        // Audio can be left to Jellyfin and can change in the same report as a subtitle reset.
+        r.ObserveAudio(audio, now);
 
         int? sendAudio = null, sendSubtitle = null;
         // Start one shared correction window at the first indexed report. Indexless starts
@@ -577,58 +584,76 @@ public sealed class PlaybackMonitor : IHostedService
                 // Reserve even a failed/empty attempt under the registry lock: progress is not a retry
                 // loop. A new play/source resets it; PlaybackInfo can still supply expected tracks later.
                 r.ChoiceLookupAttempted = true;
+                r.ChoiceLookupPending = true;
                 resolveChoice = true;
             }
         });
-        if (ended is not null)
+        try
         {
-            RememberSettled(ended, user, item);
-        }
-
-        // 2. No expected tracks yet (the app never asked PlaybackInfo with this session): Babelfin's choice, or the app's own.
-        if (resolveChoice)
-        {
-            user ??= _userManager.GetUserById(userId);
-            if (user is null) return;
-            var choice = Choice(user, item, entry.MediaSourceId, config);
-            if (choice.Found)
+            if (ended is not null)
             {
-                // What the indices mean from now on, when the lookup fetched the source (a served decision fetches nothing).
-                var streams = PlayStreams.Of(choice.Source);
-                var reported = audio.HasValue || subtitle.HasValue;
-                // The cached choice was made for an app whose limits changed it (DeviceAudio/DeviceSubtitle): this play, which skipped
-                // the filter or whose registration wasn't adopted, may have received either track.
-                var device = choice.DeviceAudio is not null || choice.DeviceSubtitle is not null;
-                // Subtitles left to Jellyfin (only unlabelled tracks could fit) are Jellyfin's: never the app's own choice to trust.
-                var own = reported && (device
-                    ? PlaybackInfoFilter.DiffersFromOwn(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle, choice.DeviceAudio ?? choice.Audio, choice.DeviceSubtitle ?? choice.Subtitle)
-                    : TrackIndices.Differs(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle));
+                RememberSettled(ended, user, item);
+            }
+
+            // 2. No expected tracks yet (the app never asked PlaybackInfo with this session): Babelfin's choice, or the app's own.
+            if (resolveChoice)
+            {
+                user ??= _userManager.GetUserById(userId);
+                if (user is null) return;
+                var choice = Choice(user, item, entry.MediaSourceId, config);
+                if (choice.Found)
+                {
+                    // What the indices mean from now on, when the lookup fetched the source (a served decision fetches nothing).
+                    var streams = PlayStreams.Of(choice.Source);
+                    var reported = audio.HasValue || subtitle.HasValue;
+                    // The cached choice was made for an app whose limits changed it (DeviceAudio/DeviceSubtitle): this play, which skipped
+                    // the filter or whose registration wasn't adopted, may have received either track.
+                    var device = choice.DeviceAudio is not null || choice.DeviceSubtitle is not null;
+                    // Subtitles left to Jellyfin (only unlabelled tracks could fit) are Jellyfin's: never the app's own choice to trust.
+                    var own = reported && (device
+                        ? PlaybackInfoFilter.DiffersFromOwn(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle, choice.DeviceAudio ?? choice.Audio, choice.DeviceSubtitle ?? choice.Subtitle)
+                        : TrackIndices.Differs(audio, choice.SubtitleNoCorrection ? null : subtitle, choice.Audio, choice.Subtitle));
+                    _registry.UpdateExisting(session.Id, r =>
+                    {
+                        if (r.PlayId == entry.PlayId && !r.HasExpected)
+                        {
+                            r.HasExpected = true;
+                            r.ChoiceLookupPending = false;
+                            r.ChoiceAudio = choice.Audio;
+                            r.ChoiceSubtitle = choice.Subtitle;
+                            r.SubtitleNoCorrection = choice.SubtitleNoCorrection;
+                            if (!device)
+                            {
+                                r.ExpectedAudio = own ? audio ?? choice.Audio : choice.Audio;
+                                r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle : choice.Subtitle;
+                            }
+                            else
+                            {
+                                // Either choice reported is expected as reported (not trusted). A stream the report doesn't name, where the
+                                // two choices differ, has no expected track: correction never sends the device-free track to a play that
+                                // may be on the one its app can play.
+                                r.ExpectedAudio = own ? audio ?? choice.Audio : audio ?? (choice.DeviceAudio is not null ? null : choice.Audio);
+                                r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle
+                                    : choice.SubtitleNoCorrection ? choice.Subtitle
+                                    : subtitle ?? (choice.DeviceSubtitle is not null ? null : choice.Subtitle);
+                            }
+
+                            r.Trusted |= own;
+                            if (streams is not null && r.Streams?.IsFor(streams.SourceId) != true) r.Streams = streams;
+                        }
+                    });
+                }
+            }
+        }
+        finally
+        {
+            if (resolveChoice)
+            {
                 _registry.UpdateExisting(session.Id, r =>
                 {
-                    if (r.PlayId == entry.PlayId && !r.HasExpected)
+                    if (r.PlayId == entry.PlayId && r.ChoiceLookupPending)
                     {
-                        r.HasExpected = true;
-                        r.ChoiceAudio = choice.Audio;
-                        r.ChoiceSubtitle = choice.Subtitle;
-                        r.SubtitleNoCorrection = choice.SubtitleNoCorrection;
-                        if (!device)
-                        {
-                            r.ExpectedAudio = own ? audio ?? choice.Audio : choice.Audio;
-                            r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle : choice.Subtitle;
-                        }
-                        else
-                        {
-                            // Either choice reported is expected as reported (not trusted). A stream the report doesn't name, where the
-                            // two choices differ, has no expected track: correction never sends the device-free track to a play that
-                            // may be on the one its app can play.
-                            r.ExpectedAudio = own ? audio ?? choice.Audio : audio ?? (choice.DeviceAudio is not null ? null : choice.Audio);
-                            r.ExpectedSubtitle = own && !choice.SubtitleNoCorrection ? subtitle ?? choice.Subtitle
-                                : choice.SubtitleNoCorrection ? choice.Subtitle
-                                : subtitle ?? (choice.DeviceSubtitle is not null ? null : choice.Subtitle);
-                        }
-
-                        r.Trusted |= own;
-                        if (streams is not null && r.Streams?.IsFor(streams.SourceId) != true) r.Streams = streams;
+                        r.ChoiceLookupPending = false;
                     }
                 });
             }

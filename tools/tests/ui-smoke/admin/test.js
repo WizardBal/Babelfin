@@ -1442,8 +1442,8 @@ async function main() {
         const tools = await openFold(env, 'tools');
         ok(env.storage.get('babelfin.admin.open.tools') === '1', 'Troubleshooting remembers it is open');
         const body = page.querySelector('#bfTools');
-        eq(body.children.map((c) => c.id), ['bf-group-check', 'bf-group-activity'], 'groups: Check a title, Activity');
-        eq(['check', 'activity'].map((id) => [agroup(env, id).button.textContent, agroup(env, id).open]), [['Check a title', false], ['Activity', false]], 'titles, all closed');
+        eq(body.children.map((c) => c.id), ['bf-group-check', 'bf-group-activity', 'bf-group-diagnostics'], 'groups: Check a title, Activity, Diagnostic summary');
+        eq(['check', 'activity', 'diagnostics'].map((id) => [agroup(env, id).button.textContent, agroup(env, id).open]), [['Check a title', false], ['Activity', false], ['Diagnostic summary', false]], 'titles, all closed');
         ok(!body.querySelector('input[type="file"]') && body.textContent.indexOf('Download all settings') < 0, 'Back up and restore is not in Troubleshooting');
         const text = body.textContent;
         ['Coverage', 'Preview', 'Download CSV', 'Count', 'Show only', 'Or only a show', 'Choose a library'].forEach((s) => ok(text.indexOf(s) < 0, 'no "' + s + '"'));
@@ -1626,8 +1626,8 @@ async function main() {
             const strings = visibleStrings(e.page.querySelector('.bf-dash'), null).map((x) => x.text);
             eq(strings.filter((s) => rawKey.test(s)), [], lang + ': no untranslated key shows');
             eq(e.page.querySelector('details[data-fold="tools"] summary h3').textContent, table['tools.title'], lang + ': the Troubleshooting title');
-            eq(['apps', 'newUsers', 'recognition', 'check', 'activity'].map((id) => agroup(e, id).button.textContent),
-                [table['apps.title'], table['template.group'], table['recognition.title'], table['check.title'], table['activity.title']], lang + ': group titles');
+            eq(['apps', 'newUsers', 'recognition', 'check', 'activity', 'diagnostics'].map((id) => agroup(e, id).button.textContent),
+                [table['apps.title'], table['template.group'], table['recognition.title'], table['check.title'], table['activity.title'], table['diag.title']], lang + ': group titles');
             eq([e.page.querySelector('details[data-fold="backup"] summary h3').textContent, plainText(e.page.querySelector('section[data-section="libraries"] h3')), e.page.querySelector('section[data-section="libraries"] .bf-section-lede').textContent],
                 [table['backup.title'], table['defaults.title'], table['defaults.help']], lang + ': Back up and restore, Defaults for everyone and its line');
             eq(e.page.querySelector('#bfRestoreDefaults').textContent, table['advanced.restore'], lang + ': Restore defaults');
@@ -1736,7 +1736,7 @@ async function main() {
         await settle(40);
         ok(env3.page.querySelector('#bfLibraries').textContent.indexOf(en['people.needsUpdate']) >= 0, 'missing libraryTable: the Libraries section shows the reload line');
         eq(env3.page.querySelectorAll('#bfAdvanced .bf-group-title').map((x) => x.textContent), ['Apps', 'New users', 'Track recognition'], 'missing disclosure: plain titled groups');
-        eq(env3.page.querySelectorAll('#bfTools .bf-group-title').map((x) => x.textContent), ['Check a title', 'Activity'], 'Troubleshooting too');
+        eq(env3.page.querySelectorAll('#bfTools .bf-group-title').map((x) => x.textContent), ['Check a title', 'Activity', 'Diagnostic summary'], 'Troubleshooting too');
         ok(!!env3.page.querySelector('#bfAdvanced .bf-restore button'), 'Restore defaults is there without them');
         eq([peopleCells(env3, 'Anna'), peopleCells(env3, 'Ben')], [['Set per library', 'Set per library'], ['Default', 'Default']], 'the People words work without them');
         const c = env3.page.querySelector('#bfTools .bf-group-body select');

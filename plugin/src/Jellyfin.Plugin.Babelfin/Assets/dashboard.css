@@ -126,6 +126,15 @@
 .babelfinDashboard .bfui-table .bfui-table-all td { background: rgba(255, 255, 255, 0.04); }
 .babelfinDashboard .bfui-table .bfui-table-name { font-weight: 500; }
 .babelfinDashboard .bfui-table .bfui-select { font-size: 0.95em; }
+
+.bf-diag-output {
+    font-family: monospace;
+    font-size: 0.85em;
+    inline-size: 100%;
+    min-block-size: 12em;
+    margin-block-start: 0.5em;
+    resize: vertical;
+}
 /* The person editor sits inside the People table: its own table keeps the shared component's lines only */
 .babelfinDashboard .bf-table .bfui-table th,
 .babelfinDashboard .bf-table .bfui-table td { border-bottom: 0; }
@@ -148,7 +157,8 @@
 .babelfinDashboard .bf-person-overrides-list > .bf-btn { margin-top: 0.4em; }
 .babelfinDashboard .bf-table .bfui-overrides th,
 .babelfinDashboard .bf-table .bfui-overrides td { vertical-align: top; }
-.babelfinDashboard .bf-table .bfui-overrides-name { font-weight: 500; }.babelfinDashboard .bf-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; margin: 0.4em 0; }
+.babelfinDashboard .bf-table .bfui-overrides-name { font-weight: 500; }
+.babelfinDashboard .bf-copy { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em; margin: 0.4em 0; }
 
 /* Track recognition */
 .babelfinDashboard .bf-kw-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14em, 1fr)); gap: 0 1.2em; }

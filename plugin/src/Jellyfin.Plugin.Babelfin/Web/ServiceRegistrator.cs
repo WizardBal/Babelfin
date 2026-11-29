@@ -15,6 +15,7 @@ using Jellyfin.Plugin.Babelfin.Settings;
 using Jellyfin.Plugin.Babelfin.Storage;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Collections;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
@@ -58,7 +59,12 @@ public class ServiceRegistrator : IPluginServiceRegistrator
             DataFolder(sp, sp.GetRequiredService<ILogger<LibraryFacts>>()),
             sp.GetRequiredService<ILibraryManager>(),
             sp.GetRequiredService<ILogger<LibraryFacts>>()));
-        serviceCollection.AddSingleton<IItemContextBuilder, ItemContextBuilder>();
+        serviceCollection.AddSingleton<IItemContextBuilder>(sp => new ItemContextBuilder(
+            sp.GetRequiredService<ILibraryManager>(),
+            sp.GetRequiredService<ICollectionManager>(),
+            sp.GetRequiredService<ILibraryFacts>(),
+            sp.GetRequiredService<ILogger<ItemContextBuilder>>(),
+            sp.GetRequiredService<IPersonStore>()));
 
         // activity log, compatibility mode, the person's remember-flags switch.
         serviceCollection.AddSingleton<ActivityLog>();

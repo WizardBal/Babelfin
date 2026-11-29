@@ -51,15 +51,13 @@ public sealed record SeedInputs(
 }
 
 /// <summary>
-/// Seeds a person's starting point from their Jellyfin settings, recording every guess as "assumed".
+/// Seeds a person's starting point from their Jellyfin language preferences, recording every fallback guess as "assumed".
 /// <list type="number">
-/// <item>Understood: the Jellyfin audio preference (the "OriginalLanguage" sentinel is skipped and instead sets
-/// <see cref="SettingsLayer.ForeignTitles"/> to <see cref="ForeignTitlesRule.OriginalWithSubtitles"/>, so the chain starts with the original).</item>
+/// <item>Understood: the Jellyfin audio preference ("OriginalLanguage" sentinel entries are skipped).</item>
 /// <item>Reads: the Jellyfin subtitle preference.</item>
 /// <item>An empty list is filled from the other list ("other-field", or that list's own source when it was assumed too), else the reported
 /// UI language ("ui"), else the server's metadata language ("server"); each of those is recorded in <see cref="SeedRecord.Assumed"/>.</item>
-/// <item>Subtitle mode: None → off in both cases; OnlyForced → partial only in both; Always → full in both; Smart and Default leave the starter to decide.</item>
-/// <item>"Play default audio track regardless of language" is deliberately not seeded.</item>
+/// <item>Raw Jellyfin language preferences and subtitle mode are kept in <see cref="SeedRecord"/> for reference without copying subtitle modes or foreign-title rules into Babelfin's settings.</item>
 /// </list>
 /// </summary>
 public static class PersonSeeder
@@ -83,12 +81,10 @@ public static class PersonSeeder
         var everyday = new SettingsLayer();
 
         var understood = new List<string>();
-        var originalFirst = false;
         foreach (var raw in Split(inputs.AudioLanguagePreference))
         {
             if (string.Equals(raw, SeedInputs.OriginalLanguageSentinel, StringComparison.OrdinalIgnoreCase))
             {
-                originalFirst = true;
                 continue;
             }
 
@@ -113,7 +109,6 @@ public static class PersonSeeder
 
         // Only the languages are detected. Which tracks play stays the video's (and Jellyfin's) until the person chooses: their Jellyfin
         // subtitle mode and "original language first" are kept in the seed record for reference, not copied into Babelfin's settings.
-        _ = originalFirst;
         everyday.Understood = understood.ToArray();
         everyday.Reads = reads.ToArray();
 

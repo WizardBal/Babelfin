@@ -219,5 +219,11 @@
   "api.request-failed": "Impossibile elaborare la richiesta. Riprova.",
   "warning.remember-flags-not-changed": "Le impostazioni sono state salvate, ma non è stato possibile modificare le impostazioni delle tracce «sulla base dell'elemento precedente» di Jellyfin. Babelfin riproverà al prossimo salvataggio.",
   "warning.remember-flags-not-restored": "Le impostazioni sono state salvate, ma non è stato possibile ripristinare le impostazioni delle tracce «sulla base dell'elemento precedente» di Jellyfin. Babelfin riproverà al prossimo salvataggio.",
-  "activity.sessionHint": "Mostra le attività dall’ultimo avvio di Jellyfin. Gli eventi precedenti si trovano nei registri di Jellyfin (Pannello di controllo → Log)."
+  "activity.sessionHint": "Mostra le attività dall’ultimo avvio di Jellyfin. Gli eventi precedenti si trovano nei registri di Jellyfin (Pannello di controllo → Log).",
+  "diag.title": "Riepilogo diagnostico",
+  "diag.help": "Crea un riepilogo anonimizzato per segnalare errori. URL del server, percorsi delle cartelle, token, nomi account e titoli vengono omessi.",
+  "diag.copy": "Copia riepilogo diagnostico anonimizzato",
+  "diag.copied": "Riepilogo diagnostico copiato negli appunti.",
+  "diag.copyFallback": "Copia il riepilogo diagnostico dal riquadro qui sotto.",
+  "diag.outputLabel": "Riepilogo diagnostico anonimizzato"
 }

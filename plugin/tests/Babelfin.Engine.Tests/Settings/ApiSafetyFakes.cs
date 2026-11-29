@@ -54,11 +54,24 @@ internal sealed class ApiSafetyFlags : IRememberFlags
     /// <summary>Gets or sets whether apply and restore report a failed Jellyfin update (false), as the production service does, instead of throwing.</summary>
     internal bool ReportFailure;
 
+    internal IPersonStore? Store;
+
     public Task<bool> ApplyAsync(User user, CancellationToken token) { Applied.Add(user.Id); return Task.FromResult(!ReportFailure); }
     public Task<bool> RestoreAsync(User user, CancellationToken token)
     {
         if (FailRestore) { throw new IOException("Test restore failure"); }
         Restored.Add(user.Id);
+        if (!ReportFailure && Store is not null)
+        {
+            Store.Update(user.Id, current =>
+            {
+                if (current is null) { return null; }
+                var copy = current.Clone();
+                copy.JellyfinChanges = null;
+                return copy;
+            });
+        }
+
         return Task.FromResult(!ReportFailure);
     }
 

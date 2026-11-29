@@ -219,5 +219,11 @@
   "api.request-failed": "Het verzoek kon niet worden verwerkt. Probeer het opnieuw.",
   "warning.remember-flags-not-changed": "Je instellingen zijn opgeslagen, maar de eigen spoorinstellingen „op basis van vorig item” van Jellyfin konden niet worden gewijzigd. Babelfin probeert het opnieuw wanneer je weer opslaat.",
   "warning.remember-flags-not-restored": "Je instellingen zijn opgeslagen, maar de eigen spoorinstellingen „op basis van vorig item” van Jellyfin konden niet worden teruggezet. Babelfin probeert het opnieuw wanneer je weer opslaat.",
-  "activity.sessionHint": "Toont activiteit sinds Jellyfin voor het laatst is gestart. Eerdere gebeurtenissen staan in de logboeken van Jellyfin (Dashboard → Logboeken)."
+  "activity.sessionHint": "Toont activiteit sinds Jellyfin voor het laatst is gestart. Eerdere gebeurtenissen staan in de logboeken van Jellyfin (Dashboard → Logboeken).",
+  "diag.title": "Diagnoseoverzicht",
+  "diag.help": "Maakt een opgeschoond overzicht voor bugrapporten. Server-URLs, mappaden, tokens, accountnamen en titels worden weggelaten.",
+  "diag.copy": "Opgeschoond diagnoseoverzicht kopiëren",
+  "diag.copied": "Diagnoseoverzicht gekopieerd naar het klembord.",
+  "diag.copyFallback": "Kopieer het diagnoseoverzicht uit het vak hieronder.",
+  "diag.outputLabel": "Opgeschoond diagnoseoverzicht"
 }

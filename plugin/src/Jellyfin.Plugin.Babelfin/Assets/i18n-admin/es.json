@@ -219,5 +219,11 @@
   "api.request-failed": "No se pudo procesar la solicitud. Inténtalo de nuevo.",
   "warning.remember-flags-not-changed": "Tus ajustes se guardaron, pero no se pudieron cambiar los ajustes de pistas «basados en el elemento anterior» del propio Jellyfin. Babelfin lo volverá a intentar la próxima vez que guardes.",
   "warning.remember-flags-not-restored": "Tus ajustes se guardaron, pero no se pudieron restaurar los ajustes de pistas «basados en el elemento anterior» del propio Jellyfin. Babelfin lo volverá a intentar la próxima vez que guardes.",
-  "activity.sessionHint": "Muestra la actividad desde el último inicio de Jellyfin. Los eventos anteriores están en los registros de Jellyfin (Panel de control → Registros)."
+  "activity.sessionHint": "Muestra la actividad desde el último inicio de Jellyfin. Los eventos anteriores están en los registros de Jellyfin (Panel de control → Registros).",
+  "diag.title": "Resumen de diagnóstico",
+  "diag.help": "Genera un resumen anonimizado para informes de errores. Se omiten las URL del servidor, rutas de carpetas, tokens, nombres de cuentas y títulos.",
+  "diag.copy": "Copiar resumen de diagnóstico anonimizado",
+  "diag.copied": "Resumen de diagnóstico copiado al portapapeles.",
+  "diag.copyFallback": "Copia el resumen de diagnóstico del cuadro de abajo.",
+  "diag.outputLabel": "Resumen de diagnóstico anonimizado"
 }

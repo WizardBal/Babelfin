@@ -56,7 +56,7 @@ public class ApiSafetyOverridesTests
             case "understood": layer.WhenAudioUnderstood = SubtitleWant.Full; break;
             case "notUnderstood": layer.WhenAudioNotUnderstood = SubtitleWant.Off; break;
             case "languages": layer.SubtitleLanguages = new[] { "ja", "en" }; break;
-            case "unrelated": layer.AvoidCommentary = true; break;
+            case "unrelated": layer.Memory = MemoryScope.Season; break;
         }
 
         var before = Json(stored);

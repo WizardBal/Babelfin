@@ -18,7 +18,7 @@ async function env(options = {}) {
         if (name !== 'dashboard.js') return text;
         if (process.env.BF_ADMIN_DASHBOARD_SOURCE) text = fs.readFileSync(process.env.BF_ADMIN_DASHBOARD_SOURCE, 'utf8');
         if (options.patch) text = options.patch(text);
-        return text.replace(/\}\)\(\);\s*$/, 'window.adminFixture = { api, state: () => S, save: savePage, render: renderSettings, refresh: refreshAfterMutation, preview: renderImportPreview, libraries: renderLibraries, people: renderPeople, advanced: renderAdvanced, activity: activityTool, apps: appsGroup, check: checkTool, backup: backupTool, reset: resetTool, person: personEditor, fields: typeof editedFields === "function" ? editedFields : () => [] };\n})();');
+        return text.replace(/\}\)\(\);\s*$/, 'window.adminFixture = { api, state: () => S, save: savePage, render: renderSettings, refresh: refreshAfterMutation, preview: renderImportPreview, libraries: renderLibraries, people: renderPeople, advanced: renderAdvanced, activity: activityTool, diagnostics: diagnosticsTool, buildSummary: buildSanitizedDiagnosticSummary, apps: appsGroup, check: checkTool, backup: backupTool, reset: resetTool, person: personEditor, fields: typeof editedFields === "function" ? editedFields : () => [] };\n})();');
     }, afterScript(name, ctx) {
         if (name !== 'dashboard.js') return;
         ctx.Emby = { Page: { show: async (...args) => ctx.routeCalls.push(['show', ...args]), back: async () => ctx.routeCalls.push(['back']) } };
@@ -1555,3 +1555,144 @@ test('the dashboard request helper and BabelfinUI.api differ on the wire only wh
         assert.equal(putA.error.body, undefined);
     } finally { r.ctx.BabelfinDashboard.hide(); }
 });
+
+test('People editor preserves row: editor.row on post-save reload error so closePerson cleans the DOM', async () => {
+    const r = await env();
+    try {
+        r.page.querySelector('#bfPeople tbody tr button').click(); await settle(40);
+        assert.equal(r.page.querySelectorAll('.bf-editor-row').length, 1);
+        const editorRow = r.page.querySelector('.bf-editor-row');
+        r.a.state().choiceStatus = { refresh() { throw new Error('post-save status failure'); } };
+        editorRow.querySelector('input[type="checkbox"]').click();
+        editorRow.querySelector('button.button-submit').click(); await settle(40);
+        assert.ok(r.a.state().person && r.a.state().person.row, 'post-save reload error preserves editor.row');
+        r.page.querySelector('#bfPeople tbody tr button').click(); await settle();
+        assert.equal(r.a.state().person, null);
+        assert.equal(r.page.querySelectorAll('.bf-editor-row').length, 0);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('People editor CopyTo ignores stale completion after re-entry', async () => {
+    const r = await env();
+    try {
+        r.page.querySelector('#bfPeople tbody tr button').click(); await settle(40);
+        const editorRow = r.page.querySelector('.bf-editor-row');
+        const held = defer(), post = r.a.api.post;
+        r.a.api.post = (route, ...args) => String(route).includes('/CopyTo/') ? held.promise : post(route, ...args);
+        editorRow.querySelector('.bf-copy button').click(); await settle(3);
+        const confirm = r.document.querySelectorAll('.bfui-dialog button')[1];
+        assert.ok(confirm);
+        confirm.click(); await settle();
+        await reenter(r);
+        const toastsBefore = r.document.querySelectorAll('.bfui-toast').length;
+        held.resolve({ SourceUserId: 'u1', TargetUserId: 'u2', SkippedItemIds: [] });
+        await settle(20);
+        assert.equal(r.document.querySelectorAll('.bfui-toast').length, toastsBefore, 'late CopyTo response shows no toast after re-entry');
+        assert.equal(r.a.state().person, null);
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('buildSanitizedDiagnosticSummary captures safe diagnostics and omits paths, URLs, tokens, names and titles', async () => {
+    const r = await env();
+    try {
+        const secrets = [
+            'C:\\secret-disk\\babelfin',
+            'https://secret-host.internal:8920/jf',
+            'super-secret-token-value',
+            '11111111111111111111111111111111',
+            'Alice SecretUser',
+            'Private Show Title S01E01',
+            'PrivateLibraryName',
+        ];
+        const summary = copy(r.a.buildSummary({
+            version: '0.21.0.0',
+            jellyfinVersion: '10.11.7.0',
+            wrapped: true,
+            innerType: 'MediaSourceManager',
+            enabled: true,
+            dryRun: false,
+            dataFolder: secrets[0],
+            baseUrl: secrets[1],
+            token: secrets[2],
+            personFiles: 3,
+            decisionsCached: 9,
+            staticCalls: 15,
+            playbackCalls: 7,
+            setDefaultsCalls: 4,
+            applied: 6,
+            dryRunDecisions: 0,
+            passedThrough: 1,
+            errors: 0,
+            contractProblems: ['sample contract mismatch'],
+        }, {
+            ConfigVersion: 6,
+            Enabled: true,
+            DryRun: false,
+            UnknownAppMode: 'Trust',
+            CorrectAfterStart: 'Auto',
+            CompatibilityMode: false,
+            PreferPlayableTracks: true,
+            AppModes: [{ Client: 'Jellyfin Web', Mode: 'ReplaceOnAutoplay', Seen: true, LastSeen: '2026-10-18T10:00:00Z' }],
+            Libraries: [{ LibraryId: 'lib1', Name: secrets[6], Settings: {} }],
+            SmartRules: [{ Id: 's1' }],
+            Titles: [{ ItemId: 't1', Name: secrets[5] }],
+            BurnedIn: [{ ItemId: 'b1' }],
+        }, [
+            { At: '2026-10-18T10:05:00Z', Kind: 'override-created', UserId: secrets[3], Text: `${secrets[4]} changed ${secrets[5]}` },
+            { At: '2026-10-18T10:06:00Z', Kind: 'settings-changed', UserId: null, Text: 'Server config updated' },
+        ]));
+        const json = JSON.stringify(summary);
+        assert.equal(summary.babelfin.version, '0.21.0.0');
+        assert.equal(summary.babelfin.jellyfinVersion, '10.11.7.0');
+        assert.equal(summary.babelfin.wrapped, true);
+        assert.deepEqual(summary.babelfin.contractProblems, ['sample contract mismatch']);
+        assert.equal(summary.babelfin.counters.applied, 6);
+        assert.deepEqual(summary.settings.appModes, [{ client: 'Jellyfin Web', mode: 'ReplaceOnAutoplay', seen: true }]);
+        assert.deepEqual(summary.settings.counts, { libraries: 1, smartRules: 1, titleRules: 1, burnedIn: 1 });
+        assert.equal(summary.recentActivity.sampled, 2);
+        assert.deepEqual(summary.recentActivity.recent, [
+            { at: '2026-10-18T10:05:00Z', kind: 'override-created', scope: 'user' },
+            { at: '2026-10-18T10:06:00Z', kind: 'settings-changed', scope: 'server' },
+        ]);
+        for (const s of secrets) {
+            assert.equal(json.includes(s), false, 'Summary must omit ' + s);
+        }
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+
+test('diagnosticsTool copies via clipboard or falls back safely and aborts stale async completion after hide', async () => {
+    const r = await env();
+    try {
+        let copiedText = null;
+        r.ctx.navigator.clipboard = { writeText: async text => { copiedText = text; } };
+        const box = host(r);
+        r.a.diagnostics(box);
+        await settle(15);
+        const btn = box.querySelector('button.bf-btn');
+        const out = box.querySelector('textarea.bf-diag-output');
+        assert.ok(btn && out && out.value.includes('"version": "0.21.0.0"'));
+
+        btn.click();
+        await settle(15);
+        assert.equal(copiedText, out.value);
+        assert.ok(box.querySelector('.bf-hint:not(.bf-hint + .bf-hint)') || box.textContent.includes('copied to clipboard'));
+
+        r.ctx.navigator.clipboard = { writeText: async () => { throw new Error('denied'); } };
+        let focused = false;
+        out.focus = () => { focused = true; };
+        out.select = () => {};
+        btn.click();
+        await settle(15);
+        assert.equal(focused, true, 'Clipboard fallback focuses diagnostic textarea');
+
+        const held = defer(), get = r.a.api.get;
+        r.a.api.get = (route, ...args) => route === 'Babelfin/Admin/Status' ? held.promise : get(route, ...args);
+        const before = out.value;
+        btn.click();
+        r.ctx.BabelfinDashboard.hide();
+        held.resolve({ version: 'stale-version', jellyfinVersion: '9.9.9.9', wrapped: false });
+        await settle(15);
+        assert.equal(out.value, before, 'Stale diagnostic completion cannot overwrite output after hide');
+    } finally { r.ctx.BabelfinDashboard.hide(); }
+});
+

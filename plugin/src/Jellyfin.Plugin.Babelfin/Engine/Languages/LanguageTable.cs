@@ -14,8 +14,78 @@ public sealed class LanguageTable
 {
     // File-name segments that are flags in Jellyfin's external subtitle naming, never languages (".hi." is hearing impaired, not Hindi).
     private static readonly FrozenSet<string> _fileNameFlags = FrozenSet.ToFrozenSet(
-        new[] { "hi", "cc", "sdh", "forced", "foreign", "default", "full", "sign", "signs" },
+        new[] { "hi", "cc", "sdh", "forced", "foreign", "default", "full", "sign", "signs", "songs", "commentary", "dialogue", "dialog" },
         StringComparer.Ordinal);
+
+    // Common CJK language endonyms/names found in unlabelled audio/subtitle track titles, ordered most-specific first.
+    private static readonly (string Term, string Code)[] _cjkTitleNames =
+    {
+        ("简体中文", "zh"),
+        ("簡體中文", "zh"),
+        ("繁體中文", "zh"),
+        ("繁体中文", "zh"),
+        ("广东话", "yue"),
+        ("廣東話", "yue"),
+        ("普通话", "cmn"),
+        ("普通話", "cmn"),
+        ("中国語", "zh"),
+        ("フランス語", "fr"),
+        ("スペイン語", "es"),
+        ("イタリア語", "it"),
+        ("ポルトガル語", "pt"),
+        ("ドイツ語", "de"),
+        ("ロシア語", "ru"),
+        ("프랑스어", "fr"),
+        ("스페인어", "es"),
+        ("이탈리아어", "it"),
+        ("포르투갈어", "pt"),
+        ("러시아어", "ru"),
+        ("葡萄牙语", "pt"),
+        ("葡萄牙語", "pt"),
+        ("西班牙语", "es"),
+        ("西班牙語", "es"),
+        ("意大利语", "it"),
+        ("意大利語", "it"),
+        ("義大利語", "it"),
+        ("にほんご", "ja"),
+        ("日本語", "ja"),
+        ("한국어", "ko"),
+        ("한국말", "ko"),
+        ("조선어", "ko"),
+        ("韓国語", "ko"),
+        ("중국어", "zh"),
+        ("독일어", "de"),
+        ("粤语", "yue"),
+        ("粵語", "yue"),
+        ("国语", "cmn"),
+        ("國語", "cmn"),
+        ("简中", "zh"),
+        ("簡中", "zh"),
+        ("繁中", "zh"),
+        ("中文", "zh"),
+        ("汉语", "zh"),
+        ("漢語", "zh"),
+        ("华语", "zh"),
+        ("華語", "zh"),
+        ("日语", "ja"),
+        ("日語", "ja"),
+        ("日文", "ja"),
+        ("일본어", "ja"),
+        ("韩语", "ko"),
+        ("韓語", "ko"),
+        ("韩文", "ko"),
+        ("韓文", "ko"),
+        ("英語", "en"),
+        ("英语", "en"),
+        ("英文", "en"),
+        ("영어", "en"),
+        ("法语", "fr"),
+        ("法語", "fr"),
+        ("德语", "de"),
+        ("德語", "de"),
+        ("俄语", "ru"),
+        ("俄語", "ru"),
+    };
 
     // UN M49 region 419: Central America, the Caribbean and South America. US/CA are outside this group.
     // https://unstats.un.org/unsd/methodology/m49/
@@ -595,12 +665,13 @@ public sealed class LanguageTable
 
     private LanguageTag? FromFileName(string? file)
     {
-        if (string.IsNullOrEmpty(file))
+        var name = TextMatcher.FileNameOnly(file);
+        if (string.IsNullOrEmpty(name))
         {
             return null;
         }
 
-        var segments = file.Split('.');
+        var segments = name.Split('.');
         for (var i = segments.Length - 2; i >= 1; i--)
         {
             var seg = NormalizeKey(segments[i]);
@@ -609,11 +680,8 @@ public sealed class LanguageTable
                 continue;
             }
 
-            var tag = Resolve(seg);
-            if (tag is not null)
-            {
-                return tag;
-            }
+            // Stop at the first non-flag token before the extension so release/country tokens (.1080p, .SD, .UK, .SE) don't chain left.
+            return Resolve(seg) ?? FromTitle(segments[i]);
         }
 
         return null;
@@ -631,6 +699,17 @@ public sealed class LanguageTable
         if (key.Length >= 4 && _aliases.TryGetValue(key, out var whole) && !whole.NotALanguage)
         {
             return whole.Tag;
+        }
+
+        if (TextMatcher.ContainsCjk(key))
+        {
+            foreach (var (term, code) in _cjkTitleNames)
+            {
+                if (key.Contains(term, StringComparison.Ordinal))
+                {
+                    return Resolve(code);
+                }
+            }
         }
 
         var start = -1;

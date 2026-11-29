@@ -219,5 +219,11 @@
   "api.request-failed": "无法处理该请求。请重试。",
   "warning.remember-flags-not-changed": "你的设置已保存，但无法更改 Jellyfin 自身的“根据上一项”轨道设置。Babelfin 会在你下次保存时重试。",
   "warning.remember-flags-not-restored": "你的设置已保存，但无法恢复 Jellyfin 自身的“根据上一项”轨道设置。Babelfin 会在你下次保存时重试。",
-  "activity.sessionHint": "显示自 Jellyfin 上次启动以来的活动。更早的事件记录在 Jellyfin 日志中（控制台 → 日志）。"
+  "activity.sessionHint": "显示自 Jellyfin 上次启动以来的活动。更早的事件记录在 Jellyfin 日志中（控制台 → 日志）。",
+  "diag.title": "诊断摘要",
+  "diag.help": "生成用于错误报告的脱敏摘要。服务器 URL、文件夹路径、令牌、账号名称和影片标题均已省略。",
+  "diag.copy": "复制脱敏诊断摘要",
+  "diag.copied": "诊断摘要已复制到剪贴板。",
+  "diag.copyFallback": "请从下方文本框中复制诊断摘要。",
+  "diag.outputLabel": "脱敏诊断摘要"
 }

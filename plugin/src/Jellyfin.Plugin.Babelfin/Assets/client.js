@@ -294,7 +294,17 @@
     // ── Pages ────────────────────────────────────────────────────────────
 
     function shownPage(id) {
+        var first = document.getElementById(id);
+        if (first && !first.classList.contains('hide')) { return first; }
+        if (!first) { return null; }
         return find(document.querySelectorAll('#' + id), function (p) { return !p.classList.contains('hide'); });
+    }
+
+    function isVideoPlaybackActive() {
+        var hash = (location.hash || '').split('?')[0].toLowerCase();
+        if (hash === '#/video' || hash.indexOf('#/video/') === 0) { return true; }
+        var osd = document.getElementById('videoOsdPage');
+        return !!(osd && !osd.classList.contains('hide'));
     }
 
     function detailItemId() {
@@ -1491,7 +1501,10 @@
                 retryI18n();
                 schedule();
             }));
-            new MutationObserver(guard('observer', schedule)).observe(document.body, { childList: true, subtree: true });
+            new MutationObserver(guard('observer', function () {
+                if (isVideoPlaybackActive() && !state.dialog && !document.querySelector('.actionSheet.opened')) { return; }
+                schedule();
+            })).observe(document.body, { childList: true, subtree: true });
             schedule();
             whenReady(function () {
                 ensureI18n().then(null, function (e) { warn('translations', e); });

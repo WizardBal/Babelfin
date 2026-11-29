@@ -219,5 +219,11 @@
   "api.request-failed": "The request could not be processed. Try again.",
   "warning.remember-flags-not-changed": "Your settings were saved, but Jellyfin's own \"based on previous item\" track settings could not be changed. Babelfin will try again the next time you save.",
   "warning.remember-flags-not-restored": "Your settings were saved, but Jellyfin's own \"based on previous item\" track settings could not be put back. Babelfin will try again the next time you save.",
-  "activity.sessionHint": "Shows activity since Jellyfin last started. Earlier events are in Jellyfin's logs (Dashboard → Logs)."
+  "activity.sessionHint": "Shows activity since Jellyfin last started. Earlier events are in Jellyfin's logs (Dashboard → Logs).",
+  "diag.title": "Diagnostic summary",
+  "diag.help": "Builds a sanitized summary for bug reports. Server URLs, folder paths, tokens, account names and item titles are omitted.",
+  "diag.copy": "Copy sanitized diagnostic summary",
+  "diag.copied": "Diagnostic summary copied to clipboard.",
+  "diag.copyFallback": "Copy the diagnostic summary from the box below.",
+  "diag.outputLabel": "Sanitized diagnostic summary"
 }

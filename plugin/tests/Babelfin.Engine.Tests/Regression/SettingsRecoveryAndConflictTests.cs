@@ -400,7 +400,7 @@ public sealed class SettingsRecoveryAndConflictTests
     {
         using var host = new LocalStorageTestHost(); var plugin = host.CreatePlugin(new PluginConfiguration { ConfigVersion = PluginConfiguration.CurrentVersion });
         var store = new ApiSafetyStore(); var person = ApiSafetyHost.Person(); store.Inner.Save(new PersonSettings { UserId = person.Id });
-        store.BeforeUpdate = () => Assert.False(MonitorIsEntered(plugin));
+        store.BeforeUpdate = () => Assert.False(MonitorIsEntered(plugin.ConfigLock));
         var users = CallProxy.Create<IUserManager>((method, _) => method.Name switch { "GetUsers" => new[] { person }, "GetUserById" => person, _ => null }).Proxy;
         var controller = new AdminController(ApiSafetyHost.Library(), users, store, new FakeLibraryFacts(), CallProxy.Create<IProfileResolver>().Proxy);
         var result = Assert.IsType<ImportPreview>(Assert.IsType<OkObjectResult>((await controller.Import(new ExportDocument

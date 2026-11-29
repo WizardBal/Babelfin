@@ -155,7 +155,7 @@ public static class ProfileResolver
         var format = Pick(layers, sources, origins, SettingsFields.Format)!.Format!.Value;
         var embedded = Pick(layers, sources, origins, SettingsFields.Embedded)!.Embedded!.Value;
         var ifNothing = Pick(layers, sources, origins, SettingsFields.IfNothingMatches)!.IfNothingMatches!.Value;
-        _ = Pick(layers, sources, origins, SettingsFields.Memory);
+        var memoryScope = Pick(layers, sources, origins, SettingsFields.Memory)?.Memory ?? MemoryScope.RestOfShow;
 
         var profile = new ResolvedProfile(
             Understood: understood,
@@ -194,6 +194,7 @@ public static class ProfileResolver
             context)
         {
             Origins = origins,
+            MemoryScope = memoryScope,
         };
     }
 

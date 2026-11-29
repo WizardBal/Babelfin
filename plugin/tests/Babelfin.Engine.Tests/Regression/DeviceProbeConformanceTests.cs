@@ -33,7 +33,26 @@ public sealed class DeviceProbeConformanceTests
     // The request's limit, given to StreamBuilder as Jellyfin passes it and to the probe as the request's own.
     private const int MaxBitrate = 200_000_000;
 
-    private static readonly PlaybackLimits Limits = new(false, MaxBitrate);
+    private static readonly PlaybackLimits DirectPlayOnlyLimits = new(false, MaxBitrate, DirectStreamDisabled: true);
+    private static readonly PlaybackLimits DirectStreamLimits = new(false, MaxBitrate, DirectStreamDisabled: false);
+
+    private static readonly TranscodeReason AudioTranscodeMask =
+        TranscodeReason.AudioCodecNotSupported
+        | TranscodeReason.SecondaryAudioNotSupported
+        | TranscodeReason.AudioChannelsNotSupported
+        | TranscodeReason.AudioBitrateNotSupported
+        | TranscodeReason.AudioSampleRateNotSupported
+        | TranscodeReason.AudioBitDepthNotSupported
+        | TranscodeReason.AudioProfileNotSupported;
+
+    private static readonly TranscodeReason VideoTranscodeMask =
+        TranscodeReason.VideoCodecNotSupported
+        | TranscodeReason.VideoResolutionNotSupported
+        | TranscodeReason.VideoBitrateNotSupported
+        | TranscodeReason.VideoBitDepthNotSupported
+        | TranscodeReason.VideoProfileNotSupported
+        | TranscodeReason.VideoLevelNotSupported
+        | TranscodeReason.VideoRangeTypeNotSupported;
 
     private static readonly Dictionary<string, Func<DeviceProfile>> Profiles = new(StringComparer.Ordinal)
     {
@@ -75,6 +94,7 @@ public sealed class DeviceProbeConformanceTests
         }
 
         Assert.True(tally.Decided > 0, "no source had an audio verdict");
+        Assert.True(tally.RemuxDecided > 0, "no source had a DirectStream remux audio verdict");
         Assert.True(tally.EveryTrackPlayed > 0, "no source played every audio track");
         Assert.True(tally.NoTrackPlayed > 0, "no source played no audio track while direct play was possible");
         Assert.True(tally.RuledOut > 0, "no source had direct play ruled out");
@@ -85,26 +105,41 @@ public sealed class DeviceProbeConformanceTests
 
     private static void Check(string profileName, string sourceName, MediaSourceInfo source, List<string> problems, Tally tally)
     {
-        var where = $"{profileName} / {sourceName}";
-        var probe = DeviceCapabilityProbe.Probe(Profiles[profileName](), source, Limits);
+        CheckMode(profileName, sourceName, source, problems, tally, allowDirectStream: false);
+        CheckMode(profileName, sourceName, source, problems, tally, allowDirectStream: true);
+    }
+
+    private static void CheckMode(string profileName, string sourceName, MediaSourceInfo source, List<string> problems, Tally tally, bool allowDirectStream)
+    {
+        var limits = allowDirectStream ? DirectStreamLimits : DirectPlayOnlyLimits;
+        var where = $"{profileName} / {sourceName} / {(allowDirectStream ? "DirectStream" : "DirectPlayOnly")}";
+        var profile = Profiles[profileName]();
+        var probe = DeviceCapabilityProbe.Probe(profile, source, limits);
         if (probe is null || probe.Failures.Count > 0)
         {
             problems.Add($"{where}: the probe failed ({string.Join("; ", probe?.Failures.Select(f => f.Message) ?? new[] { "no verdicts" })})");
             return;
         }
 
+        var canDirectPlay = DeviceCapabilityProbe.SourceCanDirectPlay(profile, source, limits);
+        var canDirectStream = !canDirectPlay && DeviceCapabilityProbe.SourceCanDirectStream(profile, source, limits);
+
         var audio = source.MediaStreams.Where(s => s.Type == MediaStreamType.Audio).Select(s => s.Index).ToList();
         var played = new List<int>();
         foreach (var index in audio)
         {
-            var info = Play(profileName, source, index, null);
-            if (info.PlayMethod != PlayMethod.DirectPlay)
+            var info = Play(profileName, source, index, null, allowDirectStream);
+            var compatible = allowDirectStream
+                ? (info.PlayMethod == PlayMethod.DirectPlay
+                    || ((info.TranscodeReasons & (VideoTranscodeMask | AudioTranscodeMask)) == 0 && !canDirectPlay && canDirectStream))
+                : info.PlayMethod == PlayMethod.DirectPlay;
+            if (!compatible)
             {
                 continue;
             }
 
             played.Add(index);
-            if (info.AudioStreamIndex != index)
+            if (info.PlayMethod == PlayMethod.DirectPlay && info.AudioStreamIndex != index)
             {
                 problems.Add($"{where}: audio #{index} was pinned, but StreamBuilder direct-plays #{info.AudioStreamIndex}");
             }
@@ -113,18 +148,28 @@ public sealed class DeviceProbeConformanceTests
         if (probe.PlayableAudio is { } playable)
         {
             tally.Decided++;
+            if (canDirectStream)
+            {
+                tally.RemuxDecided++;
+            }
+
             foreach (var index in audio.Where(index => playable.Contains(index) != played.Contains(index)))
             {
                 problems.Add($"{where}: audio #{index} is {(playable.Contains(index) ? "playable" : "not playable")} to the probe, "
-                    + $"but StreamBuilder {(played.Contains(index) ? "direct-plays it" : "does not direct-play it")}");
+                    + $"but StreamBuilder {(played.Contains(index) ? "copies it" : "transcodes it")}");
             }
         }
         else if (played.Count > 0 && played.Count < audio.Count)
         {
-            problems.Add($"{where}: the probe is neutral, but StreamBuilder direct-plays only audio {string.Join(", ", played.Select(i => "#" + i))}");
+            problems.Add($"{where}: the probe is neutral, but StreamBuilder supports only audio {string.Join(", ", played.Select(i => "#" + i))}");
         }
 
-        if (!DeviceCapabilityProbe.SourceCanDirectPlay(Profiles[profileName](), source, Limits))
+        if (allowDirectStream)
+        {
+            return;
+        }
+
+        if (!canDirectPlay)
         {
             if (played.Count > 0)
             {
@@ -152,7 +197,7 @@ public sealed class DeviceProbeConformanceTests
         var pinned = played[0];
         foreach (var subtitle in source.MediaStreams.Where(s => s.Type == MediaStreamType.Subtitle).Select(s => s.Index))
         {
-            var info = Play(profileName, source, pinned, subtitle);
+            var info = Play(profileName, source, pinned, subtitle, allowDirectStream: false);
             var directPlayed = info.PlayMethod == PlayMethod.DirectPlay;
             var burnedIn = probe.BurnInSubtitles.Contains(subtitle);
             if (directPlayed == burnedIn)
@@ -181,17 +226,17 @@ public sealed class DeviceProbeConformanceTests
         }
     }
 
-    /// <summary>Calls Jellyfin's StreamBuilder as MediaInfoHelper.SetDeviceSpecificData does (direct stream off), on a JSON clone of
-    /// the source with the audio track pinned; a null subtitle means the request named none.</summary>
-    private static StreamInfo Play(string profileName, MediaSourceInfo source, int audio, int? subtitle)
+    /// <summary>Calls Jellyfin's StreamBuilder on a JSON clone of the source with the audio track pinned.</summary>
+    private static StreamInfo Play(string profileName, MediaSourceInfo source, int audio, int? subtitle, bool allowDirectStream = false)
     {
         var clone = JsonSerializer.Deserialize<MediaSourceInfo[]>(JsonSerializer.SerializeToUtf8Bytes(new[] { source }))![0];
         clone.DefaultAudioStreamIndex = audio;
         clone.DefaultAudioIndexSource = AudioIndexSource.User;
         clone.DefaultSubtitleStreamIndex = -1;
 
-        // Every member answers false (the proxy's default for a bool).
-        var transcoder = CallProxy.Create<ITranscoderSupport>().Proxy;
+        var transcoder = allowDirectStream
+            ? CallProxy.Create<ITranscoderSupport>((m, _) => m.Name == nameof(ITranscoderSupport.CanEncodeToAudioCodec) ? true : false).Proxy
+            : CallProxy.Create<ITranscoderSupport>().Proxy;
         var builder = new StreamBuilder(transcoder, NullLogger.Instance);
         var info = builder.GetOptimalVideoStream(new MediaOptions
         {
@@ -204,7 +249,7 @@ public sealed class DeviceProbeConformanceTests
             AllowVideoStreamCopy = true,
             AllowAudioStreamCopy = true,
             EnableDirectPlay = true,
-            EnableDirectStream = false,
+            EnableDirectStream = allowDirectStream,
             SubtitleStreamIndex = subtitle,
         });
         return Assert.IsType<StreamInfo>(info);
@@ -454,6 +499,8 @@ public sealed class DeviceProbeConformanceTests
     private sealed class Tally
     {
         public int Decided { get; set; }
+
+        public int RemuxDecided { get; set; }
 
         public int EveryTrackPlayed { get; set; }
 

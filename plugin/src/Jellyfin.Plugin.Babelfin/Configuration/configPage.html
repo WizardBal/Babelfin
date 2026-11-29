@@ -61,7 +61,6 @@
         (function () {
             // Loads Babelfin's admin assets from {BaseUrl}/Babelfin/assets (stylesheet, translation loader, shared UI pieces, page script)
             // and hands the page to window.BabelfinDashboard. Nothing is saved here or on load.
-            var pluginId = 'dc7f86a9-90f3-4282-93d9-424fb4c64b4d';
             var page = document.querySelector('#babelfinConfigPage');
             var ready = null;
 
@@ -115,7 +114,7 @@
                 }
 
                 ready.then(function (status) {
-                    window.BabelfinDashboard.show(page, { pluginId: pluginId, status: status });
+                    window.BabelfinDashboard.show(page, { status: status });
                 }, function (err) {
                     console.error('[Babelfin] the admin page failed to load', err);
                     page.querySelector('#bfLoadError').classList.remove('hide');

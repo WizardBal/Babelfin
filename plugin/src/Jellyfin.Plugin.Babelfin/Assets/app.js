@@ -65,6 +65,7 @@
         assumed: [],
         initiallySet: new Set(),
         saving: false,
+        resetting: false,
         keepSaveFocus: false,
         burnedRemoving: new Set(),
         burnedFailures: new Map(),
@@ -181,6 +182,7 @@
         }
         // Never repair identity strings by changing their contents: omit unsafe/missing values so Jellyfin
         // inherits the original token identity (AuthorizationContext, Jellyfin 12.2).
+        /* eslint-disable-next-line no-control-regex */
         function safe(value) { return typeof value === 'string' && value && !/["\\,\x00-\x1f\x7f]/.test(value); }
         if (!safe(state.credentials.token)) {
             return null;
@@ -881,6 +883,7 @@
                 h('button', {
                     type: 'button', class: 'bfui-btn bfui-btn-primary', text: t('languages.confirm'),
                     onclick: function () {
+                        if (state.saving || state.resetting) { return; }
                         state.doc.Seed = state.doc.Seed || {};
                         state.doc.Seed.Confirmed = true;
                         save();
@@ -1302,7 +1305,7 @@
     // Filter the current copies only after success: edits made while DELETE was pending stay intact.
     async function removeBurnedIn(flag, button) {
         const key = burnedKey(flag);
-        if (state.saving || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag)) { return; }
+        if (state.saving || state.resetting || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag)) { return; }
         const hadFocus = button && document.activeElement === button;
         const focusAt = state.doc.BurnedIn.findIndex(function (each) { return burnedKey(each) === key; });
         state.burnedRemoving.add(key);
@@ -1353,7 +1356,7 @@
                 const meta = [languageNames(flag.Languages || []), scopePhrase(flag.Scope, flag.ItemId)].filter(Boolean).join(' · ');
                 ul.appendChild(itemRow(displayName(flag.ItemId, flag.Name), meta, h('button', {
                     type: 'button', class: 'bfui-btn', text: t('common.remove'), 'aria-label': t('titles.removeFor', { name: displayName(flag.ItemId, flag.Name) }),
-                    disabled: state.saving || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag),
+                    disabled: state.saving || state.resetting || state.needsSignIn || state.burnedRemoving.has(key) || !canRemoveBurned(flag),
                     'aria-busy': state.burnedRemoving.has(key) ? 'true' : null,
                     'data-bf-burned-key': key,
                     onclick: function (e) { removeBurnedIn(flag, e.currentTarget); }
@@ -1391,17 +1394,28 @@
     function buildReset() {
         const reset = h('button', {
             type: 'button', class: 'bfui-btn bfui-btn-danger', text: t('startOver.button'),
+            disabled: state.resetting,
             onclick: async function () {
-                const ok = await UI.confirm({ t: t, title: t('startOver.confirm.title'), message: t('startOver.confirm.text'), okText: t('startOver.confirm.ok'), danger: true });
-                if (!ok) {
+                if (state.saving || state.resetting || state.burnedRemoving.size > 0) {
                     return;
                 }
+                const ok = await UI.confirm({ t: t, title: t('startOver.confirm.title'), message: t('startOver.confirm.text'), okText: t('startOver.confirm.ok'), danger: true });
+                if (!ok || state.saving || state.resetting || state.burnedRemoving.size > 0) {
+                    return;
+                }
+                state.resetting = true;
+                reset.disabled = true;
+                reset.setAttribute('aria-busy', 'true');
                 try {
                     await api.postJSON('/Babelfin/Me/Reset');
                     UI.toast(t('startOver.done'));
                     await load();
                 } catch (e) {
                     reportError(e);
+                } finally {
+                    state.resetting = false;
+                    reset.disabled = false;
+                    reset.removeAttribute('aria-busy');
                 }
             }
         });
@@ -1573,6 +1587,7 @@
     // Only editable paths that differ from the saved baseline express write intent.
     // The backend accepts everyday leaves, never the whole everyday object.
     const PERSON_FIELDS = ['Enabled', 'UseEverydayEverywhere', 'PerLibrary', 'HandleNextEpisode', 'Libraries', 'SmartRules', 'CollectionOrder'];
+    const LAYER_FIELDS = UI.FIELDS.map(function (field) { return field.name; }).concat(['UnlabelledAudioLanguage']);
     function changedFields(base, work) {
         const fields = [];
         PERSON_FIELDS.filter(function (key) { return key !== 'Libraries'; }).forEach(function (key) {
@@ -1583,15 +1598,15 @@
             if (!/^[0-9a-f]{32}$/.test(id) || id === '00000000000000000000000000000000') { return; }
             const old = before.find(function (row) { return compactId(row.LibraryId) === id; });
             const draft = after.find(function (row) { return compactId(row.LibraryId) === id; });
-            UI.FIELDS.forEach(function (field) {
-                const previous = old && old.Settings && old.Settings[field.name];
-                const value = draft && draft.Settings && draft.Settings[field.name];
-                if (canonical(previous) !== canonical(value)) { fields.push('libraries.' + id + '.settings.' + camel(field.name)); }
+            LAYER_FIELDS.forEach(function (fieldName) {
+                const previous = old && old.Settings && old.Settings[fieldName];
+                const value = draft && draft.Settings && draft.Settings[fieldName];
+                if (canonical(previous) !== canonical(value)) { fields.push('libraries.' + id + '.settings.' + camel(fieldName)); }
             });
         });
-        UI.FIELDS.forEach(function (field) {
-            if (canonical((base.Everyday || {})[field.name]) !== canonical((work.Everyday || {})[field.name])) {
-                fields.push('everyday.' + camel(field.name));
+        LAYER_FIELDS.forEach(function (fieldName) {
+            if (canonical((base.Everyday || {})[fieldName]) !== canonical((work.Everyday || {})[fieldName])) {
+                fields.push('everyday.' + camel(fieldName));
             }
         });
         if (canonical((base.Seed || {}).Confirmed) !== canonical((work.Seed || {}).Confirmed)) { fields.push('seed.confirmed'); }
@@ -1634,12 +1649,12 @@
             // Existing row metadata and hidden settings always come from the response.
             const latest = at < 0 ? { LibraryId: draft.LibraryId, Name: draft.Name } : result[at];
             const settings = deepCopy(latest.Settings || {});
-            UI.FIELDS.forEach(function (field) {
-                const previous = old && old.Settings && old.Settings[field.name];
-                const value = draft && draft.Settings && draft.Settings[field.name];
+            LAYER_FIELDS.forEach(function (fieldName) {
+                const previous = old && old.Settings && old.Settings[fieldName];
+                const value = draft && draft.Settings && draft.Settings[fieldName];
                 if (canonical(previous) === canonical(value)) { return; }
-                if (value === undefined) { delete settings[field.name]; }
-                else { settings[field.name] = deepCopy(value); }
+                if (value === undefined) { delete settings[fieldName]; }
+                else { settings[fieldName] = deepCopy(value); }
             });
             // Clearing an already-removed row is satisfied; an existing empty row keeps
             // its identity, so null/missing defaults cannot leave an unwritable dirty draft.
@@ -1656,6 +1671,22 @@
         PERSON_FIELDS.forEach(function (key) {
             if (canonical(base[key]) === canonical(work[key])) { return; }
             if (key === 'Libraries') { result[key] = mergeLibraries(base[key], work[key], result[key]); }
+            else if (key === 'SmartRules') {
+                const before = deepCopy(base.SmartRules || []);
+                const edited = deepCopy(work.SmartRules || []);
+                const freshRules = result.SmartRules || [];
+                before.forEach(function (rule) {
+                    if (rule.Id || !UI.isGenreRow(rule)) { return; }
+                    const genre = rule.Conditions[0].Values[0].trim().toLowerCase();
+                    const sameGenre = function (row) { return UI.isGenreRow(row) && row.Conditions[0].Values[0].trim().toLowerCase() === genre; };
+                    const matches = freshRules.filter(sameGenre);
+                    if (matches.length !== 1 || !matches[0].Id) { return; }
+                    [before, edited].forEach(function (list) {
+                        list.filter(function (row) { return !row.Id && sameGenre(row); }).forEach(function (row) { row.Id = matches[0].Id; });
+                    });
+                });
+                result.SmartRules = UI.mergeGenreRows(before, edited, freshRules);
+            }
             else if (work[key] === undefined) { delete result[key]; }
             else { result[key] = deepCopy(work[key]); }
         });
@@ -1713,7 +1744,7 @@
     }
 
     async function save(force) {
-        if (state.saving || state.needsSignIn || state.burnedRemoving.size > 0) {
+        if (state.saving || state.resetting || state.needsSignIn || state.burnedRemoving.size > 0) {
             return;
         }
         if (tvLayout() && state.keepSaveFocus && !isDirty()) { return; }

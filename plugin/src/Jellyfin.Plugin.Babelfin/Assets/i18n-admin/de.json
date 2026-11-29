@@ -219,5 +219,11 @@
   "api.request-failed": "Die Anfrage konnte nicht verarbeitet werden. Versuche es erneut.",
   "warning.remember-flags-not-changed": "Deine Einstellungen wurden gespeichert, aber Jellyfins eigene Spureinstellungen „auf Basis des letzten Objekts“ konnten nicht geändert werden. Babelfin versucht es beim nächsten Speichern erneut.",
   "warning.remember-flags-not-restored": "Deine Einstellungen wurden gespeichert, aber Jellyfins eigene Spureinstellungen „auf Basis des letzten Objekts“ konnten nicht wiederhergestellt werden. Babelfin versucht es beim nächsten Speichern erneut.",
-  "activity.sessionHint": "Zeigt Aktivitäten seit dem letzten Start von Jellyfin. Frühere Ereignisse stehen in den Jellyfin-Protokollen (Übersicht → Protokoll)."
+  "activity.sessionHint": "Zeigt Aktivitäten seit dem letzten Start von Jellyfin. Frühere Ereignisse stehen in den Jellyfin-Protokollen (Übersicht → Protokoll).",
+  "diag.title": "Diagnosezusammenfassung",
+  "diag.help": "Erstellt eine bereinigte Zusammenfassung für Fehlerberichte. Server-URLs, Ordnerpfade, Token, Kontonamen und Titel werden weggelassen.",
+  "diag.copy": "Bereinigte Diagnosezusammenfassung kopieren",
+  "diag.copied": "Diagnosezusammenfassung in die Zwischenablage kopiert.",
+  "diag.copyFallback": "Kopiere die Diagnosezusammenfassung aus dem Feld unten.",
+  "diag.outputLabel": "Bereinigte Diagnosezusammenfassung"
 }

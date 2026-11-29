@@ -163,6 +163,9 @@ public sealed record ResolvedProfileResult(
     /// <summary>Gets which kind of layer supplied each field, keyed like <see cref="Sources"/>. Code reads this; the labels in
     /// <see cref="Sources"/> are text for people. Empty for a result not built by the resolver.</summary>
     public IReadOnlyDictionary<string, SettingsOrigin> Origins { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<string, SettingsOrigin>.Empty;
+
+    /// <summary>Gets the resolved memory scope supplied by <see cref="SettingsFields.Memory"/> (defaults to <see cref="MemoryScope.RestOfShow"/>).</summary>
+    public MemoryScope MemoryScope { get; init; } = MemoryScope.RestOfShow;
 }
 
 /// <summary>The kind of settings layer that supplied a resolved field (the structured counterpart of its provenance label).</summary>

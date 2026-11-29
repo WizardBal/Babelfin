@@ -76,8 +76,10 @@ public sealed class TrackSelector
             // The later diagnostic run must describe the same inputs even if a caller edits its collections.
             profile = profile with
             {
-                Understood = profile.Understood.ToArray(), Reads = profile.Reads.ToArray(),
-                AudioChain = profile.AudioChain.ToArray(), TieBreaks = profile.TieBreaks.ToArray(),
+                Understood = profile.Understood.ToArray(),
+                Reads = profile.Reads.ToArray(),
+                AudioChain = profile.AudioChain.ToArray(),
+                TieBreaks = profile.TieBreaks.ToArray(),
                 SubtitleLanguages = profile.SubtitleLanguages.ToArray(),
                 FieldSources = profile.FieldSources is null ? null : new Dictionary<string, string>(profile.FieldSources),
             };
@@ -758,17 +760,6 @@ public sealed class TrackSelector
             wanted = want != SubtitleWant.Off && want != SubtitleWant.VideoDefault;
             _rec?.SubtitlesWanted(want, reason, understanding, SpokenOrNone(audio));
 
-            if (wanted || want == SubtitleWant.VideoDefault)
-            {
-                var burned = ResolveList(_item.BurnedInLanguages, LanguageField.BurnedIn);
-                var hit = burned.FirstOrDefault(b => wantedLanguages.Any(w => _l.Match(w, b) != MatchQuality.None));
-                if (hit is not null)
-                {
-                    _rec?.BurnedIn(hit);
-                    return null;
-                }
-            }
-
             if (_manual is not null && _manual.SubtitlesOff)
             {
                 _rec?.SubtitlesManualOff();
@@ -790,6 +781,17 @@ public sealed class TrackSelector
                 }
 
                 _rec?.SubtitleManualNoMatch();
+            }
+
+            if (wanted || want == SubtitleWant.VideoDefault)
+            {
+                var burned = ResolveList(_item.BurnedInLanguages, LanguageField.BurnedIn);
+                var hit = burned.FirstOrDefault(b => wantedLanguages.Any(w => _l.Match(w, b) != MatchQuality.None));
+                if (hit is not null)
+                {
+                    _rec?.BurnedIn(hit);
+                    return null;
+                }
             }
 
             if (want == SubtitleWant.VideoDefault)
@@ -944,11 +946,19 @@ public sealed class TrackSelector
                         }
                     }
 
+                    (ClassifiedTrack Track, ClassifiedTrack? Displaced)? backupUncertain = null;
                     foreach (var b in backups)
                     {
                         var found = BestSubtitle(b, SubtitleWant.Full, new HashSet<int>(), traceSkips: false, out var displaced);
                         if (found is not null)
                         {
+                            // Search every backup language for full/SDH before using uncertain forced metadata.
+                            if (TrackClassifier.HasUncertainForcedCoverage(found))
+                            {
+                                backupUncertain ??= (found, displaced);
+                                continue;
+                            }
+
                             _rec?.SubtitleFallback(found, tried, SubtitleFallbackKind.FullInBackup);
                             if (displaced is not null)
                             {
@@ -957,6 +967,17 @@ public sealed class TrackSelector
 
                             return found;
                         }
+                    }
+
+                    if (backupUncertain is { } backupDeferred)
+                    {
+                        _rec?.SubtitleFallback(backupDeferred.Track, tried, SubtitleFallbackKind.FullInBackup);
+                        if (backupDeferred.Displaced is not null)
+                        {
+                            _rec?.SubtitleDevice(backupDeferred.Track, backupDeferred.Displaced);
+                        }
+
+                        return backupDeferred.Track;
                     }
 
                     break;

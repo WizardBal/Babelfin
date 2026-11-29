@@ -219,5 +219,11 @@
   "api.request-failed": "La requête n’a pas pu être traitée. Réessayez.",
   "warning.remember-flags-not-changed": "Vos réglages ont été enregistrés, mais les réglages de pistes « en fonction de l'élément précédent » de Jellyfin n'ont pas pu être modifiés. Babelfin réessaiera lors de votre prochain enregistrement.",
   "warning.remember-flags-not-restored": "Vos réglages ont été enregistrés, mais les réglages de pistes « en fonction de l'élément précédent » de Jellyfin n'ont pas pu être rétablis. Babelfin réessaiera lors de votre prochain enregistrement.",
-  "activity.sessionHint": "Affiche les activités depuis le dernier démarrage de Jellyfin. Les événements précédents figurent dans les journaux de Jellyfin (Tableau de bord → Journaux)."
+  "activity.sessionHint": "Affiche les activités depuis le dernier démarrage de Jellyfin. Les événements précédents figurent dans les journaux de Jellyfin (Tableau de bord → Journaux).",
+  "diag.title": "Résumé de diagnostic",
+  "diag.help": "Génère un résumé anonymisé pour les rapports de bogue. Les URL du serveur, chemins de dossiers, jetons, noms de compte et titres sont omis.",
+  "diag.copy": "Copier le résumé de diagnostic anonymisé",
+  "diag.copied": "Résumé de diagnostic copié dans le presse-papiers.",
+  "diag.copyFallback": "Copiez le résumé de diagnostic dans le champ ci-dessous.",
+  "diag.outputLabel": "Résumé de diagnostic anonymisé"
 }

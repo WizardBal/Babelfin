@@ -46,7 +46,14 @@ public partial class AdminController
 
         var now = DateTime.UtcNow;
         var skipped = new List<SkippedAccount>();
-        var document = ImportPlanner.BuildExport(plugin.Configuration, StoredPeople(allowPartial ? skipped : null, writing: true), Plugin.VersionString, now);
+        var people = StoredPeople(allowPartial ? skipped : null, writing: true);
+        PluginConfiguration adminSnapshot;
+        lock (plugin.ConfigLock)
+        {
+            adminSnapshot = ImportPlanner.CloneAdmin(plugin.Configuration);
+        }
+
+        var document = ImportPlanner.BuildExport(adminSnapshot, people, Plugin.VersionString, now);
         document.SkippedUsers = skipped;
         var bytes = JsonSerializer.SerializeToUtf8Bytes(document, BabelfinJson.Options);
         return File(bytes, "application/json", "babelfin-settings-" + now.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".json");
@@ -87,7 +94,7 @@ public partial class AdminController
             var now = DateTime.UtcNow;
             backedUp = StoredPeople(allowPartial ? skipped : null, writing: true, candidates);
             PluginConfiguration adminSnapshot;
-            lock (plugin)
+            lock (plugin.ConfigLock)
             {
                 adminObserved = ComparableAdmin(plugin.Configuration);
                 adminSnapshot = ImportPlanner.CloneAdmin(plugin.Configuration);
@@ -96,6 +103,7 @@ public partial class AdminController
             document.SkippedUsers = skipped;
             var name = "babelfin-settings-before-reset-" + now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
             backupPath = AtomicJsonFile.WriteNew(plugin.BackupsFolder, name, document, BabelfinJson.Options);
+            BackupRetention.PruneNewest(plugin.BackupsFolder, "babelfin-settings-before-reset-*.json", logger: _logger);
         }
         catch (Exception ex)
         {
@@ -108,7 +116,7 @@ public partial class AdminController
         _logger.LogInformation("[Babelfin] Resetting every Babelfin setting; the previous settings were saved to {Backup}", backupPath);
         var report = await ResetPeopleAsync(backupPath, backedUp.ToDictionary(p => p.UserId), skipped).ConfigureAwait(false);
 
-        lock (plugin)
+        lock (plugin.ConfigLock)
         {
             if (adminObserved == ComparableAdmin(plugin.Configuration))
             {
@@ -173,7 +181,7 @@ public partial class AdminController
 
         PluginConfiguration adminSnapshot;
         string adminObserved;
-        lock (plugin)
+        lock (plugin.ConfigLock)
         {
             adminObserved = ComparableAdmin(plugin.Configuration);
             adminSnapshot = ImportPlanner.CloneAdmin(plugin.Configuration);
@@ -187,7 +195,7 @@ public partial class AdminController
             new EngineServices(adminSnapshot).Languages,
             config =>
             {
-                lock (plugin)
+                lock (plugin.ConfigLock)
                 {
                     if (adminObserved != ComparableAdmin(plugin.Configuration))
                         throw new PersonStorageConflictException("Server settings changed during the import. Reload the preview and retry.");
@@ -213,11 +221,13 @@ public partial class AdminController
         if (!dryRun && preview.StorageBlocked)
             return Conflict(new ApiProblem("Some existing settings use an unsupported format or belong to an archived account. Upgrade Babelfin or restore the Jellyfin account and restart, then preview the import again. "
                 + (preview.Applied ? "Some settings were imported; review the failed accounts before retrying." : "Nothing was imported."),
-                preview.Users.Where(row => row.Action == ImportUserPreview.Skip).Select(row => new ValidationError("users." + row.UserId.ToString("N"), row.Reason ?? "The settings could not be imported.")).ToArray(), Applied: preview.Applied, Import: preview) { Code = "import-blocked" });
+                preview.Users.Where(row => row.Action == ImportUserPreview.Skip).Select(row => new ValidationError("users." + row.UserId.ToString("N"), row.Reason ?? "The settings could not be imported.")).ToArray(), Applied: preview.Applied, Import: preview)
+            { Code = "import-blocked" });
 
         if (!dryRun && !preview.Applied)
             return BadRequest(new ApiProblem("No settings were applied from this file. Review the preview and account matching before retrying.",
-                preview.Users.Where(row => row.Action == ImportUserPreview.Skip).Select(row => new ValidationError("users." + row.SourceUserId.ToString("N"), row.Reason ?? "This account could not be imported.")).ToArray(), Applied: false, Import: preview) { Code = "import-not-applied" });
+                preview.Users.Where(row => row.Action == ImportUserPreview.Skip).Select(row => new ValidationError("users." + row.SourceUserId.ToString("N"), row.Reason ?? "This account could not be imported.")).ToArray(), Applied: false, Import: preview)
+            { Code = "import-not-applied" });
 
         return Ok(preview);
     }

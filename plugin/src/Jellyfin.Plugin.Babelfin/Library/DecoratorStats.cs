@@ -336,13 +336,15 @@ public sealed class DecoratorStats
     // so the cache can exceed the cap by what they add during one trim, and the next write after it trims all of that back.
     private void TrimDecisions()
     {
-        if (!Monitor.TryEnter(_decisionTrimGate))
-        {
-            return;
-        }
-
+        var lockTaken = false;
         try
         {
+            Monitor.TryEnter(_decisionTrimGate, ref lockTaken);
+            if (!lockTaken)
+            {
+                return;
+            }
+
             var count = Volatile.Read(ref _decisionCount);
             if (count < DecisionCacheCap)
             {
@@ -363,7 +365,10 @@ public sealed class DecoratorStats
         }
         finally
         {
-            Monitor.Exit(_decisionTrimGate);
+            if (lockTaken)
+            {
+                Monitor.Exit(_decisionTrimGate);
+            }
         }
     }
 

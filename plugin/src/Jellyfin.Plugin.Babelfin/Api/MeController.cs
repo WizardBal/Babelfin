@@ -287,7 +287,7 @@ public class MeController : ControllerBase
             return fresh;
         });
         Record(user, "You reset your Babelfin settings");
-        await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, stored, fresh).ConfigureAwait(false);
+        await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, stored, fresh, _store).ConfigureAwait(false);
         return Ok(ForPerson(_store.TryGet(user.Id) ?? fresh));
     }
 

@@ -95,7 +95,7 @@ public static class StreamMapper
         return stream.IsTextSubtitleStream ? SubtitleFormat.Text : SubtitleFormat.Unknown;
     }
 
-    // Match the complete video stem and a dot boundary, never just a title prefix ("Movie" versus "Movie 2").
+    // Match the complete video stem and a dot boundary, or recognized Subs/Subtitles subfolders, never just a title prefix ("Movie" versus "Movie 2").
     private static string? ExternalSubtitleSuffix(string? subtitlePath, string? mediaPath)
     {
         var video = TextMatcher.FileNameOnly(mediaPath);
@@ -107,14 +107,130 @@ public static class StreamMapper
 
         var extension = video.LastIndexOf('.');
         var stem = extension > 0 ? video.Substring(0, extension) : video;
-        if (subtitle.Length <= stem.Length || subtitle[stem.Length] != '.'
-            || !subtitle.StartsWith(stem, StringComparison.OrdinalIgnoreCase))
+        if (subtitle.Length > stem.Length && subtitle[stem.Length] == '.'
+            && subtitle.StartsWith(stem, StringComparison.OrdinalIgnoreCase))
+        {
+            // Keep the leading dot and extension: language hint parsing reads only the intervening suffix segments.
+            return subtitle.Substring(stem.Length);
+        }
+
+        return SubfolderSubtitleSuffix(subtitlePath, mediaPath, subtitle, stem);
+    }
+
+    private static string? SubfolderSubtitleSuffix(string? subtitlePath, string? mediaPath, string subtitleFile, string videoStem)
+    {
+        if (string.IsNullOrEmpty(subtitlePath) || string.IsNullOrEmpty(mediaPath))
         {
             return null;
         }
 
-        // Keep the leading dot and extension: language hint parsing reads only the intervening suffix segments.
-        return subtitle.Substring(stem.Length);
+        var videoDir = NormalizedDirectory(mediaPath);
+        var subDir = NormalizedDirectory(subtitlePath);
+        if (string.IsNullOrEmpty(subDir))
+        {
+            return null;
+        }
+
+        string relativeSubDir;
+        if (string.IsNullOrEmpty(videoDir))
+        {
+            relativeSubDir = subDir;
+        }
+        else if (subDir.Length > videoDir.Length
+            && subDir[videoDir.Length] == '/'
+            && subDir.StartsWith(videoDir, StringComparison.OrdinalIgnoreCase))
+        {
+            relativeSubDir = subDir.Substring(videoDir.Length + 1);
+        }
+        else
+        {
+            return null;
+        }
+
+        var inSubtitleFolder = relativeSubDir.Equals("Subs", StringComparison.OrdinalIgnoreCase)
+            || relativeSubDir.Equals("Subtitles", StringComparison.OrdinalIgnoreCase)
+            || relativeSubDir.Equals("Subs/" + videoStem, StringComparison.OrdinalIgnoreCase)
+            || relativeSubDir.Equals("Subtitles/" + videoStem, StringComparison.OrdinalIgnoreCase);
+        if (!inSubtitleFolder)
+        {
+            return null;
+        }
+
+        var extAt = subtitleFile.LastIndexOf('.');
+        if (extAt <= 0)
+        {
+            return null;
+        }
+
+        var baseName = subtitleFile.Substring(0, extAt);
+        var ext = subtitleFile.Substring(extAt);
+        var stripped = StripLeadingTrackNumber(baseName);
+        var normalized = NormalizeSubfolderName(stripped);
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return null;
+        }
+
+        return "." + normalized + ext;
+    }
+
+    private static string NormalizedDirectory(string path)
+    {
+        var cut = path.LastIndexOfAny(new[] { '/', '\\' });
+        if (cut <= 0)
+        {
+            return string.Empty;
+        }
+
+        return path.Substring(0, cut).Replace('\\', '/').TrimEnd('/');
+    }
+
+    private static string StripLeadingTrackNumber(string name)
+    {
+        var i = 0;
+        while (i < name.Length && i < 3 && char.IsAsciiDigit(name[i]))
+        {
+            i++;
+        }
+
+        if (i > 0 && i < name.Length && (name[i] == '_' || name[i] == '-' || name[i] == '.' || char.IsWhiteSpace(name[i])))
+        {
+            i++;
+            while (i < name.Length && (name[i] == '_' || name[i] == '-' || name[i] == '.' || char.IsWhiteSpace(name[i])))
+            {
+                i++;
+            }
+
+            return name.Substring(i);
+        }
+
+        return name;
+    }
+
+    private static string NormalizeSubfolderName(string raw)
+    {
+        var replaced = raw.Replace('_', '.').Replace('[', '.').Replace(']', '.');
+        var segments = replaced.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (segments.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var joined = string.Join('.', segments);
+        return AllDigits(joined) ? string.Empty : joined;
+    }
+
+    private static bool AllDigits(string value)
+    {
+        foreach (var c in value)
+        {
+            if (!char.IsAsciiDigit(c))
+            {
+                return false;
+            }
+        }
+
+        return value.Length > 0;
     }
 
     // Jellyfin reports DTS-HD Master Audio as codec "dts" with profile "DTS-HD MA"; the engine's codec list covers the rest.

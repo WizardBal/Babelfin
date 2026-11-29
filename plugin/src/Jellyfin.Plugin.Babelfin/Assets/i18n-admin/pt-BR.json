@@ -219,5 +219,11 @@
   "api.request-failed": "Não foi possível processar a solicitação. Tente novamente.",
   "warning.remember-flags-not-changed": "Suas configurações foram salvas, mas as configurações de faixas \"baseado no item anterior\" do próprio Jellyfin não puderam ser alteradas. O Babelfin tentará de novo na próxima vez que você salvar.",
   "warning.remember-flags-not-restored": "Suas configurações foram salvas, mas as configurações de faixas \"baseado no item anterior\" do próprio Jellyfin não puderam ser restauradas. O Babelfin tentará de novo na próxima vez que você salvar.",
-  "activity.sessionHint": "Mostra a atividade desde a última inicialização do Jellyfin. Os eventos anteriores estão nos registros do Jellyfin (Painel de controle → Registros)."
+  "activity.sessionHint": "Mostra a atividade desde a última inicialização do Jellyfin. Os eventos anteriores estão nos registros do Jellyfin (Painel de controle → Registros).",
+  "diag.title": "Resumo de diagnóstico",
+  "diag.help": "Gera um resumo sanitizado para relatórios de erro. URLs do servidor, caminhos de pastas, tokens, nomes de contas e títulos são omitidos.",
+  "diag.copy": "Copiar resumo de diagnóstico sanitizado",
+  "diag.copied": "Resumo de diagnóstico copiado para a área de transferência.",
+  "diag.copyFallback": "Copie o resumo de diagnóstico da caixa abaixo.",
+  "diag.outputLabel": "Resumo de diagnóstico sanitizado"
 }

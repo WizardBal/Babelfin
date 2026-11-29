@@ -219,5 +219,11 @@
   "api.request-failed": "無法處理此請求。請重試。",
   "warning.remember-flags-not-changed": "你的設定已儲存，但無法變更 Jellyfin 本身的「根據上一項」軌道設定。Babelfin 會在你下次儲存時重試。",
   "warning.remember-flags-not-restored": "你的設定已儲存，但無法還原 Jellyfin 本身的「根據上一項」軌道設定。Babelfin 會在你下次儲存時重試。",
-  "activity.sessionHint": "顯示自 Jellyfin 上次啟動以來的活動。更早的事件記錄在 Jellyfin 日誌中（控制台 → 日誌）。"
+  "activity.sessionHint": "顯示自 Jellyfin 上次啟動以來的活動。更早的事件記錄在 Jellyfin 日誌中（控制台 → 日誌）。",
+  "diag.title": "診斷摘要",
+  "diag.help": "建立用於錯誤回報的去識別化摘要。伺服器 URL、資料夾路徑、權杖、帳號名稱與作品標題均已省略。",
+  "diag.copy": "複製去識別化診斷摘要",
+  "diag.copied": "診斷摘要已複製到剪貼簿。",
+  "diag.copyFallback": "請從下方文字方塊複製診斷摘要。",
+  "diag.outputLabel": "去識別化診斷摘要"
 }

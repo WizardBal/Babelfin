@@ -41,7 +41,7 @@ namespace Jellyfin.Plugin.Babelfin.Compat;
 /// <item>Each change is an activity entry (<c>jellyfin-setting-changed</c> / <c>restored</c>) for the person. Calls are serialised; nothing throws.</item>
 /// </list>
 /// </remarks>
-public sealed class RememberFlags : IRememberFlags
+public sealed class RememberFlags : IRememberFlags, IDisposable
 {
     private readonly IUserManager _userManager;
     private readonly IPersonStore _store;
@@ -62,6 +62,9 @@ public sealed class RememberFlags : IRememberFlags
         _activity = activity ?? throw new ArgumentNullException(nameof(activity));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
+
+    /// <inheritdoc />
+    public void Dispose() => _gate.Dispose();
 
     private enum RestoreOutcome
     {

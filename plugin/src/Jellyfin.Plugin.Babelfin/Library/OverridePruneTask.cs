@@ -111,7 +111,7 @@ public sealed class OverridePruneTask : IScheduledTask
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (PersonStorageConflictException ex)
             {
-                _logger.LogInformation("[Babelfin] Missing-item report skipped {User}: {Reason}", name, ex.Message);
+                _logger.LogInformation(ex, "[Babelfin] Missing-item report skipped {User}: {Reason}", name, ex.Message);
             }
             catch (Exception ex)
             {

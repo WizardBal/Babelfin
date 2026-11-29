@@ -1396,3 +1396,163 @@ test('every field path the dashboard and the person page send is one the server 
     assert.ok(own.length >= 8, JSON.stringify(own));
     assert.deepEqual(grammarProblems(own, false, false), [], JSON.stringify(own));
 });
+
+test('ui.js overlays and toasts sit above Jellyfin dialogs and describeItem tolerates special ProductionYear', () => {
+    const r = rig.environment(); vm.runInContext(source('ui.js'), r.context);
+    const UI = r.window.BabelfinUI, t = rig.translator();
+    UI.injectStyles();
+    const cssText = r.document.getElementById('bfui-styles').textContent;
+    assert.match(cssText, /\.bfui-overlay\{[^}]*z-index:1000002/);
+    assert.match(cssText, /\.bfui-toasts\{[^}]*z-index:1000003/);
+    assert.equal(UI.describeItem({ Name: 'Film', Type: 'Movie', ProductionYear: '(2024)[1]' }, t), 'Film ((2024)[1])');
+});
+
+test('app.js Restore defaults includes everyday.unlabelledAudioLanguage for legacy stranded values', async () => {
+    const r = await rig.appBrowser();
+    r.app.state.base.Everyday.UnlabelledAudio = null;
+    r.app.state.doc.Everyday.UnlabelledAudio = null;
+    r.app.state.base.Everyday.UnlabelledAudioLanguage = 'fr';
+    r.app.state.doc.Everyday.UnlabelledAudioLanguage = 'fr';
+    r.app.renderPage();
+    r.document.getElementById('bf-restore-defaults').click();
+    await rig.settle();
+    const confirmBtn = r.document.querySelector('.bfui-dialog .bfui-btn-primary');
+    assert.ok(confirmBtn);
+    confirmBtn.click();
+    await rig.settle();
+    assert.ok(r.app.changedFields(r.app.state.base, r.app.state.doc).includes('everyday.unlabelledAudioLanguage'));
+    r.allowSave();
+    await r.app.save();
+    await rig.settle();
+    const put = r.calls.filter(c => c.method === 'PUT' && c.route === '/Babelfin/Me/Settings').at(-1);
+    assert.ok(put && String(put.query.fields).split(',').includes('everyday.unlabelledAudioLanguage'));
+});
+
+test('app.js in-flight genre edit during Save retains server-assigned rule Id', async () => {
+    const r = await rig.appBrowser();
+    const deferPut = () => { let resolve; const promise = new Promise(res => { resolve = res; }); return { promise, resolve }; };
+    const held = deferPut();
+    const newRule = { Enabled: true, Match: 'All', Conditions: [{ Kind: 'Genre', Values: ['Comedy'] }], Settings: { WhenAudioUnderstood: 'Full' } };
+    r.app.state.doc.SmartRules = [newRule];
+    const origFetch = r.window.fetch;
+    r.window.fetch = async (url, init = {}) => {
+        if ((init.method || 'GET') === 'PUT' && String(url).includes('/Babelfin/Me/Settings')) {
+            return held.promise;
+        }
+        return origFetch(url, init);
+    };
+    const saving = r.app.save();
+    await rig.settle();
+    // In-flight edit to the same newly added genre rule before the server response lands.
+    r.app.state.doc.SmartRules[0].Settings.WhenAudioUnderstood = 'Off';
+    const savedDoc = copy(r.app.state.base);
+    savedDoc.SmartRules = [{ Id: 'rule-comedy-1', Enabled: true, Match: 'All', Conditions: [{ Kind: 'Genre', Values: ['Comedy'] }], Settings: { WhenAudioUnderstood: 'Full' } }];
+    const body = { Settings: savedDoc, Inherited: r.app.state.inherited, Libraries: [], Assumed: [] };
+    held.resolve({ status: 200, ok: true, text: async () => JSON.stringify(body), json: async () => copy(body) });
+    await saving;
+    await rig.settle();
+    assert.equal(r.app.state.doc.SmartRules[0].Id, 'rule-comedy-1');
+    assert.equal(r.app.state.doc.SmartRules[0].Settings.WhenAudioUnderstood, 'Off');
+});
+
+test('app.js Start over and language confirm respect in-flight saving and resetting guards', async () => {
+    const r = await rig.appBrowser();
+    r.app.state.base.Seed = { Assumed: [{ Field: 'Understood', Language: 'en', From: 'server' }], Confirmed: false };
+    r.app.state.doc.Seed = { Assumed: [{ Field: 'Understood', Language: 'en', From: 'server' }], Confirmed: false };
+    r.app.state.assumed = r.app.state.doc.Seed.Assumed;
+    r.app.renderPage();
+    let resolvePut, resolveReset, resetCalls = 0;
+    const origFetch = r.window.fetch;
+    r.window.fetch = async (url, init = {}) => {
+        const method = init.method || 'GET';
+        if (method === 'PUT' && String(url).includes('/Babelfin/Me/Settings')) {
+            return new Promise(res => { resolvePut = res; });
+        }
+        if (method === 'POST' && String(url).includes('/Babelfin/Me/Reset')) {
+            resetCalls++;
+            return new Promise(res => { resolveReset = res; });
+        }
+        return origFetch(url, init);
+    };
+    // Make a small edit so Save stays active, then start saving.
+    r.app.state.doc.Enabled = false;
+    const pendingSave = r.app.save();
+    await rig.settle();
+    assert.equal(r.app.state.saving, true);
+    const confirmSeedBtn = r.document.querySelector('#bf-detected button');
+    assert.ok(confirmSeedBtn);
+    confirmSeedBtn.click();
+    assert.equal(r.app.state.doc.Seed.Confirmed, false, 'confirm click ignored while saving');
+    const resetBtn = r.document.querySelector('#bf-group-reset .bfui-btn-danger');
+    resetBtn.click();
+    await rig.settle();
+    assert.equal(r.document.querySelector('.bfui-dialog'), null, 'Start over does not open confirm while saving');
+    assert.equal(resetCalls, 0);
+
+    const savedPayload = { Settings: copy(r.app.state.doc), Inherited: r.app.state.inherited, Libraries: [], Assumed: [] };
+    resolvePut({ status: 200, ok: true, text: async () => JSON.stringify(savedPayload), json: async () => copy(savedPayload) });
+    await pendingSave;
+    await rig.settle();
+
+    const resetBtn2 = r.document.querySelector('#bf-group-reset .bfui-btn-danger');
+    resetBtn2.click();
+    await rig.settle();
+    const okBtn = r.document.querySelector('.bfui-dialog .bfui-btn-danger');
+    assert.ok(okBtn);
+    okBtn.click();
+    await rig.settle();
+    assert.equal(resetCalls, 1);
+    assert.equal(resetBtn2.disabled, true);
+    resetBtn2.click();
+    assert.equal(resetCalls, 1, 'duplicate click ignored while resetting');
+    resolveReset({ status: 200, ok: true, text: async () => '{}', json: async () => ({}) });
+    await rig.settle();
+    assert.equal(r.app.state.resetting, false);
+});
+
+test('client.js MutationObserver skips scans during video playback until overlays or route exit', () => {
+    const r = rig.environment();
+    r.window.getComputedStyle = () => ({ display: 'block', visibility: 'visible' });
+    r.window.BabelfinI18n = { detectLanguage: () => 'en', load: async () => rig.translator() };
+    r.document.currentScript = { src: 'https://media.example/jf/Babelfin/client.js' };
+    r.window.location.hash = '#/home';
+    const bodyObservers = [];
+    const BaseObserver = r.window.MutationObserver;
+    r.window.MutationObserver = class extends BaseObserver {
+        constructor(fn) { super(fn); this.fn = fn; }
+        observe(node, options) { super.observe(node, options); if (node === r.document.body) bodyObservers.push(this); }
+    };
+    vm.runInContext(source('ui.js'), r.context);
+    vm.runInContext(instrument('client.js', 'window.clientFixture = { state: state };'), r.context);
+
+    assert.equal(bodyObservers.length, 1);
+    const bodyObserver = bodyObservers[0];
+    // Drain boot frame so r.frames starts clean.
+    r.frames.splice(0, r.frames.length);
+    r.window.clientFixture.state.queued = false;
+
+    r.window.location.hash = '#/video?id=123';
+    bodyObserver.fn([]);
+    assert.equal(r.frames.length, 0, 'body mutations during #/video playback do not schedule DOM scans');
+
+    const osd = node(r, 'div', { id: 'videoOsdPage' });
+    r.window.location.hash = '#/home';
+    bodyObserver.fn([]);
+    assert.equal(r.frames.length, 0, 'visible #videoOsdPage pauses body mutation scans');
+
+    const sheet = node(r, 'div', { class: 'actionSheet opened' });
+    bodyObserver.fn([]);
+    assert.equal(r.frames.length, 1, 'an open action sheet resumes scanning even during playback');
+
+    sheet.remove();
+    r.frames.splice(0, r.frames.length);
+    r.window.clientFixture.state.queued = false;
+
+    osd.classList.add('hide');
+    for (const listener of r.window.listeners.hashchange || []) {
+        listener(new Event('hashchange'));
+    }
+    assert.equal(r.frames.length, 1, 'leaving playback via hashchange schedules a scan immediately');
+});
+
+

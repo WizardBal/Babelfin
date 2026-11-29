@@ -12,37 +12,48 @@ namespace Babelfin.Engine.Tests.Settings;
 /// <summary>The memory scope is read from the structured origin of the Memory field, never from its human-readable label.</summary>
 public sealed class MemoryOriginTests
 {
-    // Each origin with the label the resolver gives it and the scope the label-based lookup chose:
-    // locks TitleOnly, person everyday Season, admin everyday DontRemember, person show override TitleOnly, admin show default Season.
+    // Each origin resolves its own configured scope directly through ProfileResolver onto ResolvedProfileResult.MemoryScope.
     [Theory]
-    [InlineData(SettingsOrigin.AdminLock, ProfileResolver.LockLabel, MemoryScope.TitleOnly)]
-    [InlineData(SettingsOrigin.PersonEveryday, ProfileResolver.PersonEverydayLabel, MemoryScope.Season)]
-    [InlineData(SettingsOrigin.AdminEveryday, ProfileResolver.AdminEverydayLabel, MemoryScope.DontRemember)]
-    [InlineData(SettingsOrigin.StarterLibraryRule, StarterRules.LibraryLabel, MemoryScope.RestOfShow)]
-    [InlineData(SettingsOrigin.StarterGenreRule, StarterRules.GenreLabel, MemoryScope.RestOfShow)]
-    [InlineData(SettingsOrigin.BabelfinDefaults, StarterRules.DefaultsLabel, MemoryScope.RestOfShow)]
-    [InlineData(SettingsOrigin.PersonOther, "your settings for this show", MemoryScope.TitleOnly)]
-    [InlineData(SettingsOrigin.PersonOther, "your the admin's picks library settings", MemoryScope.TitleOnly)]
-    [InlineData(SettingsOrigin.PersonOther, "your everyday settings library settings", MemoryScope.TitleOnly)]
-    [InlineData(SettingsOrigin.AdminOther, "the admin's defaults for this show", MemoryScope.Season)]
-    [InlineData(SettingsOrigin.AdminOther, "the admin's your picks library defaults", MemoryScope.Season)]
-    [InlineData(SettingsOrigin.AdminOther, "the admin's everyday defaults library defaults", MemoryScope.Season)]
-    [InlineData(SettingsOrigin.Unknown, "anything", MemoryScope.RestOfShow)]
-    public void EachOriginReadsTheSameLayerAsBefore(SettingsOrigin origin, string label, MemoryScope expected)
+    [InlineData(SettingsOrigin.AdminLock, MemoryScope.TitleOnly)]
+    [InlineData(SettingsOrigin.PersonEveryday, MemoryScope.Season)]
+    [InlineData(SettingsOrigin.AdminEveryday, MemoryScope.DontRemember)]
+    [InlineData(SettingsOrigin.PersonOther, MemoryScope.TitleOnly)]
+    [InlineData(SettingsOrigin.AdminOther, MemoryScope.Season)]
+    [InlineData(SettingsOrigin.BabelfinDefaults, MemoryScope.RestOfShow)]
+    public void EachOriginReadsTheSameLayerAsBefore(SettingsOrigin origin, MemoryScope expected)
     {
         var person = Ctx.Person();
-        person.Locks.Memory = MemoryScope.TitleOnly;
-        person.Everyday.Memory = MemoryScope.Season;
-        person.Overrides.Add(Ctx.Override(Ids.Series, OverrideScope.Series, new SettingsLayer { Memory = MemoryScope.TitleOnly }));
         var admin = new PluginConfiguration();
-        admin.Everyday.Memory = MemoryScope.DontRemember;
-        admin.Titles.Add(Ctx.Title(Ids.Series, OverrideScope.Series, new SettingsLayer { Memory = MemoryScope.Season }));
-        var result = Ctx.Resolve(person, admin, Ctx.Episode()) with
+        switch (origin)
         {
-            Sources = new Dictionary<string, string> { [SettingsFields.Memory] = label },
-            Origins = new Dictionary<string, SettingsOrigin> { [SettingsFields.Memory] = origin },
-        };
+            case SettingsOrigin.AdminLock:
+                person.Locks.Memory = MemoryScope.TitleOnly;
+                person.Everyday.Memory = MemoryScope.Season;
+                admin.Everyday.Memory = MemoryScope.DontRemember;
+                break;
+            case SettingsOrigin.PersonEveryday:
+                person.Everyday.Memory = MemoryScope.Season;
+                admin.Everyday.Memory = MemoryScope.DontRemember;
+                break;
+            case SettingsOrigin.AdminEveryday:
+                admin.Everyday.Memory = MemoryScope.DontRemember;
+                break;
+            case SettingsOrigin.PersonOther:
+                person.Everyday.Memory = MemoryScope.Season;
+                person.Overrides.Add(Ctx.Override(Ids.Series, OverrideScope.Series, new SettingsLayer { Memory = MemoryScope.TitleOnly }));
+                break;
+            case SettingsOrigin.AdminOther:
+                admin.Everyday.Memory = MemoryScope.DontRemember;
+                admin.Titles.Add(Ctx.Title(Ids.Series, OverrideScope.Series, new SettingsLayer { Memory = MemoryScope.Season }));
+                break;
+            case SettingsOrigin.BabelfinDefaults:
+                break;
+        }
 
+        var result = Ctx.Resolve(person, admin, Ctx.Episode());
+
+        Assert.Equal(origin, result.Origins[SettingsFields.Memory]);
+        Assert.Equal(expected, result.MemoryScope);
         Assert.Equal(expected, TrackChangeRecorder.MemoryFor(person, admin, result));
     }
 
@@ -53,13 +64,17 @@ public sealed class MemoryOriginTests
         person.Everyday.Memory = MemoryScope.Season;
         var admin = new PluginConfiguration();
         admin.Everyday.Memory = MemoryScope.DontRemember;
-        var result = Ctx.Resolve(person, admin, Ctx.Episode()) with
+        var resolved = Ctx.Resolve(person, admin, Ctx.Episode());
+        // Lower-precedence admin everyday only wins when person everyday doesn't set Memory.
+        person.Everyday.Memory = null;
+        var adminWon = Ctx.Resolve(person, admin, Ctx.Episode()) with
         {
             Sources = new Dictionary<string, string> { [SettingsFields.Memory] = ProfileResolver.PersonEverydayLabel },
-            Origins = new Dictionary<string, SettingsOrigin> { [SettingsFields.Memory] = SettingsOrigin.AdminEveryday },
         };
 
-        Assert.Equal(MemoryScope.DontRemember, TrackChangeRecorder.MemoryFor(person, admin, result));
+        Assert.Equal(MemoryScope.Season, resolved.MemoryScope);
+        Assert.Equal(MemoryScope.DontRemember, adminWon.MemoryScope);
+        Assert.Equal(MemoryScope.DontRemember, TrackChangeRecorder.MemoryFor(person, admin, adminWon));
     }
 
     // Library names become part of the label; a name that starts like another layer's label must not change which layer is read.

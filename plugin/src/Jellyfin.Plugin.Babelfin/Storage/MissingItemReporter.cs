@@ -31,7 +31,8 @@ internal static class MissingItemReporter
                 return "The library is not available. No settings were changed.";
             var probe = library.GetItemList(new InternalItemsQuery
             {
-                Recursive = true, Limit = 1,
+                Recursive = true,
+                Limit = 1,
                 IncludeItemTypes = new[] { BaseItemKind.Movie, BaseItemKind.Series, BaseItemKind.Episode, BaseItemKind.Season, BaseItemKind.Video, BaseItemKind.BoxSet },
                 DtoOptions = new DtoOptions(false) { EnableImages = false, EnableUserData = false },
             });
@@ -85,8 +86,8 @@ internal static class MissingItemReporter
             return new PruneOverridesReport(0, 0, null, null) { Ready = false, AccountSkipped = true, SkippedReason = "These settings use a newer format. Upgrade Babelfin before inspecting this account." };
         var ids = observed.Overrides.Select(o => o.ItemId).Concat(observed.BurnedIn.Select(b => b.ItemId))
             .Select(value => Guid.TryParse(value, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).Distinct()
-            .OrderBy(id => id.ToString("N"), StringComparer.Ordinal)
             .Where(id => after is null || string.CompareOrdinal(id.ToString("N"), after.Value.ToString("N")) > 0)
+            .OrderBy(id => id.ToString("N"), StringComparer.Ordinal)
             .Take(BatchSize + 1).ToArray();
         var page = ids.Take(BatchSize).ToArray();
         var next = ids.Length > BatchSize ? page[^1] : (Guid?)null;

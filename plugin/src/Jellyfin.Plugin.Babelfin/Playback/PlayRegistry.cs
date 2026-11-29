@@ -149,6 +149,9 @@ public sealed class PlayRecord
     /// <summary>Gets or sets whether the monitor attempted its fallback choice for this play and media source, including an empty or failed lookup.</summary>
     public bool ChoiceLookupAttempted { get; set; }
 
+    /// <summary>Gets or sets whether the fallback choice lookup is currently in flight for this play and media source.</summary>
+    internal bool ChoiceLookupPending { get; set; }
+
     /// <summary>Gets or sets the audio index Babelfin trusted or set.</summary>
     public int? ExpectedAudio { get => _audio.Expected; set => _audio.Expected = value; }
 
@@ -273,6 +276,7 @@ public sealed class PlayRecord
     {
         HasExpected = false;
         ChoiceLookupAttempted = false;
+        ChoiceLookupPending = false;
         PlayId = Guid.NewGuid();
         MediaSourceId = null;
         Streams = null;

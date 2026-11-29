@@ -41,6 +41,7 @@ public sealed class SimulationJob : IDisposable
         RootId = rootId;
         RootName = rootName;
         StartedAt = startedAt;
+        Token = _cancel.Token;
     }
 
     /// <summary>Gets the job id.</summary>
@@ -92,7 +93,7 @@ public sealed class SimulationJob : IDisposable
     /// <summary>Gets the rows (empty until the job is done; the partial rows of a cancelled job are kept).</summary>
     public IReadOnlyList<CoverageRow> Rows => _rows;
 
-    internal CancellationToken Token => _cancel.Token;
+    internal CancellationToken Token { get; }
 
     /// <summary>Asks the job to stop; it stops before the next item.</summary>
     public void Cancel()
@@ -251,7 +252,12 @@ public sealed class Simulator : IDisposable
             foreach (var job in _jobs.Values)
             {
                 job.Cancel();
+                job.Dispose();
             }
+
+            _running?.Dispose();
+            _running = null;
+            _jobs.Clear();
         }
 
     }
@@ -323,7 +329,7 @@ public sealed class Simulator : IDisposable
                             continue;
                         }
 
-                        var record = _stats.GetDecision(user.Id, item.Id, source.Id)?.DeviceFreeView();
+                        var record = (_stats.DecisionFor(source) ?? _stats.GetDecision(user.Id, item.Id, source.Id))?.DeviceFreeView();
                         var original = Coverage.OriginalLanguageOf(record?.Decision?.Engine) ?? RawOriginalLanguage(item);
                         rows.Add(Coverage.BuildRow(facts, source, record, original, libraryUsualLanguage, languages));
                     }

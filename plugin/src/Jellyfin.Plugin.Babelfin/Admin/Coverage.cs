@@ -337,7 +337,7 @@ public static class Coverage
         => index is null || source.MediaStreams is null ? null : source.MediaStreams.FirstOrDefault(s => s is not null && s.Index == index && s.Type == type);
 
     // An unlabelled audio track the engine assumed to be a language carries that language only in the trace.
-    private static LanguageTag? AssumedAudioLanguage(Decision engine, LanguageTable table)
+    internal static LanguageTag? AssumedAudioLanguage(Decision engine, LanguageTable table)
     {
         var line = engine.Trace?.FirstOrDefault(l => string.Equals(l.Code, TraceCodes.AudioUnlabelledAssumed, StringComparison.Ordinal) && l.TrackIndex == engine.AudioIndex);
         return line?.Args is not null && line.Args.TryGetValue("language", out var code) ? table.Resolve(code) : null;

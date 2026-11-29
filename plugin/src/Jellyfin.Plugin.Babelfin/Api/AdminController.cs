@@ -145,7 +145,15 @@ public partial class AdminController : ControllerBase
     public ActionResult<PluginConfiguration> GetSettings()
     {
         var plugin = Plugin.Instance;
-        return plugin is null ? NotRunning() : Ok(plugin.Configuration);
+        if (plugin is null)
+        {
+            return NotRunning();
+        }
+
+        lock (plugin.ConfigLock)
+        {
+            return Ok(ImportPlanner.CloneAdmin(plugin.Configuration));
+        }
     }
 
     /// <summary>Gets the shipped settings (a fresh configuration): what the admin page shows when nothing is stored and what
@@ -189,7 +197,7 @@ public partial class AdminController : ControllerBase
             return BadRequest(new ApiProblem("The settings are missing.", Array.Empty<ValidationError>()) { Code = "missing-settings" });
         }
 
-        lock (plugin)
+        lock (plugin.ConfigLock)
         {
             if (fields is null && ControllerContext.HttpContext?.Request.Query.ContainsKey("fields") == true) fields = string.Empty;
             if (!SettingsIntent.TryParse(fields, admin: true, server: true, out var intent, out var intentError))
@@ -214,7 +222,7 @@ public partial class AdminController : ControllerBase
             plugin.UpdateConfiguration(config);
             _resolver.Invalidate(null);
             Record(null, "An admin changed Babelfin's server settings");
-            return Ok(plugin.Configuration);
+            return Ok(ImportPlanner.CloneAdmin(plugin.Configuration));
         }
     }
 
@@ -261,7 +269,10 @@ public partial class AdminController : ControllerBase
             return NotRunning();
         }
 
-        return Ok(AppRows(plugin.Configuration));
+        lock (plugin.ConfigLock)
+        {
+            return Ok(AppRows(plugin.Configuration));
+        }
     }
 
     internal static IReadOnlyList<AppModeDto> AppRows(PluginConfiguration config)

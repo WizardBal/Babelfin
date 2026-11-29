@@ -181,7 +181,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     private static readonly TimeSpan SeenInterval = TimeSpan.FromHours(1);
     private static int _staticSourcesChangedWarned;
     private static readonly ConcurrentDictionary<string, DateTime> SeenMarks = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly object ConfigLock = new();
+    private static readonly object FallbackConfigLock = new();
     private static readonly ConditionalWeakTable<PluginConfiguration, DiscoverySave> DiscoverySaves = new();
 
     private sealed class DiscoverySave
@@ -541,7 +541,10 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
     private static PlaybackLimits ReadLimits(PlaybackInfoRequest request)
         => new(
             (Get<bool?>(request.Args, EnableDirectPlayArgument) ?? GetDtoValue<bool?>(request.Dto, DtoEnableDirectPlayProperty)) == false,
-            Get<int?>(request.Args, MaxStreamingBitrateArgument) ?? GetDtoValue<int?>(request.Dto, DtoMaxStreamingBitrateProperty));
+            Get<int?>(request.Args, MaxStreamingBitrateArgument) ?? GetDtoValue<int?>(request.Dto, DtoMaxStreamingBitrateProperty),
+            (Get<bool?>(request.Args, "enableDirectStream") ?? GetDtoValue<bool?>(request.Dto, "EnableDirectStream")) == false
+                || (Get<bool?>(request.Args, "allowVideoStreamCopy") ?? GetDtoValue<bool?>(request.Dto, "AllowVideoStreamCopy")) == false
+                || (Get<bool?>(request.Args, "allowAudioStreamCopy") ?? GetDtoValue<bool?>(request.Dto, "AllowAudioStreamCopy")) == false);
 
     // Who asks for which item, with the indices it names and the play it belongs to as it stood before any slow lookup.
     private PlaybackInfoRequest? ReadRequest(ActionExecutingContext context)
@@ -1179,6 +1182,7 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             // so a rescan that renumbers the streams mid-play cannot change what a settled change describes.
             if (r.Streams?.IsFor(info.Source.Id) != true) r.Streams = PlayStreams.Of(info.Source);
             r.HasExpected = true;
+            r.ChoiceLookupPending = false;
             if (acceptAudio)
             {
                 r.ExpectedAudio = info.ExpectedAudio;
@@ -1346,13 +1350,17 @@ public sealed class PlaybackInfoFilter : IAsyncActionFilter
             return config.UnknownAppMode;
         }
 
+        var configLock = Plugin.Instance?.ConfigLock ?? FallbackConfigLock;
         if (config.ConfigVersion > PluginConfiguration.CurrentVersion)
         {
             // A future schema is read-only until an explicit admin save, including discovery metadata.
-            return config.FindAppMode(client)?.Mode ?? config.UnknownAppMode;
+            lock (configLock)
+            {
+                return config.FindAppMode(client)?.Mode ?? config.UnknownAppMode;
+            }
         }
 
-        lock (ConfigLock)
+        lock (configLock)
         {
             var now = _registry.Now;
             if (!SeenMarks.TryGetValue(client, out var marked) || marked < now - SeenInterval)

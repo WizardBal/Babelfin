@@ -264,14 +264,14 @@ html.bfSettingsRoute #fallbackPage > * {
 }
 
 .bfButton-primary {
-    border-color: var(--jf-palette-primary-main, #00a4dc);
-    background: var(--jf-palette-primary-main, #00a4dc);
+    border-color: var(--jf-palette-primary-dark, #0076a3);
+    background: var(--jf-palette-primary-dark, #0076a3);
     color: var(--jf-palette-primary-contrastText, #fff);
 }
 
 .bfButton-primary:hover,
 .bfButton-primary:focus {
-    background: var(--jf-palette-primary-dark, #0083b0);
+    background: #005f84;
 }
 
 /* Remove override: at the start of the row, away from Cancel and Save. */
