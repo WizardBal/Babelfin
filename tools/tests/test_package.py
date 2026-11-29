@@ -637,7 +637,7 @@ class PackageTests(unittest.TestCase):
         }, {key: value for key, value in config.items() if key != 'changelog'})
         self.assertIsInstance(config['changelog'], str)
         self.assertTrue(config['changelog'].strip())
-        self.assertTrue(config['changelog'].startswith('Jellyfin settings left intact and a sturdier server hook.'))
+        self.assertTrue(config['changelog'].startswith('Direct-play track choices, Jellyfin 12.4 support and a sturdier server hook.'))
         self.assertIn("android tv, swiftfin, streamyfin and physical tvs have not been tested", config['changelog'].lower())
         self.assertNotRegex(config['changelog'], r'\bF[0-9]+(?:\.[0-9]+)*\b')
         self.assertNotIn('timestamp', config)

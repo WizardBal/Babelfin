@@ -22,7 +22,7 @@ This page is for the person who runs the Jellyfin server. It explains what Babel
 - Person settings backups and server backups are separate.
 - Deleting a Jellyfin account retains its person settings file with a `.deleted-*` suffix.
 - Uninstalling Babelfin leaves its settings and backups on disk.
-- Repaired-file backups (`users/*.json.repaired-*.bak`) and copy backups (`backups/copy-*.json`) are retained indefinitely. Delete them once recovery is complete.
+- Repaired-file backups (`users/*.json.repaired-*.bak`) and copy backups (`backups/copy-*.json`) keep up to the newest 20 files per category. Delete them earlier once recovery is complete.
 
 Any existing `babelfin/pruned-overrides/` recovery exports are retained:
 - They can contain account names and IDs, preferences and references to deleted titles, and do not expire automatically.

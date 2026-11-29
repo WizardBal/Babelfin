@@ -5,7 +5,7 @@ This page is for administrators who install Babelfin without the plugin catalog,
 ## Before you install
 
 - Back up your Jellyfin configuration.
-- Babelfin is built against plugin ABI **12.0.0.0**, has automated integration tests on a disposable **Jellyfin 12.2.0** test instance, and is used and tested by hand on **Jellyfin 12.4**.
+- Babelfin is built against plugin ABI **12.0.0.0** and is actively used and tested on **Jellyfin 12.4** (with automated integration tests on a disposable **Jellyfin 12.2** test instance).
 
 ## What the release contains
 
@@ -47,7 +47,7 @@ A checksum detects damaged or mismatched downloads; it is not an independent sig
 
 ### Where the plugins folder is
 
-In Jellyfin 12.2, **Dashboard → Paths → Data** shows Jellyfin's data directory. Custom data paths override these defaults:
+In Jellyfin 12.4, **Dashboard → Paths → Data** shows Jellyfin's data directory. Custom data paths override these defaults:
 
 | Setup | Plugins folder |
 | --- | --- |
@@ -74,7 +74,7 @@ Before you update, follow [Before you update](DATA-AND-REMOVAL.md#before-you-upd
 3. Restart Jellyfin.
 4. Confirm the new version is **Active** in **Dashboard → Plugins**.
 
-In a Jellyfin 12.2 test, the new version became Active and Jellyfin removed the old plugin folder automatically. Settings remained outside those version folders.
+In Jellyfin 12.x tests, the new version became Active and Jellyfin removed the old plugin folder automatically. Settings remained outside those version folders.
 
 Before upgrading Jellyfin itself, turn Babelfin's server **Enabled** switch off; see [If Babelfin cannot load after a Jellyfin upgrade](DATA-AND-REMOVAL.md#if-babelfin-cannot-load-after-a-jellyfin-upgrade).
 

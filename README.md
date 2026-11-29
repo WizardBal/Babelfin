@@ -1,117 +1,77 @@
-<p align="center"><img src="plugin/package/logo.png" width="320" alt="Babelfin logo"></p>
+<p align="center"><img src="plugin/package/logo.png" width="280" alt="Babelfin logo"></p>
 
 # Babelfin
 
-Audio and subtitle preferences for each person, genre, library, show, and movie in Jellyfin.
+Automatic audio and subtitle track selection for Jellyfin — tailored per person, library, genre, show, and movie.
 
-Babelfin helps when episodes have tracks in different orders, a file marks Signs & Songs as its default subtitle, or people in one household want different languages. Set your preferences once and Babelfin matches them against the tracks available for each title.
+**0.21.0.0 — Beta (`v0.21.0-beta.1`)** · Built for **Jellyfin 12.4** (Jellyfin 12.x / ABI `12.0.0.0`) · by [WizardBal](https://github.com/WizardBal) · [Release downloads](https://github.com/WizardBal/Babelfin/releases/tag/v0.21.0-beta.1) · [Changelog](CHANGELOG.md)
 
-**0.21.0.0 — Beta (`v0.21.0-beta.1`)** by [WizardBal](https://github.com/WizardBal).
+- **Per-person preferences** — Personal languages and audio/subtitle rules from the Jellyfin user menu.
+- **Layered control** — One rule everywhere, per-library/genre rules, or per-show/movie overrides from the **⋮** menu.
+- **Smart subtitles** — Separates Signs & Songs from full subtitles, handles SDH/burned-in flags, and matches external `Subs/`/`Subtitles/` tracks.
+- **Direct-play friendly** — Prefers tracks the app can [play without converting](docs/APPS.md#tracks-the-app-can-play-without-converting), and remembers manual switches across episodes.
 
-AI tools are used for development, review and all translations. Tested with Jellyfin 12.4 and the Jellyfin Android app on Google Pixel 11 Pro XL. Automated integration tests use Jellyfin Web on a disposable Jellyfin 12.2 test instance. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.
+## How it works
 
-## Screenshots
+Babelfin runs on the server when tracks are prepared — no client modifications needed:
 
-Jellyfin/Babelfin on the isolated test server, with synthetic accounts, genres and media:
-
-![Person settings with audio, subtitles and genre rows](docs/images/person-settings-genres-desktop.png)
-
-![Administrator defaults and People settings](docs/images/admin-defaults-people-desktop.png)
-
-![Show and movie override dialog at a narrow browser width](docs/images/override-dialog-375.png)
+1. **Resolves your winning rule:** **Show or movie override & remembered switch → Your genre rules → Your library rules → Server defaults**.
+2. **Scores tracks:** Matches your languages, track kind (audio description, commentary, Signs & Songs, full, SDH), burned-in notes, and Direct Play/Direct Stream support.
+3. **Remembers changes:** Pre-play switches save immediately, in-player switches stick after 10 seconds, and Jellyfin's previous-item settings stay out of the way.
 
 ## Quick start
 
-1. Add this repository address in **Dashboard → Plugins → Repositories** (or **Manage Repositories**):
+> Back up your Jellyfin configuration before installing.
+
+1. In Jellyfin, open **Dashboard → Plugins → Repositories** and add:
 
    ```text
    https://github.com/WizardBal/Babelfin/releases/download/catalog/manifest.json
    ```
 
-2. Install **Babelfin** from the plugin **Catalog** and restart Jellyfin.
-3. Confirm Babelfin is **Active** in **Dashboard → Plugins**.
-4. In Jellyfin Web, open your avatar menu and choose **Babelfin Settings**.
-5. Review **My languages**, confirm or change the detected languages, set your choices under **Audio and subtitles**, then **Save**.
-6. Administrators set **Defaults for everyone** in **Dashboard → Plugins → Babelfin**.
+2. Install **Babelfin** from the plugin **Catalog**, restart Jellyfin, and confirm **0.21.0.0** is **Active** in **Dashboard → Plugins**.
+3. Open your avatar menu in Jellyfin Web, choose **Babelfin Settings**, confirm **My languages**, set **Audio and subtitles**, and click **Save**.
+4. *(Optional)* Administrators can set **Defaults for everyone** in **Dashboard → Plugins → Babelfin**.
 
-## Install
+New catalog installations allow automatic plugin updates (restart Jellyfin after updating). Prefer to install by hand? See [Manual installation](docs/INSTALL.md).
 
-Back up your Jellyfin configuration before installing.
+## Screenshots
 
-### Plugin catalog
+![Person settings with audio, subtitles and genre rows](docs/images/person-settings-genres-desktop.png)
 
-Steps 1 to 3 of the [Quick start](#quick-start) install Babelfin from the catalog. Check that version **0.21.0.0** is **Active** in **Dashboard → Plugins**, then open Babelfin there to configure it.
+<details>
+<summary>More screenshots (administrator dashboard and mobile override dialog)</summary>
 
-Jellyfin checks the catalog for newer versions. New catalog installations allow automatic plugin updates; restart Jellyfin after an update. You can also install updates from the catalog manually.
+![Administrator defaults and People settings](docs/images/admin-defaults-people-desktop.png)
 
-### Manual installation
+![Show and movie override dialog at a narrow browser width](docs/images/override-dialog-375.png)
 
-Use a manual installation when you do not install from the plugin catalog. The [beta release](https://github.com/WizardBal/Babelfin/releases/tag/v0.21.0-beta.1) contains the plugin ZIP with checksums. [Installing Babelfin manually](docs/INSTALL.md) covers supported versions, checking the download, plugins folders and updates.
+</details>
 
-## Set your preferences
+## Documentation
 
-Each person sets their own preferences in **Babelfin Settings**, in the avatar menu of Jellyfin Web. You can set:
+### For viewers
 
-- your languages, and your audio and subtitles for every library or for each library
-- **Genres** rows, in order of priority
-- choices for one show or movie, from its **⋮ → Audio and subtitles (Babelfin)** menu
-- options under **Advanced**, such as **Languages for subtitles** and **Remember track changes for**
+| Guide | What it covers |
+| --- | --- |
+| [Setting your preferences](docs/SETTINGS.md) | Languages, libraries, genre priority, show/movie overrides, [other apps](docs/SETTINGS.md#use-settings-from-another-app), and [troubleshooting](docs/SETTINGS.md#if-the-wrong-track-plays) |
+| [App support and limits](docs/APPS.md) | Tested apps, Direct Play & Direct Stream track picking, and known client limits |
 
-[Setting your preferences](docs/SETTINGS.md) explains each option, which choice wins, and how track changes are remembered.
+### For server administrators
 
-### Use settings from another app
+| Guide | What it covers |
+| --- | --- |
+| [Administrator guide](docs/ADMIN.md) | Server defaults, managing people, per-app modes, track recognition, **Check a title**, diagnostics, backups, and resets |
+| [Manual installation](docs/INSTALL.md) | Checksum verification, plugin folders (Docker, Linux, Windows, TrueNAS), permissions, and manual updates |
+| [Data, updates and removal](docs/DATA-AND-REMOVAL.md) | Activity memory, retained backups, safe updates, disabling, and complete uninstall/cleanup |
 
-Some apps do not show Babelfin's menus; see [App support and limits](docs/APPS.md). You can open **Babelfin Settings** in a web browser instead:
+### Support and development
 
-1. In the browser, sign in to Jellyfin first, at the same server address and with the same account.
-2. Go to your server address followed by `/Babelfin/app`, for example `https://jellyfin.example/Babelfin/app`. The general form is `{server-base-url}/Babelfin/app`. Keep any path your server address ends in, such as `/jellyfin` (`https://jellyfin.example/jellyfin/Babelfin/app`), and leave out `/web/`.
+[Report a problem](docs/SETTINGS.md#report-a-problem) · [HTTP API](docs/API.md) · [Build and test](CONTRIBUTING.md#build-and-test) · [Testing and coverage](docs/TESTING-COVERAGE.md) · [Building and releasing Babelfin](docs/RELEASING.md) · [Contributing and translations](CONTRIBUTING.md)
 
-## Administrator setup
+## Status
 
-Administrators open **Dashboard → Plugins → Babelfin** to:
-
-- turn selection on or off for the whole server (**Enabled**)
-- set **Defaults for everyone** for libraries and genres
-- review, edit or copy people's settings (**People**)
-- choose how apps' track choices are handled (**Advanced → Apps**)
-- see why a title got its tracks (**Troubleshooting → Check a title**)
-- back up, restore or reset all settings (**Back up and restore**)
-
-The [administrator guide](docs/ADMIN.md) explains each part, including when a backup is incomplete and the daily report of missing titles.
-
-## App support
-
-Babelfin depends on the track choices a player requests and reports. When tracks match your preferences equally, it picks one the app can [play without converting](docs/APPS.md#tracks-the-app-can-play-without-converting). [What has been tested](docs/APPS.md#what-has-been-tested) lists every tested app. [App support and limits](docs/APPS.md) shows how each app behaves, what has not been tested, and the known limits.
-
-## Troubleshooting
-
-If playback differs from your preferences, follow [If the wrong track plays](docs/SETTINGS.md#if-the-wrong-track-plays). [Report a problem](docs/SETTINGS.md#report-a-problem) lists what to include in a [bug report](https://github.com/WizardBal/Babelfin/issues) and what to remove first.
-
-## Activity history and retained data
-
-Babelfin keeps the newest **5,000** activity entries in memory, newest first. The list shows activity since Jellyfin last started and empties when Jellyfin restarts. Uninstalling Babelfin leaves its settings and backups on disk.
-
-Details: [Activity history and retained data](docs/DATA-AND-REMOVAL.md#activity-history-and-retained-data).
-
-## Updates, disabling and removal
-
-- Before updating, download all Babelfin settings and back up Jellyfin's configuration and Babelfin data.
-- To stop selection, use Babelfin's own switch for the server or the person while the plugin is loaded.
-- To remove Babelfin, uninstall it through Jellyfin while Babelfin is loaded, then restart and check the logs.
-
-Details: [Updates, disabling and removal](docs/DATA-AND-REMOVAL.md#updates-disabling-and-removal).
-
-### Remove all Babelfin data
-
-Uninstall through Jellyfin first so Babelfin can attempt to restore the Jellyfin settings it changed. Check the cleanup logs, then stop Jellyfin before removing files. Remove only Babelfin's files, as listed in [Remove all Babelfin data](docs/DATA-AND-REMOVAL.md#remove-all-babelfin-data).
-
-## Development and testing
-
-- [HTTP API](docs/API.md) for advanced integrations
-- [Build and test](CONTRIBUTING.md#build-and-test) for the required tools and the four checks
-- [testing and coverage](docs/TESTING-COVERAGE.md) for measured scope, reproduction commands and coverage limits
-- [Building and releasing Babelfin](docs/RELEASING.md) for corresponding-source archives, reproducible release files and release preparation
-- [contribution and translation instructions](CONTRIBUTING.md)
+AI tools are used for development, review and all translations. Tested with Jellyfin 12.4 and the Jellyfin Android app on Google Pixel 11 Pro XL. Automated integration tests use Jellyfin Web on a disposable Jellyfin 12.2 test instance. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.
 
 ## License
 

@@ -16,6 +16,7 @@ Open **Dashboard → Plugins → Babelfin**.
 | **Advanced → Track recognition** | Holds editable commentary, full and SDH words, and language-code aliases. |
 | **Troubleshooting → Check a title** | Explains a selection. |
 | **Troubleshooting → Activity** | Shows recorded events. |
+| **Troubleshooting → Diagnostic summary** | Copies a sanitized troubleshooting summary (versions, runtime status, counts, and app modes) with server paths, tokens, account names, and titles omitted. |
 | **Back up and restore** | Downloads, restores and resets settings. |
 
 ## How apps' track choices are handled
@@ -65,6 +66,11 @@ Jellyfin lists **Babelfin: report missing-item overrides** under **Dashboard →
 
 Check the server log for missing-reference counts and skipped-account reasons.
 
-## Where Babelfin keeps its data
+## Related administrator guides
 
 For activity history, files Babelfin keeps, updates and removal, see [Babelfin data, updates and removal](DATA-AND-REMOVAL.md).
+
+- [Installing Babelfin manually](INSTALL.md) — checksum verification, plugin folders for Docker/Linux/Windows/TrueNAS, permissions, and manual updates
+- [App support and limits](APPS.md) — client compatibility, Direct Play track choices, and per-app limits
+- [Babelfin data, updates and removal](DATA-AND-REMOVAL.md) — retained data, disabling, safe Jellyfin upgrades, and complete cleanup
+- [HTTP API](API.md) — endpoints for automation, field-intent updates, and diagnostics

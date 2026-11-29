@@ -13,7 +13,14 @@ This page is for everyone who watches on a Jellyfin server with Babelfin. It exp
 7. Open **Advanced** for **Languages for subtitles**, accessibility preferences, **Remember track changes for**, and Jellyfin's previous-item track settings.
 8. Select **Save**. This one **Save** covers every change on the page.
 
-The genres offered come from titles visible to your account. To change your settings while you watch in another app, see [Use settings from another app](../README.md#use-settings-from-another-app).
+The genres offered come from titles visible to your account. To change your settings while you watch in another app, see [Use settings from another app](#use-settings-from-another-app).
+
+## Use settings from another app
+
+Some apps do not show Babelfin's menus; see [App support and limits](APPS.md). You can open **Babelfin Settings** in a web browser instead:
+
+1. In the browser, sign in to Jellyfin first, at the same server address and with the same account.
+2. Go to your server address followed by `/Babelfin/app`, for example `https://jellyfin.example/Babelfin/app`. The general form is `{server-base-url}/Babelfin/app`. Keep any path your server address ends in, such as `/jellyfin` (`https://jellyfin.example/jellyfin/Babelfin/app`), and leave out `/web/`.
 
 ## Set choices for one show or movie
 
@@ -102,8 +109,8 @@ Steps 1 to 3 need an administrator.
 
 1. Open **Dashboard → Logs** and open the current log.
 2. Copy the lines containing `[Babelfin]` from around the time of the problem.
-3. Copy the **Check a title** output for the affected title.
-4. Remove personal details from both, as described below.
+3. Copy the **Check a title** explanation for the affected title and, under **Troubleshooting → Diagnostic summary**, copy a sanitized diagnostic summary.
+4. Remove personal details from logs and explanations, as described below.
 5. Open a [bug report](https://github.com/WizardBal/Babelfin/issues).
 
 Include in the report:

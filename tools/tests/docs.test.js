@@ -84,8 +84,8 @@ test('public prose avoids observer and maintainer narrative', () => {
 test('release notes describe the current release, keep the first beta as history and prescribe no upgrade from private releases', () => {
     assert.ok(releaseTag, 'release-config.json names the release tag');
     const tag = releaseTag[1];
-    const current = section(changelog, tag + ' — Jellyfin settings left intact and a sturdier server hook');
-    assert.match(release.changelog, /^Jellyfin settings left intact and a sturdier server hook\./);
+    const current = section(changelog, tag + ' — Direct-play track choices, Jellyfin 12.4 support and a sturdier server hook');
+    assert.match(release.changelog, /^Direct-play track choices, Jellyfin 12\.4 support and a sturdier server hook\./);
     assert.match(changelog, /^## v0\.19\.0-beta\.1 — First public beta$/m, 'Keep the first public beta as history');
     assert.ok(changelog.indexOf('## ' + tag) < changelog.indexOf('## v0.19.0-beta.1'), 'List the newest release first');
     for (const notes of [changelog, release.changelog]) {
@@ -155,7 +155,7 @@ test('API documentation belongs to development, with screenshot content kept tog
     const screenshots = section(readme, 'Screenshots');
     assert.equal((screenshots.match(/!\[/g) || []).length, 3);
     assert.doesNotMatch(screenshots, /docs\/API\.md/);
-    assert.match(section(readme, 'Development and testing'), /\[HTTP API\]\(docs\/API\.md\)/);
+    assert.match(subsection(section(readme, 'Documentation'), 'Support and development'), /\[HTTP API\]\(docs\/API\.md\)/);
 });
 
 test('GPLv3 license and immutable upstream notices accompany the project copyright', () => {
@@ -255,7 +255,7 @@ test('CI builds main, version tags and pull requests once each, within bounded t
     }
     const steps = workflow.split(/^      - name: /m).slice(1);
     const dotnet = steps.filter(step => /^\s+run: dotnet /m.test(step));
-    assert.equal(dotnet.length, 6);
+    assert.equal(dotnet.length, 7);
     for (const step of dotnet) assert.match(step, /^\s+timeout-minutes: \d+$/m, step.split('\n')[0]);
 });
 
@@ -340,7 +340,7 @@ test('activity is session memory and legacy activity files remain untouched', ()
 });
 
 test('missing-item scheduled reports preserve settings and retained recovery exports', () => {
-    assert.match(section(readme, 'Administrator setup'), /\[administrator guide\]\(docs\/ADMIN\.md\)/);
+    assert.match(section(readme, 'Documentation'), /\[Administrator guide\]\(docs\/ADMIN\.md\)/);
     const setup = section(adminDoc, 'Find overrides for shows and movies that no longer exist');
     assert.match(setup, /\*\*Babelfin: report missing-item overrides\*\*/);
     assert.match(setup, /\*\*Dashboard → Scheduled Tasks\*\*/);
@@ -373,7 +373,7 @@ test('partial export and reset reports identify accounts and reasons without pro
 });
 
 test('public support and contribution instructions use recorded scope and concrete evidence', () => {
-    assert.match(section(readme, 'App support'), /\[App support and limits\]\(docs\/APPS\.md\)/);
+    assert.match(section(readme, 'Documentation'), /\[App support and limits\]\(docs\/APPS\.md\)/);
     const support = appsDoc;
     assert.match(support, /Automated integration tests use Jellyfin Web on a disposable Jellyfin 12\.2 test instance/);
     assert.match(support, /Android TV, Swiftfin, Streamyfin and physical TVs have not been tested/);
@@ -436,7 +436,7 @@ test('package fallback and catalog share a plain feature summary of the current 
     assert.match(packager, /def default_changelog\(/);
     assert.ok(!packager.includes(release.changelog.slice(0, 60)), 'Do not repeat the release summary in the packager');
     const fallback = release.changelog;
-    assert.match(fallback, /^Jellyfin settings left intact and a sturdier server hook\./);
+    assert.match(fallback, /^Direct-play track choices, Jellyfin 12\.4 support and a sturdier server hook\./);
     assert.match(fallback, /Set audio track based on previous item/);
     assert.match(fallback, /starts from Jellyfin's own copy of the person's settings and changes nothing else/);
     assert.match(fallback, /Set subtitle track based on previous item/);
@@ -446,7 +446,7 @@ test('package fallback and catalog share a plain feature summary of the current 
 });
 
 test('README links the measured coverage report without inventing percentages', () => {
-    assert.match(section(readme, 'Development and testing'), /\[testing and coverage\]\(docs\/TESTING-COVERAGE\.md\)/);
+    assert.match(section(readme, 'Documentation'), /\[Testing and coverage\]\(docs\/TESTING-COVERAGE\.md\)/);
     const report = read('docs/TESTING-COVERAGE.md');
     assert.match(report, /^# Testing Babelfin/m);
     assert.match(report, /Line and branch coverage measure code reached by a particular run/);
@@ -454,7 +454,7 @@ test('README links the measured coverage report without inventing percentages', 
 });
 
 test('problem reports use Jellyfin logs and title-check output', () => {
-    assert.match(section(readme, 'Troubleshooting'), /\[Report a problem\]\(docs\/SETTINGS\.md#report-a-problem\)/);
+    assert.match(section(readme, 'Documentation'), /\[Report a problem\]\(docs\/SETTINGS\.md#report-a-problem\)/);
     const help = section(settingsDoc, 'Report a problem');
     assert.match(help, /Dashboard → Logs/);
     assert.match(help, /lines containing `\[Babelfin\]`/);
@@ -465,7 +465,7 @@ test('problem reports use Jellyfin logs and title-check output', () => {
 });
 
 test('manual installation verifies downloads and keeps versioned plugin folders', () => {
-    assert.match(readme, /### Manual installation/);
+    assert.match(readme, /\[Manual installation\]\(docs\/INSTALL\.md\)/);
     assert.match(install, /sha256sum -c Babelfin-/);
     assert.match(install, /shasum -a 256 -c Babelfin-/);
     assert.match(install, /Get-FileHash/);
@@ -504,7 +504,7 @@ test('README support, troubleshooting, subtitle and reproducibility notes stay a
     const support = section(appsDoc, 'What has been tested');
     assert.match(support, /Jellyfin Desktop 2\.0\.0 was also tested on Linux\./);
     for (const text of [appsDoc, readme]) assert.doesNotMatch(text, /Jellyfin Desktop, MPV Shim/);
-    assert.match(section(readme, 'Troubleshooting'), /\[If the wrong track plays\]\(docs\/SETTINGS\.md#if-the-wrong-track-plays\)/);
+    assert.match(section(readme, 'Documentation'), /\(docs\/SETTINGS\.md#if-the-wrong-track-plays\)/);
     assert.match(section(settingsDoc, 'If the wrong track plays'), /Check \*\*Activity\*\* and \[App support and limits\]\(APPS\.md\)\./);
     assert.doesNotMatch(readme, /app-support table/);
     const subtitles = section(settingsDoc, 'Subtitle choices');
@@ -513,30 +513,22 @@ test('README support, troubleshooting, subtitle and reproducibility notes stay a
     assert.match(releasing, /store ZIP members uncompressed/);
     assert.match(releasing, /does not depend on the operating system or on the zlib build/);
     assert.match(releasing, /\[releases\]\(\.\.\/CONTRIBUTING\.md#releases\)/);
-    assert.match(section(readme, 'Development and testing'), /\[Building and releasing Babelfin\]\(docs\/RELEASING\.md\)/);
+    assert.match(section(readme, 'Documentation'), /\[Building and releasing Babelfin\]\(docs\/RELEASING\.md\)/);
     for (const file of ['tools/package.py', 'tools/source_archive.py']) {
         assert.match(read(file), /ZIP_STORED/, file);
         assert.doesNotMatch(read(file), /ZIP_DEFLATED|compresslevel/, file);
     }
 });
 
-test('README leads with screenshots and a quick start, and the moved detail lives in linked documents', () => {
-    const headings = readme.split(/\n/).filter(line => /^## /.test(line)).slice(0, 3);
-    assert.deepEqual(headings, ['## Screenshots', '## Quick start', '## Install']);
-    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md', ...newPages]) {
+test('README stays concise and links the moved detail in docs', () => {
+    assert.deepEqual(readme.split(/\n/).filter(line => /^## /.test(line)), ['## How it works', '## Quick start', '## Screenshots', '## Documentation', '## Status', '## License']);
+    for (const file of ['docs/INSTALL.md', 'docs/DATA-AND-REMOVAL.md', 'docs/RELEASING.md', 'docs/API.md', 'docs/TESTING-COVERAGE.md', ...newPages]) {
         assert.ok(fs.existsSync(path.join(root, file)), file + ' exists');
         assert.ok(readme.includes('(' + file + ')') || readme.includes('(' + file + '#'), 'README links ' + file);
     }
-    assert.ok(readme.split(/\s+/).filter(Boolean).length <= 1100, 'README stays at most 1,100 words');
-    assert.match(readme, /^### Manual installation$/m);
-    // Other pages link to these anchors.
-    assert.deepEqual(readme.split(/\n/).filter(line => /^## /.test(line)), ['## Screenshots', '## Quick start', '## Install',
-        '## Set your preferences', '## Administrator setup', '## App support', '## Troubleshooting',
-        '## Activity history and retained data', '## Updates, disabling and removal', '## Development and testing', '## License']);
-    for (const title of ['Plugin catalog', 'Manual installation', 'Use settings from another app', 'Remove all Babelfin data']) {
-        assert.match(readme, new RegExp('^### ' + escapeRegExp(title) + '$', 'm'));
-    }
-    assert.equal(section(readme, 'Quick start').split('\n').filter(line => /^\d+\. /.test(line)).length, 6, 'Quick start keeps six steps');
+    assert.ok(readme.split(/\s+/).filter(Boolean).length <= 650, 'README stays concise (at most 650 words)');
+    assert.equal(section(readme, 'Quick start').split('\n').filter(line => /^\d+\. /.test(line)).length, 4, 'Quick start keeps four steps');
+    assert.match(settingsDoc, /^## Use settings from another app$/m, 'docs/SETTINGS.md owns Use settings from another app');
 });
 
 test('new documentation pages name neither the release version nor the tag', () => {
@@ -569,9 +561,9 @@ test('choosing tracks the app can play is documented with its limits, its switch
     assert.ok(note.includes('**Advanced → Apps → ' + label + '**. It is on by default.'), 'Name the switch and its default');
     assert.match(note, /It has not been checked with the Jellyfin Android app, Jellyfin Desktop or other apps with their own player\./);
     assert.ok(section(adminDoc, 'What each part of the administrator page does').includes('**' + label + '**'), 'The administrator guide names the switch');
-    assert.match(section(readme, 'App support'), /\[play without converting\]\(docs\/APPS\.md#tracks-the-app-can-play-without-converting\)/);
+    assert.match(readme, /\[play without converting\]\(docs\/APPS\.md#tracks-the-app-can-play-without-converting\)/);
     assert.match(section(settingsDoc, 'If the wrong track plays'), /If the track that plays differs from the one shown there, see \[Tracks the app can play without converting\]\(APPS\.md#tracks-the-app-can-play-without-converting\)/);
-    const current = section(changelog, releaseTag[1] + ' — Jellyfin settings left intact and a sturdier server hook');
+    const current = section(changelog, releaseTag[1] + ' — Direct-play track choices, Jellyfin 12.4 support and a sturdier server hook');
     assert.ok(current.includes('**Advanced → Apps → ' + label + '** turns it off; it is on by default.'), 'The release notes name the switch');
     for (const notes of [current, release.changelog]) {
         assert.match(notes, /When tracks match a person's preferences equally, Babelfin picks one the app can play without converting, judged from the device profile the app sends when playback starts/);
@@ -604,6 +596,6 @@ test('build and test commands live in CONTRIBUTING, linked from the README', () 
     assert.match(build, /\*\*Node\.js 24\*\*/);
     assert.match(build, /\*\*Python 3\.9\+\*\*/);
     assert.match(build, /These commands do not install anything on a server\./);
-    assert.match(section(readme, 'Development and testing'), /\[Build and test\]\(CONTRIBUTING\.md#build-and-test\)/);
+    assert.match(section(readme, 'Documentation'), /\[Build and test\]\(CONTRIBUTING\.md#build-and-test\)/);
     assert.match(contributing, /run the relevant checks listed under \[Build and test\]\(#build-and-test\)/);
 });
