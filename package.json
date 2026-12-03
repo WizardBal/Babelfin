@@ -1,0 +1,31 @@
+{
+  "name": "babelfin-tooling",
+  "private": true,
+  "scripts": {
+    "lint:js": "eslint plugin/src/Jellyfin.Plugin.Babelfin/Assets",
+    "lint:css": "stylelint \"plugin/src/Jellyfin.Plugin.Babelfin/Assets/**/*.css\"",
+    "lint:check": "node tools/check-quality.mjs",
+    "test:browser": "playwright test"
+  },
+  "browserslist": [
+    "chrome >= 108",
+    "and_chr >= 108",
+    "firefox >= 115",
+    "safari >= 15.4",
+    "ios_saf >= 15.4"
+  ],
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.62.1",
+    "axe-core": "4.10.3",
+    "eslint": "10.16.0",
+    "eslint-plugin-compat": "7.0.2",
+    "eslint-plugin-security": "4.2.1",
+    "eslint-plugin-sonarjs": "4.2.3",
+    "eslint-plugin-unicorn": "79.0.0",
+    "stylelint": "17.16.0",
+    "stylelint-config-standard": "40.0.0",
+    "stylelint-order": "8.1.2",
+    "stylelint-plugin-logical-css": "2.1.0"
+  }
+}

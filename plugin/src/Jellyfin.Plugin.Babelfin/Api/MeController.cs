@@ -1,0 +1,414 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.Babelfin.Configuration;
+using Jellyfin.Plugin.Babelfin.Decisions;
+using Jellyfin.Plugin.Babelfin.Seeding;
+using Jellyfin.Plugin.Babelfin.Settings;
+using Jellyfin.Plugin.Babelfin.Storage;
+using MediaBrowser.Controller.Collections;
+using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using JellyfinUser = Jellyfin.Database.Implementations.Entities.User;
+
+namespace Jellyfin.Plugin.Babelfin.Api;
+
+/// <summary>
+/// The signed-in person's own Babelfin settings, under {BaseUrl}/Babelfin/Me. Every endpoint acts on the person
+/// named by the request's user-id claim only; every item id is checked with <c>GetItemById(id, user)</c> as that person.
+/// No answer contains a file path.
+/// </summary>
+/// <remarks>
+/// Behavior:
+/// <list type="bullet">
+/// <item><c>PUT Me/Settings</c> checks every id the body names: override and burned-in item ids, collection-order ids and library-layer ids
+/// (libraries are items too). Smart-rule condition values are not access-checked: they are only compared against the item being played,
+/// which the person can already see.</item>
+/// <item>Remembered manual changes (<see cref="ItemOverride.Manual"/>) are never taken from a body; the stored ones are kept for the same ids,
+/// and memory survives only for the audio or subtitle settings that did not change. A stored memory-only entry survives when the body leaves it out.</item>
+/// <item>Burned-in flags from a person are stored with <see cref="BurnedInFlag.SetBy"/> = the person; the languages are stored as canonical codes
+/// when set through <c>Me/BurnedIn</c>.</item>
+/// <item><c>Me/Overrides</c> with scope library is a 400 (library settings live in <c>Me/Settings</c>'s libraries list); a collection override for an
+/// episode or season also accepts a collection that holds its series. <c>PUT</c> counts only entries with explicit settings against the cap of
+/// <see cref="SettingsValidator.MaxOverrides"/> (remembered track changes are not capped), so a person whose remembered changes fill it can still save one.
+/// An entry left with neither explicit settings nor a remembered track change has no effect and is never stored, whether it comes from <c>PUT Me/Overrides</c>
+/// (the existing entry goes), <c>PUT Me/Settings</c> or <c>POST Me/Import</c>.
+/// <c>DELETE</c> removes an entry stored under exactly the id and scope named, by that id alone and with no item lookup: the overrides list shows entries of
+/// items that are gone or hidden, of collections (their rows carry no <c>collectionId</c>) and of a type the scope no longer fits. Only when nothing is stored
+/// under that id and scope is the item looked up and the scope resolved from it, as for <c>PUT</c> (an item that can't be found, with nothing stored, is a 404; one that is found with nothing stored is a 204).
+/// Either way the whole entry goes (with <c>manual=true</c> only the remembered track change), read and written as one step under the store's lock, so it can't
+/// take back what a "remove all" or a recorded track change stored meanwhile; the activity entry names the item as the person sees it, else as stored, else "a title".</item>
+/// <item><c>GET Me/Overrides</c> lists every stored override of every scope in the order stored (the items are looked up as the person, in batches; one that is
+/// gone keeps its stored name and has no type or library; a library the person can't see is never named). An entry with no usable item id gets no row.
+/// <c>DELETE Me/Overrides/All</c> removes them all, explicit settings and remembered track changes, and writes one activity
+/// entry only when something was removed.</item>
+/// <item><c>GET Me/Overrides/Target/{itemId}</c> answers for movies, videos, shows, seasons and episodes (400 for any other type, or a season or episode with no
+/// show). <c>Inherited</c> resolves the target's item context from the person's document minus the entry stored under the target id, so the admin's title defaults
+/// and everything else still apply, and a show is resolved as its episodes are played (the content type "episode"); <c>HasNarrower</c> looks only at the person's
+/// season and title overrides, in batched queries.</item>
+/// <item><c>PUT Me/Settings?keepOverrides=true</c> keeps the stored overrides exactly (remembered track changes and times too) and does not validate or access-check
+/// the body's; without it nothing changes.</item>
+/// <item><c>PUT Me/Settings</c>, <c>POST Me/Import</c> and <c>PUT Me/Overrides/{itemId}</c> merge into (or set the override on) the document the store holds when its
+/// lock is taken (<see cref="IPersonStore.Update"/>), not a copy read earlier, so an override removed, a "remove all" or a track change recorded meanwhile is neither undone nor
+/// lost. The change is pure; the item and id checks (library lookups), the activity entry, the remember flags and the resolver's cache are dealt with outside the lock.</item>
+/// <item><c>POST Me/Reset</c> seeds afresh from Jellyfin (the new-user template is not re-applied) and keeps the admin's locks. It also keeps the record
+/// of Jellyfin settings Babelfin changed. The fresh document has "handle next-episode tracks" on, its default, so the remember flags stay off (or are
+/// turned off when they were on).</item>
+/// <item>a save that turns "let Babelfin handle next-episode tracks" on applies it (<see cref="IRememberFlags.ApplyAsync"/>); one that turns it off restores
+/// the person's Jellyfin flags. A save that leaves the switch on while no record exists (an earlier apply failed) applies again. Every save writes a
+/// <c>settings-changed</c> activity entry for the person (no paths; item names only for items the person can see).</item>
+/// <item><c>DELETE Me/Overrides/{itemId}?manual=true</c> removes only the remembered track change; the entry goes when no explicit setting is left. Without
+/// <c>manual=true</c> the whole entry goes, as before.</item>
+/// <item><c>GET Me/Export</c> is the person's document without the admin's locks, the seed facts, the record of Jellyfin changes and the remembered track
+/// changes (entries holding only a remembered change are left out). <c>POST Me/Import</c> runs the same preparation, validation and access checks as
+/// <c>PUT Me/Settings</c>; the locks, seed, record of Jellyfin changes and remembered changes are never taken from the body (an export from another server
+/// whose ids don't exist here is a 400 listing them, as for a PUT).</item>
+/// <item><c>GET Me/Activity</c> returns the person's own entries, newest first: 50 by default, at most 200; <c>kind</c> keeps only entries of that kind.</item>
+/// </list>
+/// </remarks>
+[ApiController]
+[StorageApiErrors]
+[Route("Babelfin/Me")]
+[Authorize]
+[Produces("application/json")]
+[ProducesResponseType(StatusCodes.Status409Conflict)]
+public partial class MeController : ControllerBase
+{
+    /// <summary>
+    /// The largest request body the person's write routes accept (<c>PUT Me/Settings</c>, <c>POST Me/Import</c>, <c>PUT Me/Overrides/{itemId}</c>), in bytes.
+    /// The settings pages send the whole document, remembered track changes included (they are not capped), so this leaves room for many thousands of
+    /// remembered entries and the expected values, while a hand-made body can no longer occupy the store's lock with an unbounded override list.
+    /// </summary>
+    internal const long MaxPersonBodyBytes = 8 * 1024 * 1024;
+
+    private readonly ILibraryManager _libraryManager;
+    private readonly IUserManager _userManager;
+    private readonly ICollectionManager _collectionManager;
+    private readonly IPersonStore _store;
+    private readonly IProfileResolver _resolver;
+    private readonly ILibraryFacts _facts;
+    private readonly IItemContextBuilder _contextBuilder;
+    private readonly IServerConfigurationManager? _serverConfiguration;
+    private readonly IActivityLog? _activity;
+    private readonly IRememberFlags? _rememberFlags;
+    private readonly ILogger _logger;
+
+    /// <summary>Initializes a new instance of the <see cref="MeController"/> class.</summary>
+    /// <param name="libraryManager">Library manager (access checks, libraries).</param>
+    /// <param name="userManager">User manager.</param>
+    /// <param name="collectionManager">Collection manager (collection overrides).</param>
+    /// <param name="store">The per-person store.</param>
+    /// <param name="resolver">The profile resolver.</param>
+    /// <param name="facts">Library facts.</param>
+    /// <param name="contextBuilder">Builds the item context (the library and the rules' facts) for <c>Me/Overrides/Target</c>.</param>
+    /// <param name="serverConfiguration">Server configuration (the metadata language used when seeding), when available.</param>
+    /// <param name="activity">Babelfin's activity log, when available (test hosts may leave it out).</param>
+    /// <param name="rememberFlags">The person's remember-flags switch, when available (test hosts may leave it out).</param>
+    /// <param name="logger">Jellyfin logger.</param>
+    public MeController(
+        ILibraryManager libraryManager,
+        IUserManager userManager,
+        ICollectionManager collectionManager,
+        IPersonStore store,
+        IProfileResolver resolver,
+        ILibraryFacts facts,
+        IItemContextBuilder contextBuilder,
+        IServerConfigurationManager? serverConfiguration = null,
+        IActivityLog? activity = null,
+        IRememberFlags? rememberFlags = null,
+        ILogger<MeController>? logger = null)
+    {
+        _logger = (ILogger?)logger ?? NullLogger.Instance;
+        _activity = activity;
+        _rememberFlags = rememberFlags;
+        _libraryManager = libraryManager;
+        _userManager = userManager;
+        _collectionManager = collectionManager;
+        _store = store;
+        _resolver = resolver;
+        _facts = facts;
+        _contextBuilder = contextBuilder;
+        _serverConfiguration = serverConfiguration;
+    }
+
+    /// <summary>Gets the person's settings, what they inherit, the libraries they can see and the languages Babelfin assumed.</summary>
+    /// <returns>The settings view.</returns>
+    [HttpGet("Settings")]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public ActionResult<MeSettingsResponse> GetSettings()
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        return Ok(BuildView(user));
+    }
+
+    /// <summary>Saves the person's own settings (the admin's locks and the seed facts are kept from storage).</summary>
+    /// <param name="body">The flat settings body and optional expected field values.</param>
+    /// <param name="keepOverrides">True to keep the stored overrides (with their remembered track changes) and ignore the body's: a page that doesn't edit overrides saves with this, so it never brings back a removed override or drops one added meanwhile.</param>
+    /// <returns>The settings view after saving.</returns>
+    /// <param name="fields">Optional comma-separated editable leaf paths; omitted keeps the legacy full-save contract.</param>
+    [HttpPut("Settings")]
+    [RequestSizeLimit(MaxPersonBodyBytes)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public Task<ActionResult<MeSettingsResponse>> PutSettingsRequest([FromBody] JsonElement body, [FromQuery] bool keepOverrides = false, [FromQuery] string? fields = null)
+        => SettingsUpdateRequest.TryRead<PersonSettings>(body, fields, out var settings, out var expected, out var error, ControllerContext.HttpContext)
+            ? SaveBodyAsync(settings!, import: false, keepOverrides, fields, expected, body)
+            : Task.FromResult<ActionResult<MeSettingsResponse>>(BadRequest(error));
+
+    /// <summary>Saves an already decoded person's document.</summary>
+    [NonAction]
+    public Task<ActionResult<MeSettingsResponse>> PutSettings(PersonSettings settings, bool keepOverrides = false, string? fields = null)
+        => SaveBodyAsync(settings, import: false, keepOverrides, fields);
+
+    /// <summary>Imports a settings file the person exported (their own document): checked exactly like <c>PUT Me/Settings</c>; the admin's locks,
+    /// the seed facts, the record of Jellyfin changes and remembered track changes are never taken from the file.</summary>
+    /// <param name="settings">The file's content.</param>
+    /// <returns>The settings view after saving.</returns>
+    [HttpPost("Import")]
+    [RequestSizeLimit(MaxPersonBodyBytes)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public Task<ActionResult<MeSettingsResponse>> ImportFile([FromBody] JsonElement settings)
+        => ImportFileFormat.TryRead<PersonSettings>(settings, personal: true, out var decoded, out var error)
+            ? Import(decoded!)
+            : Task.FromResult<ActionResult<MeSettingsResponse>>(BadRequest(error));
+
+    /// <summary>Imports an already decoded personal file; HTTP decoding is independent of the host's JSON convention.</summary>
+    [NonAction]
+    public Task<ActionResult<MeSettingsResponse>> Import(PersonSettings settings) => SaveBodyAsync(settings, import: true);
+
+    /// <summary>Downloads the person's own settings as a file (without the admin's locks, the seed facts, the record of Jellyfin changes and remembered track changes).</summary>
+    /// <returns>The file.</returns>
+    [HttpGet("Export")]
+    [Produces("application/json")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public ActionResult Export()
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var copy = ForPerson(PersonDocuments.ForExport(GetOrSeed(user)));
+        copy.UserName = user.Username;
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(copy, BabelfinJson.Options);
+        return File(bytes, "application/json", "babelfin-my-settings-" + DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".json");
+    }
+
+    /// <summary>Gets the person's own activity entries, newest first.</summary>
+    /// <param name="limit">At most this many (default 50, at most 200).</param>
+    /// <param name="kind">Only this kind ("override-created", "correction-sent", "settings-changed"…), as for <c>GET Admin/Activity</c>.</param>
+    /// <returns>The entries.</returns>
+    [HttpGet("Activity")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public ActionResult<IReadOnlyList<ActivityEntry>> GetActivity([FromQuery] int? limit, [FromQuery] string? kind = null)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var count = Math.Clamp(limit ?? 50, 1, 200);
+        var filterKind = string.IsNullOrWhiteSpace(kind) ? null : kind.Trim();
+        IReadOnlyList<ActivityEntry> entries = _activity?.Query(count, filterKind, user.Id) ?? Array.Empty<ActivityEntry>();
+        return Ok(entries);
+    }
+
+    /// <summary>Resets the person's settings to a fresh seed from their Jellyfin preferences (the admin's locks are kept).</summary>
+    /// <returns>The new document.</returns>
+    [HttpPost("Reset")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<PersonSettings>> Reset()
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var observed = _store.TryGet(user.Id);
+        var fresh = PersonDocuments.Seed(user, _serverConfiguration);
+        PersonSettings? stored = null;
+        Update(user, current =>
+        {
+            PersonStorageAccess.RequireSnapshot(observed, current);
+            stored = current;
+            fresh.Locks = current?.Locks?.Clone() ?? new SettingsLayer();
+            fresh.JellyfinChanges = current?.JellyfinChanges?.Clone();
+            return fresh;
+        });
+        Record(user, "You reset your Babelfin settings");
+        await PersonDocuments.SyncRememberFlagsAsync(_rememberFlags, user, stored, fresh, _store).ConfigureAwait(false);
+        return Ok(ForPerson(_store.TryGet(user.Id) ?? fresh));
+    }
+
+    /// <summary>Gets the person's resolved settings for one item, with where each field came from.</summary>
+    /// <param name="itemId">The item.</param>
+    /// <returns>The resolved profile.</returns>
+    [HttpGet("Effective")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public ActionResult<EffectiveProfileDto> GetEffective([FromQuery] Guid itemId)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var item = itemId == Guid.Empty ? null : LibraryQueries.Read(() => _libraryManager.GetItemById<BaseItem>(itemId, user));
+        if (item is null)
+        {
+            return NotFound();
+        }
+
+        PersonStorageAccess.Require(_store, user.Id, writing: false);
+        var result = _resolver.Resolve(user, item, ClaimsHelper.GetClient(User));
+        return Ok(EffectiveProfileDto.From(result));
+    }
+
+    /// <summary>Gets the libraries the person can see, with Babelfin's view of each (no folder locations).</summary>
+    /// <returns>The libraries.</returns>
+    [HttpGet("Libraries")]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public ActionResult<IReadOnlyList<LibraryInfoDto>> GetLibraries()
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        return Ok(PersonDocuments.VisibleLibraries(_libraryManager, _facts, user));
+    }
+
+    private JellyfinUser? CurrentUser()
+    {
+        var userId = ClaimsHelper.GetUserId(User);
+        return userId is null ? null : _userManager.GetUserById(userId.Value);
+    }
+
+    private PersonSettings GetOrSeed(JellyfinUser user)
+    {
+        PersonStorageAccess.Require(_store, user.Id, writing: false);
+        return _store.GetOrCreate(user.Id, () => PersonDocuments.Seed(user, _serverConfiguration));
+    }
+
+    private bool Update(JellyfinUser user, Func<PersonSettings?, PersonSettings?> change)
+    {
+        var saved = PersonStorageAccess.Update(_store, user.Id, change);
+        if (saved)
+        {
+            _resolver.Invalidate(user.Id);
+        }
+
+        return saved;
+    }
+
+    private string? CurrentName(JellyfinUser user, Guid itemId)
+        => itemId == Guid.Empty ? null : LibraryQueries.Read(() => _libraryManager.GetItemById<BaseItem>(itemId, user))?.Name;
+
+    private static Dictionary<string, string> Scope(OverrideScope scope)
+        => new() { ["scope"] = scope.ToString().ToLowerInvariant() };
+
+    private void Record(JellyfinUser user, string text, Guid? itemId = null, IReadOnlyDictionary<string, string>? details = null)
+    {
+        _activity?.Add(new ActivityEntry(DateTime.UtcNow, ActivityKinds.SettingsChanged, user.Id, itemId, text, details));
+        _logger.LogInformation("[Babelfin] Settings changed for {Person}: {Text}", user.Id, text);
+    }
+
+    private async Task<ActionResult<MeSettingsResponse>> SaveBodyAsync(PersonSettings settings, bool import, bool keepOverrides = false, string? fields = null, JsonElement? expectedValues = null, JsonElement? requestBody = null)
+    {
+        var user = CurrentUser();
+        if (user is null)
+        {
+            return Unauthorized();
+        }
+
+        var rules = new PersonSaveRules(
+            Admin: false,
+            Import: import,
+            LibraryScopeRefusal: LibraryScopeForbidden,
+            HiddenItemsMessage: "Some items can't be found.",
+            HideAdminActor: true,
+            ActivityText: import ? "Your Babelfin settings were imported" : "You changed your Babelfin settings");
+        return await PersonSettingsSave.SaveAsync(
+            _store,
+            _libraryManager,
+            _resolver,
+            _rememberFlags,
+            user,
+            ControllerContext.HttpContext?.Request,
+            () => GetOrSeed(user),
+            text => Record(user, text),
+            (_, warnings) => BuildView(user) with { Warnings = warnings },
+            rules,
+            settings,
+            keepOverrides,
+            fields,
+            expectedValues,
+            requestBody).ConfigureAwait(false);
+    }
+
+    private MeSettingsResponse BuildView(JellyfinUser user)
+    {
+        var settings = ForPerson(GetOrSeed(user));
+        var inherited = EffectiveProfileDto.From(_resolver.Resolve(user, ItemContext.None));
+        var libraries = PersonDocuments.VisibleLibraries(_libraryManager, _facts, user);
+        IReadOnlyList<AssumedLanguage> assumed = settings.Seed is { Confirmed: false } seed ? seed.Assumed : Array.Empty<AssumedLanguage>();
+        var admin = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+        var defaults = TableDefaults.Build(settings, admin, libraries, _facts, EngineServices.Current.Languages);
+
+        // The Advanced options' values when the person sets nothing: their own everyday fields left out, their languages kept.
+        var bare = settings.Clone();
+        bare.Everyday = new SettingsLayer { Understood = settings.Everyday?.Understood, Reads = settings.Everyday?.Reads };
+        var advanced = EffectiveProfileDto.From(Jellyfin.Plugin.Babelfin.Resolution.ProfileResolver.Resolve(bare, admin, ItemContext.None, EngineServices.Current.Languages));
+        return new MeSettingsResponse(settings, inherited, libraries, assumed, defaults, advanced);
+    }
+
+    private static PersonSettings ForPerson(PersonSettings source)
+    {
+        var copy = source.Clone();
+        if (IsAdminActor(copy.LastChangedBy))
+        {
+            copy.LastChangedBy = "admin";
+            copy.LastChangedByName = null;
+        }
+        return copy;
+    }
+
+    internal static bool IsAdminActor(string? actor) => actor?.StartsWith("admin:", StringComparison.OrdinalIgnoreCase) == true;
+
+    private ObjectResult LibraryScopeForbidden()
+        => StatusCode(StatusCodes.Status403Forbidden, new ApiProblem("Only an admin can flag a whole library.", Array.Empty<ValidationError>()) { Code = "forbidden" });
+
+    private sealed record Target(Guid Id, string? Name, ActionResult? Error);
+
+}

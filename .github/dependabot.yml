@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # NuGet is deliberately not listed: the Jellyfin packages are pinned on purpose
+  # (12.0.0 is the plugin ABI floor the plugin compiles against, 12.2.0 is what the binding check loads).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
