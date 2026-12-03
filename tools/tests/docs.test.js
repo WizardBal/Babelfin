@@ -56,14 +56,16 @@ function assertLinksResolve(file) {
     }
 }
 
-test('README, CONTRIBUTING and NOTICE share consistent verification scope without AI/roadmap notes', () => {
+test('README, CONTRIBUTING and NOTICE share consistent verification scope with public disclosures and no internal roadmap notes', () => {
     const scope = 'Tested with Jellyfin 12.4 and the Jellyfin Android app on Google Pixel 11 Pro XL. Automated integration tests use Jellyfin Web on disposable Jellyfin 12.2 and 12.4 test instances. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.';
     const paragraphs = document => document.split(/\n\s*\n/).filter(p => p.trim() === scope);
     assert.equal(paragraphs(readme).length, 1, 'README Status needs the exact verification scope');
     assert.equal(paragraphs(contributing).length, 1, 'CONTRIBUTING needs the same verification scope');
     assert.equal(paragraphs(notice).length, 1, 'NOTICE needs the same verification scope');
+    assert.match(readme, /independent third-party plugin, not affiliated with the Jellyfin project/);
+    assert.match(readme, /written with AI assistance/);
     for (const file of ['README.md', 'CONTRIBUTING.md', 'NOTICE', '.editorconfig']) {
-        assert.doesNotMatch(read(file), /\bAI tools\b|\bAI-generated\b|\bAI-developed\b|\bClaude\b|\bAnthropic\b|\bWave\s*[0-4]\b|\broadmap\b/i, file);
+        assert.doesNotMatch(read(file), /\bClaude\b|\bAnthropic\b|\bWave\s*[0-4]\b|\broadmap\b/i, file);
     }
 });
 

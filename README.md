@@ -73,6 +73,8 @@ New catalog installations allow automatic plugin updates (restart Jellyfin after
 
 Tested with Jellyfin 12.4 and the Jellyfin Android app on Google Pixel 11 Pro XL. Automated integration tests use Jellyfin Web on disposable Jellyfin 12.2 and 12.4 test instances. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.
 
+Babelfin is an independent third-party plugin, not affiliated with the Jellyfin project. Parts of the code, tests, and docs were written with AI assistance and reviewed and tested before release.
+
 ## License
 
 Copyright (c) 2026 WizardBal. Licensed under the GNU General Public License version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the upstream inventory and attribution.
