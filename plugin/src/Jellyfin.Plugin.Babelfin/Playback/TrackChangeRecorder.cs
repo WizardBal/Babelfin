@@ -221,8 +221,15 @@ public sealed class TrackChangeRecorder
             var descriptor = streams is not null
                 ? streams.Describe(audioIndex, TrackType.Audio, classifier)
                 : TrackComparer.Describe(source, audioIndex, TrackType.Audio, classifier);
-            audio = descriptor is null ? null : RememberedTrack.From(descriptor);
-            audioChanged = audio is not null;
+            if (descriptor is null)
+            {
+                // An audio index naming no audio stream of this source comes from a mismatched/renumbered stream layout;
+                // do not silently drop it and persist the companion subtitle index (such as -1 = off).
+                _logger.LogDebug("[Babelfin] Ignoring track change on {Item}: audio index {AudioIndex} names no audio stream", item.Name, audioIndex);
+                return null;
+            }
+
+            audio = RememberedTrack.From(descriptor);
         }
 
         var subtitlesOff = false;
@@ -239,8 +246,13 @@ public sealed class TrackChangeRecorder
                 var descriptor = streams is not null
                     ? streams.Describe(subtitleIndex, TrackType.Subtitle, classifier)
                     : TrackComparer.Describe(source, subtitleIndex, TrackType.Subtitle, classifier);
-                subtitle = descriptor is null ? null : RememberedTrack.From(descriptor);
-                subtitleChanged = subtitle is not null;
+                if (descriptor is null)
+                {
+                    _logger.LogDebug("[Babelfin] Ignoring track change on {Item}: subtitle index {SubtitleIndex} names no subtitle stream", item.Name, subtitleIndex);
+                    return null;
+                }
+
+                subtitle = RememberedTrack.From(descriptor);
             }
         }
 
