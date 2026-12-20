@@ -82,9 +82,10 @@ public sealed partial class PlaybackInfoFilter
     // The media source, Babelfin's choice and what it served (LookUpChoice). AskedAudio and AskedSubtitle are the request's
     // indices without the streams left to the video; MediaSourceId is the request's, or the only source's when SetSourceId.
     // SubtitleUnlabelled: the subtitles are left to the video only because nothing but unlabelled tracks could fit (SubtitleLeft is
-    // set too); ChoiceSubtitle is then Jellyfin's own default. Served is the picker serve (PickerServe). ChoiceAudio and
-    // ChoiceSubtitle are the choice for this app; BaseAudio and BaseSubtitle the choice without its limits, equal to the choice when
-    // the app's limits changed nothing.
+    // set too); ChoiceSubtitle is then Jellyfin's own default. PickerServed is the raw PickerServe result; Served is PickerServed
+    // only when its stream layout matches the current source (so a cross-layout picker is never treated as manual-pick evidence).
+    // ChoiceAudio and ChoiceSubtitle are the choice for this app; BaseAudio and BaseSubtitle the choice without its limits, equal
+    // to the choice when the app's limits changed nothing.
     private sealed record PlaybackInfoChoice(
         MediaSourceInfo Source,
         string? MediaSourceId,
@@ -102,6 +103,7 @@ public sealed partial class PlaybackInfoFilter
         int? BaseAudio,
         int? BaseSubtitle,
         DecisionRecord? RawServed,
+        DecisionRecord? PickerServed,
         int? LayoutFingerprint,
         DateTime WindowStart);
 

@@ -21,10 +21,7 @@ internal static class TextMatcher
             return string.Empty;
         }
 
-        if (!text.IsNormalized(NormalizationForm.FormC))
-        {
-            text = text.Normalize(NormalizationForm.FormC);
-        }
+        text = NormalizeFormC(text);
 
         var sb = new StringBuilder(text.Length);
         var pendingSpace = false;
@@ -52,6 +49,21 @@ internal static class TextMatcher
         }
 
         return sb.ToString();
+    }
+
+    /// <summary>Normalises text to NFC, leaving strings with invalid UTF-16 surrogates unchanged instead of throwing.</summary>
+    /// <param name="value">The text.</param>
+    /// <returns>The NFC-normalised text, or <paramref name="value"/> when it contains invalid Unicode code points.</returns>
+    internal static string NormalizeFormC(string value)
+    {
+        try
+        {
+            return value.IsNormalized(NormalizationForm.FormC) ? value : value.Normalize(NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            return value;
+        }
     }
 
     /// <summary>Returns the part of a path after the last '/' or '\'.</summary>

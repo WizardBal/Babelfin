@@ -160,8 +160,8 @@ public sealed partial class PlaybackInfoFilter
         }
 
         // A request with a rewritten stream is logged and entered once the play accepted it (after Register), so both show the track
-        // the app was actually sent.
-        var keptEntry = outcome == PlaybackInfoOutcome.Trust && trusted && !repeat;
+        // the app was actually sent. Stale indices left untouched in Trust mode are not logged as the app's own choice.
+        var keptEntry = outcome == PlaybackInfoOutcome.Trust && trusted && !repeat && !assessment.StaleIndices;
         if (keptEntry && !rewriteAudio && !rewriteSubtitle)
         {
             _logger.LogInformation("[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): the app's own choice {Audio}/{Subtitle} is kept", item.Name, client, mode, askedAudio, askedSubtitle);
@@ -558,7 +558,8 @@ public sealed partial class PlaybackInfoFilter
 
     /// <summary>The serve a pre-play picker was filled from. A serve younger than <see cref="PickerUseTime"/> at the request is the app's
     /// fetch right before PlaybackInfo (jellyfin-web always makes one), which shows Babelfin's current choice, never what the page's
-    /// picker showed: the serve before it is the picker. With no earlier serve inside the served window there is no picker evidence.</summary>
+    /// picker showed: the newest earlier serve at least <see cref="PickerUseTime"/> before the request (or else the immediate previous
+    /// serve within the served window) is the picker. With no earlier serve inside the served window there is no picker evidence.</summary>
     /// <param name="served">The newest serve within the served window, or null.</param>
     /// <param name="now">The time of the request (UTC).</param>
     /// <param name="windowStart">The start of the served window (UTC).</param>
@@ -568,6 +569,45 @@ public sealed partial class PlaybackInfoFilter
         if (served is null || served.At <= now - PickerUseTime)
         {
             return served;
+        }
+
+        var pickerCutoff = now - PickerUseTime;
+        if (served.RecentServes is { Count: > 1 } recent)
+        {
+            ServedEntry? fallback = null;
+            for (var i = 1; i < recent.Count; i++)
+            {
+                var candidate = recent[i];
+                if (candidate.At < windowStart)
+                {
+                    continue;
+                }
+
+                fallback ??= candidate;
+                if (candidate.At <= pickerCutoff)
+                {
+                    return new DecisionRecord(
+                        candidate.At,
+                        candidate.AudioIndex,
+                        candidate.SubtitleIndex,
+                        null,
+                        DecisionOutcome.PassedThrough,
+                        LayoutFingerprint: candidate.LayoutFingerprint);
+                }
+            }
+
+            if (fallback is not null)
+            {
+                return new DecisionRecord(
+                    fallback.At,
+                    fallback.AudioIndex,
+                    fallback.SubtitleIndex,
+                    null,
+                    DecisionOutcome.PassedThrough,
+                    LayoutFingerprint: fallback.LayoutFingerprint);
+            }
+
+            return null;
         }
 
         return served.PreviousServedAt is { } previous && previous >= windowStart
