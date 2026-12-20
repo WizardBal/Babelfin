@@ -29,14 +29,13 @@ public enum DecisionOutcome
 }
 
 /// <summary>
-/// The most recent serve of a previous stream layout for one person, item, source, device and app, kept while the current
-/// layout differs so a client still sending indices from that older layout is recognized as stale rather than a manual choice.
+/// One served response recorded for a person, item, source, device and app within the 30-minute served window.
 /// </summary>
-/// <param name="At">When that previous layout was last served (UTC).</param>
-/// <param name="LayoutFingerprint">The stream layout fingerprint (<see cref="PlayStreams.FingerprintOf(MediaSourceInfo)"/>).</param>
-/// <param name="AudioIndex">The audio index that previous layout serve returned.</param>
-/// <param name="SubtitleIndex">The subtitle index that previous layout serve returned.</param>
-public sealed record ServedLayoutSnapshot(DateTime At, int LayoutFingerprint, int? AudioIndex, int? SubtitleIndex);
+/// <param name="At">When the response was served (UTC).</param>
+/// <param name="AudioIndex">The audio index the response returned.</param>
+/// <param name="SubtitleIndex">The subtitle index the response returned.</param>
+/// <param name="LayoutFingerprint">The stream layout fingerprint (<see cref="PlayStreams.FingerprintOf(MediaSourceInfo)"/>), or null.</param>
+public sealed record ServedEntry(DateTime At, int? AudioIndex, int? SubtitleIndex, int? LayoutFingerprint);
 
 /// <summary>
 /// The last decision made for one person, item and media source.
@@ -51,7 +50,7 @@ public sealed record ServedLayoutSnapshot(DateTime At, int LayoutFingerprint, in
 /// <param name="PreviousServedSubtitle">For a served record with <paramref name="PreviousServedAt"/>, the subtitle index that previous serve returned.</param>
 /// <param name="LayoutFingerprint">For a served record with streams, the stream layout fingerprint of the served source; otherwise null.</param>
 /// <param name="PreviousServedLayout">For a served record with <paramref name="PreviousServedAt"/>, the stream layout fingerprint that previous serve had; otherwise null.</param>
-/// <param name="PriorLayout">For a served record whose stream layout changed within the 30-minute served window, the most recent serve from the previous layout; otherwise null.</param>
+/// <param name="RecentServes">For a served record, up to the most recent serves within the 30-minute served window (newest first); otherwise null.</param>
 public sealed record DecisionRecord(
     DateTime At,
     int? JellyfinAudioIndex,
@@ -63,7 +62,7 @@ public sealed record DecisionRecord(
     int? PreviousServedSubtitle = null,
     int? LayoutFingerprint = null,
     int? PreviousServedLayout = null,
-    ServedLayoutSnapshot? PriorLayout = null)
+    IReadOnlyList<ServedEntry>? RecentServes = null)
 {
     /// <summary>Gets the record as a device-free view shows it: with the decision made without the app's limits when they changed it.</summary>
     /// <returns>A copy holding <see cref="TrackDecision.DeviceFree"/>, or this record when the app's limits changed nothing.</returns>
@@ -85,6 +84,9 @@ public sealed class DecoratorStats
 
     // QueryResult -> Items -> BaseItemDto -> MediaSources -> MediaSourceInfo is depth 4; this only stops a self-referencing envelope.
     private const int MaxResponseDepth = 16;
+
+    // Bounded history of recent serves per key so rapid pre-fetches right before PlaybackInfo do not evict the earlier picker serve.
+    private const int MaxRecentServes = 6;
 
     private static readonly ConcurrentDictionary<Type, ResponseShape> Shapes = new();
 
@@ -515,21 +517,26 @@ public sealed class DecoratorStats
                 }
             }
 
-            // The previous serve keeps its indices too: an app's fetch right before PlaybackInfo is the newest serve, and the
-            // picker the person saw came from the one before it. When the stream layout changes (for example, an external subtitle
-            // is added and shifts indices), the last serve of the previous layout is carried forward within the served window so
-            // a client still holding that older layout is recognized as stale.
+            // Keep a bounded history of recent serves (newest first): rapid fetches right before PlaybackInfo are the newest serves,
+            // and walking backward past them finds the picker the person actually saw (including across rapid L1 -> L2 -> L3 rescans).
             var previous = known && earlier!.At > cutoff ? earlier : null;
-            ServedLayoutSnapshot? priorLayout = null;
+            var currentEntry = new ServedEntry(now, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex, layout);
+            var recent = new List<ServedEntry>(MaxRecentServes) { currentEntry };
             if (previous is not null)
             {
-                if (layout.HasValue && previous.LayoutFingerprint is { } prevLayout && prevLayout != layout.Value)
+                if (previous.RecentServes is { Count: > 0 } history)
                 {
-                    priorLayout = new ServedLayoutSnapshot(previous.At, prevLayout, previous.JellyfinAudioIndex, previous.JellyfinSubtitleIndex);
+                    for (var i = 0; i < history.Count && recent.Count < MaxRecentServes; i++)
+                    {
+                        if (history[i].At > cutoff)
+                        {
+                            recent.Add(history[i]);
+                        }
+                    }
                 }
-                else if (previous.PriorLayout is { } kept && kept.At > cutoff && (!layout.HasValue || kept.LayoutFingerprint != layout.Value))
+                else
                 {
-                    priorLayout = kept;
+                    recent.Add(new ServedEntry(previous.At, previous.JellyfinAudioIndex, previous.JellyfinSubtitleIndex, previous.LayoutFingerprint));
                 }
             }
 
@@ -551,7 +558,7 @@ public sealed class DecoratorStats
                 previous?.JellyfinSubtitleIndex,
                 layout,
                 previous?.LayoutFingerprint,
-                priorLayout);
+                recent.ToArray());
         }
     }
 

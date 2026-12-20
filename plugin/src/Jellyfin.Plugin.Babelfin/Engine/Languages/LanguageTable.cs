@@ -445,11 +445,7 @@ public sealed class LanguageTable
             return string.Empty;
         }
 
-        var s = raw.Trim();
-        if (!s.IsNormalized(NormalizationForm.FormC))
-        {
-            s = s.Normalize(NormalizationForm.FormC);
-        }
+        var s = TextMatcher.NormalizeFormC(raw.Trim());
 
         var sb = new StringBuilder(s.Length);
         var space = false;

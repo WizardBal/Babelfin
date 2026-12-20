@@ -13,7 +13,7 @@
 
     if (window.Babelfin && window.Babelfin.clientLoaded) { return; }
 
-    var FALLBACK_VERSION = '1.0.0.0'; // eslint-disable-line sonarjs/no-hardcoded-ip
+    var FALLBACK_VERSION = '1.0.1.0'; // eslint-disable-line sonarjs/no-hardcoded-ip
     var has = function (o, k) { return Object.prototype.hasOwnProperty.call(o, k); };
 
     function warn(what, err) {

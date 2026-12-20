@@ -132,7 +132,7 @@ function createTestServer() {
         };
 
         if (p === '/Babelfin/Ping') {
-            return sendJson({ version: '1.0.0.0' });
+            return sendJson({ version: '1.0.1.0' });
         }
         if (p === '/Babelfin/Languages') {
             return sendJson(languages);
@@ -188,7 +188,7 @@ function createTestServer() {
 
         if (p === '/Babelfin/Admin/Status') {
             return sendJson({
-                version: '1.0.0.0',
+                version: '1.0.1.0',
                 jellyfinVersion: '10.11.7.0',
                 wrapped: true,
                 innerType: 'MediaSourceManager',
@@ -367,7 +367,7 @@ function createTestServer() {
             <button id="itemMoreBtn" type="button" class="btnMoreCommands" data-id="cccccccccccccccccccccccccccccccc">More options</button>
         </div>
     </main>
-    <script src="/jf/Babelfin/client.js?v=1.0.0.0"></script>
+    <script src="/jf/Babelfin/client.js?v=1.0.1.0"></script>
     <script>
         document.getElementById('itemMoreBtn').addEventListener('click', function () {
             if (document.querySelector('.dialogContainer')) { return; }

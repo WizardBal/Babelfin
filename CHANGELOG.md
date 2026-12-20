@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.1 — Stale track indices and external subtitles
+
+Babelfin 1.0.1.0 for Jellyfin 12.4 (ABI 12.0.0.0).
+
+- Detects stale pre-play audio and subtitle stream indices after external subtitle additions, removals, renames, stream shifts, or multi-version switches, replacing stale requests without saving false subtitle-off overrides.
+- Tracks recent served stream layouts across rapid refreshes and preserves legitimate post-reload track choices.
+- Normalizes Unicode sidecar filenames and rejects invalid stream indices during track-change recording.
+
+Download all settings before installing. Verified with unit tests, binding checks against Jellyfin 12.2 and 12.4, cross-browser accessibility checks and automated integration tests using Jellyfin Web on disposable Jellyfin 12.2 and 12.4 test instances. The Jellyfin Android app and Jellyfin Desktop have not been retested with this release. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.
+
 ## v1.0.0 — Initial release
 
 - Built for **Jellyfin 12.4** (plugin ABI `12.0.0.0`).

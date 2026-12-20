@@ -254,8 +254,13 @@ public sealed partial class PlaybackInfoFilter
             rawServed = null;
         }
 
-        var served = PickerServe(rawServed, request.Now, windowStart);
+        var pickerServed = PickerServe(rawServed, request.Now, windowStart);
         int? layoutFingerprint = source.MediaStreams is { Count: > 0 } ? PlayStreams.FingerprintOf(source) : null;
+        // A picker served from a different stream layout is never valid evidence for a pre-play manual choice on the current layout.
+        var served = pickerServed is not null
+            && (!pickerServed.LayoutFingerprint.HasValue || !layoutFingerprint.HasValue || pickerServed.LayoutFingerprint == layoutFingerprint)
+            ? pickerServed
+            : null;
 
         int? servedAudio = null, servedSubtitle = null;
         if (served is not null)
@@ -282,6 +287,7 @@ public sealed partial class PlaybackInfoFilter
             BaseAudio: baseAudio,
             BaseSubtitle: baseSubtitle,
             RawServed: rawServed,
+            PickerServed: pickerServed,
             LayoutFingerprint: layoutFingerprint,
             WindowStart: windowStart);
     }
@@ -297,9 +303,9 @@ public sealed partial class PlaybackInfoFilter
         var askedAudio = choice.AskedAudio;
         var askedSubtitle = choice.AskedSubtitle;
 
-        var repeat = IsRepeat(entry, item.Id, request.Mode, now);
         var sameSource = entry?.MediaSourceId is null || string.Equals(entry.MediaSourceId, choice.Source.Id, StringComparison.OrdinalIgnoreCase);
-        if (repeat && sameSource)
+        var repeat = sameSource && IsRepeat(entry, item.Id, request.Mode, now);
+        if (repeat)
         {
             // Exclude command echoes and audio-driven subtitle resets from memory comparisons,
             // while leaving the app's actual request untouched. A different stream can still be manual.
@@ -342,8 +348,7 @@ public sealed partial class PlaybackInfoFilter
         // dropdown values after an external subtitle was added and shifted stream indices) are stale, never a manual pick.
         var staleIndices = !repeat && hasExplicit
             && (HasInvalidRequestedStream(choice.Source, choice.ChoiceAudio, choice.ChoiceSubtitle, request.ObservedAudio, request.ObservedSubtitle)
-                || MatchesStaleLayoutServe(choice.RawServed, choice.LayoutFingerprint, choice.WindowStart, request.ObservedAudio, request.ObservedSubtitle)
-                || IsPickerFromDifferentLayout(choice.Served, choice.LayoutFingerprint));
+                || IsStaleFromServed(choice.RawServed, choice.PickerServed, choice.LayoutFingerprint, choice.WindowStart, request.ObservedAudio, request.ObservedSubtitle));
         if (staleIndices)
         {
             echoAudio = false;
@@ -409,31 +414,34 @@ public sealed partial class PlaybackInfoFilter
         return false;
     }
 
-    private static bool MatchesStaleLayoutServe(DecisionRecord? rawServed, int? currentLayout, DateTime windowStart, int? observedAudio, int? observedSubtitle)
+    private static bool IsStaleFromServed(
+        DecisionRecord? rawServed,
+        DecisionRecord? pickerServed,
+        int? currentLayout,
+        DateTime windowStart,
+        int? observedAudio,
+        int? observedSubtitle)
     {
-        if (rawServed is null || !currentLayout.HasValue || (!observedAudio.HasValue && !observedSubtitle.HasValue))
+        if (!currentLayout.HasValue || (!observedAudio.HasValue && !observedSubtitle.HasValue))
         {
             return false;
         }
 
-        if (rawServed.At >= windowStart
-            && rawServed.LayoutFingerprint is { } servedLayout
-            && servedLayout != currentLayout.Value
-            && !TrackIndices.Differs(observedAudio, observedSubtitle, rawServed.JellyfinAudioIndex, rawServed.JellyfinSubtitleIndex))
+        // The device has never been served the current layout within the served window: the latest serve is still an older layout.
+        if (rawServed is { LayoutFingerprint: { } rawLayout }
+            && rawServed.At >= windowStart
+            && rawLayout != currentLayout.Value)
         {
             return true;
         }
 
-        return rawServed.PriorLayout is { } prior
-            && prior.At >= windowStart
-            && prior.LayoutFingerprint != currentLayout.Value
-            && !TrackIndices.Differs(observedAudio, observedSubtitle, prior.AudioIndex, prior.SubtitleIndex);
+        // The current layout was only just pre-fetched while the picker serve before it was an older layout: stale when the request
+        // echoes that older layout's served defaults. After a full reload on the current layout, pickerServed has currentLayout and
+        // intentional post-reload picks (including Subtitles Off or returning to an earlier subtitle) are not treated as stale.
+        return pickerServed is { LayoutFingerprint: { } pickerLayout }
+            && pickerLayout != currentLayout.Value
+            && !TrackIndices.Differs(observedAudio, observedSubtitle, pickerServed.JellyfinAudioIndex, pickerServed.JellyfinSubtitleIndex);
     }
-
-    private static bool IsPickerFromDifferentLayout(DecisionRecord? pickerServed, int? currentLayout)
-        => pickerServed?.LayoutFingerprint is { } pickerLayout
-            && currentLayout.HasValue
-            && pickerLayout != currentLayout.Value;
 
     private static bool HasStream(IReadOnlyList<MediaStream> streams, int index, MediaStreamType type)
     {

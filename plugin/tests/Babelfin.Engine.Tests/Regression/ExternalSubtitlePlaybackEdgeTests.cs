@@ -106,10 +106,10 @@ public sealed class ExternalSubtitlePlaybackEdgeTests : IDisposable
         // External .eng.srt appended at index 2 (audio remains at 1!): [0: Video, 1: Audio (jpn), 2: Sub (eng, ext)].
         h.SourceFactory = _ => BrolyAfterDownloadAppended();
         h.DecisionFactory = _ => new TrackDecision(1, 2, Array.Empty<string>());
-        h.Now = T0.AddSeconds(12);
-        h.Serve(item, BrolyAfterDownloadAppended(), decisionAudio: 1, decisionSub: 2);
 
-        // Pre-fetch right before Continue Watching, then stale (1, -1) where audio=1 is still valid Audio.
+        // Rapid pre-fetches right before Continue Watching (< PickerUseTime), then stale (1, -1) where audio=1 is still valid Audio.
+        h.Now = T0.AddSeconds(24);
+        h.Serve(item, BrolyAfterDownloadAppended(), decisionAudio: 1, decisionSub: 2);
         h.Now = T0.AddSeconds(25);
         h.Serve(item, BrolyAfterDownloadAppended(), decisionAudio: 1, decisionSub: 2);
         h.Now = T0.AddSeconds(25).AddMilliseconds(50);

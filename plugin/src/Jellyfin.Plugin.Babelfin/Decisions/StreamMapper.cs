@@ -105,6 +105,8 @@ public static class StreamMapper
             return null;
         }
 
+        video = TextMatcher.NormalizeFormC(video);
+        subtitle = TextMatcher.NormalizeFormC(subtitle);
         var extension = video.LastIndexOf('.');
         var stem = extension > 0 ? video.Substring(0, extension) : video;
         if (subtitle.Length > stem.Length && subtitle[stem.Length] == '.'
@@ -182,7 +184,7 @@ public static class StreamMapper
             return string.Empty;
         }
 
-        return path.Substring(0, cut).Replace('\\', '/').TrimEnd('/');
+        return TextMatcher.NormalizeFormC(path.Substring(0, cut).Replace('\\', '/').TrimEnd('/'));
     }
 
     private static string StripLeadingTrackNumber(string name)

@@ -96,7 +96,7 @@ public sealed class PlayStreams
         return null;
     }
 
-    // What identifies the layout: each stream's index, type, language, title, codec and whether it is external, in order.
+    // What identifies the layout: each stream's index, type, language, title, comment, external filename suffix, codec and flags, in order.
     private static int FingerprintOf(IReadOnlyList<Track> tracks)
     {
         var hash = new HashCode();
@@ -106,8 +106,12 @@ public sealed class PlayStreams
             hash.Add(track.Type);
             hash.Add(track.Language, StringComparer.Ordinal);
             hash.Add(track.Title, StringComparer.Ordinal);
+            hash.Add(track.Comment, StringComparer.Ordinal);
+            hash.Add(track.FileName, StringComparer.Ordinal);
             hash.Add(track.Codec, StringComparer.Ordinal);
             hash.Add(track.IsExternal);
+            hash.Add(track.IsForced);
+            hash.Add(track.IsHearingImpaired);
         }
 
         return hash.ToHashCode();

@@ -82,8 +82,8 @@ test('public prose avoids observer and maintainer narrative', () => {
 test('release notes describe the current release without beta or private-release history', () => {
     assert.ok(releaseTag, 'release-config.json names the release tag');
     const tag = releaseTag[1];
-    const current = section(changelog, tag + ' — Initial release');
-    assert.match(release.changelog, /^Initial stable release of Babelfin for Jellyfin 12\.4 \(ABI 12\.0\.0\.0\)\./);
+    const current = section(changelog, tag + ' — Stale track indices and external subtitles');
+    assert.match(release.changelog, /^Babelfin 1\.0\.1\.0 for Jellyfin 12\.4 \(ABI 12\.0\.0\.0\)\./);
     assert.doesNotMatch(changelog, /^## v0\./m, 'Start cleanly at v1.0.0 without pre-1.0 beta history');
     for (const notes of [changelog, release.changelog]) {
         assert.doesNotMatch(notes, /Existing installations|previous (?:beta|release)|upgrade from|phase[ -]?b|\bM4\b|0\.14\.0\.0/i);
@@ -428,9 +428,9 @@ test('package fallback and catalog share a plain feature summary of the current 
     assert.match(packager, /def default_changelog\(/);
     assert.ok(!packager.includes(release.changelog.slice(0, 60)), 'Do not repeat the release summary in the packager');
     const fallback = release.changelog;
-    assert.match(fallback, /^Initial stable release of Babelfin for Jellyfin 12\.4 \(ABI 12\.0\.0\.0\)\./);
-    assert.match(fallback, /Direct Play and Direct Stream track preference/);
-    assert.match(fallback, /RTL-ready UI styling/);
+    assert.match(fallback, /^Babelfin 1\.0\.1\.0 for Jellyfin 12\.4 \(ABI 12\.0\.0\.0\)\./);
+    assert.match(fallback, /Detects stale pre-play audio and subtitle stream indices/);
+    assert.match(fallback, /normalizes Unicode sidecar filenames/);
     assert.match(fallback, /Android TV, Swiftfin, Streamyfin and physical TVs have not been tested/);
     assert.doesNotMatch(fallback, /\b(?:fixed|safer|previous release|internal|checkpoint)\b/i);
 });
