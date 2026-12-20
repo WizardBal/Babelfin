@@ -16,6 +16,7 @@ using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dlna;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.Extensions.Logging;
 
@@ -247,13 +248,14 @@ public sealed partial class PlaybackInfoFilter
         int? baseSubtitle = subtitleLeft ? choiceSubtitle : decision.DeviceChanged ? decision.BaseSubtitleIndex : choiceSubtitle;
 
         var windowStart = request.Now.AddMinutes(-Math.Max(0, config.ServedWindowMinutes));
-        var served = _stats.GetServed(user.Id, item.Id, source.Id, request.DeviceId, request.Client);
-        if (served is not null && served.At < windowStart)
+        var rawServed = _stats.GetServed(user.Id, item.Id, source.Id, request.DeviceId, request.Client);
+        if (rawServed is not null && rawServed.At < windowStart)
         {
-            served = null;
+            rawServed = null;
         }
 
-        served = PickerServe(served, request.Now, windowStart);
+        var served = PickerServe(rawServed, request.Now, windowStart);
+        int? layoutFingerprint = source.MediaStreams is { Count: > 0 } ? PlayStreams.FingerprintOf(source) : null;
 
         int? servedAudio = null, servedSubtitle = null;
         if (served is not null)
@@ -278,7 +280,10 @@ public sealed partial class PlaybackInfoFilter
             ServedAudio: servedAudio,
             ServedSubtitle: servedSubtitle,
             BaseAudio: baseAudio,
-            BaseSubtitle: baseSubtitle);
+            BaseSubtitle: baseSubtitle,
+            RawServed: rawServed,
+            LayoutFingerprint: layoutFingerprint,
+            WindowStart: windowStart);
     }
 
     // The facts of the decision table and its outcome. A repeat's command echoes and audio-driven subtitle resets are left out
@@ -333,9 +338,24 @@ public sealed partial class PlaybackInfoFilter
                 || prepared.ExpectedSubtitleForApp);
 
         var hasExplicit = askedAudio.HasValue || askedSubtitle.HasValue;
+        // Pre-play requests carrying indices from an older stream layout (for example, an item page that kept pre-download
+        // dropdown values after an external subtitle was added and shifted stream indices) are stale, never a manual pick.
+        var staleIndices = !repeat && hasExplicit
+            && (HasInvalidRequestedStream(choice.Source, choice.ChoiceAudio, choice.ChoiceSubtitle, request.ObservedAudio, request.ObservedSubtitle)
+                || MatchesStaleLayoutServe(choice.RawServed, choice.LayoutFingerprint, choice.WindowStart, request.ObservedAudio, request.ObservedSubtitle)
+                || IsPickerFromDifferentLayout(choice.Served, choice.LayoutFingerprint));
+        if (staleIndices)
+        {
+            echoAudio = false;
+            echoSubtitle = false;
+        }
+
         // A stream naming either of Babelfin's own choices (for this app, or without its limits) is Babelfin's, and so is an echo.
-        var differsFromChoice = DiffersFromOwn(echoAudio ? null : askedAudio, echoSubtitle ? null : askedSubtitle,
-            choice.ChoiceAudio, choice.ChoiceSubtitle, choice.BaseAudio, choice.BaseSubtitle);
+        // Stale indices from an older stream layout never name this layout's device-free picker track, so compare directly against the choice.
+        var differsFromChoice = staleIndices
+            ? Differs(askedAudio, askedSubtitle, choice.ChoiceAudio, choice.ChoiceSubtitle)
+            : DiffersFromOwn(echoAudio ? null : askedAudio, echoSubtitle ? null : askedSubtitle,
+                choice.ChoiceAudio, choice.ChoiceSubtitle, choice.BaseAudio, choice.BaseSubtitle);
         var facts = new PlaybackInfoFacts(
             hasExplicit,
             repeat,
@@ -345,7 +365,8 @@ public sealed partial class PlaybackInfoFilter
             request.Mode,
             autoplay,
             config.RemembersPrePlayChoices(request.Client),
-            IsFreshPrePlayChoice(choice.Served, entry, autoplay, now, switching));
+            IsFreshPrePlayChoice(choice.Served, entry, autoplay, now, switching),
+            staleIndices);
         var outcome = Decide(facts);
 
         return new PlaybackInfoAssessment(
@@ -357,7 +378,100 @@ public sealed partial class PlaybackInfoFilter
             DiffersFromChoice: differsFromChoice,
             Outcome: outcome,
             EchoAudio: echoAudio,
-            EchoSubtitle: echoSubtitle);
+            EchoSubtitle: echoSubtitle,
+            StaleIndices: staleIndices);
+    }
+
+    private static bool HasInvalidRequestedStream(MediaSourceInfo source, int? choiceAudio, int? choiceSubtitle, int? observedAudio, int? observedSubtitle)
+    {
+        var streams = source.MediaStreams;
+        if (streams is null || streams.Count == 0)
+        {
+            return false;
+        }
+
+        if (observedAudio is { } audio
+            && (choiceAudio is { } ca ? HasStream(streams, ca, MediaStreamType.Audio) : HasAnyStream(streams, MediaStreamType.Audio))
+            && !HasStream(streams, audio, MediaStreamType.Audio))
+        {
+            return true;
+        }
+
+        if (observedSubtitle is { } subtitle && subtitle >= 0
+            && (choiceSubtitle is { } cs
+                ? (cs < 0 || HasStream(streams, cs, MediaStreamType.Subtitle))
+                : (HasAnyStream(streams, MediaStreamType.Subtitle) || HasStreamIndex(streams, subtitle)))
+            && !HasStream(streams, subtitle, MediaStreamType.Subtitle))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool MatchesStaleLayoutServe(DecisionRecord? rawServed, int? currentLayout, DateTime windowStart, int? observedAudio, int? observedSubtitle)
+    {
+        if (rawServed is null || !currentLayout.HasValue || (!observedAudio.HasValue && !observedSubtitle.HasValue))
+        {
+            return false;
+        }
+
+        if (rawServed.At >= windowStart
+            && rawServed.LayoutFingerprint is { } servedLayout
+            && servedLayout != currentLayout.Value
+            && !TrackIndices.Differs(observedAudio, observedSubtitle, rawServed.JellyfinAudioIndex, rawServed.JellyfinSubtitleIndex))
+        {
+            return true;
+        }
+
+        return rawServed.PriorLayout is { } prior
+            && prior.At >= windowStart
+            && prior.LayoutFingerprint != currentLayout.Value
+            && !TrackIndices.Differs(observedAudio, observedSubtitle, prior.AudioIndex, prior.SubtitleIndex);
+    }
+
+    private static bool IsPickerFromDifferentLayout(DecisionRecord? pickerServed, int? currentLayout)
+        => pickerServed?.LayoutFingerprint is { } pickerLayout
+            && currentLayout.HasValue
+            && pickerLayout != currentLayout.Value;
+
+    private static bool HasStream(IReadOnlyList<MediaStream> streams, int index, MediaStreamType type)
+    {
+        for (var i = 0; i < streams.Count; i++)
+        {
+            if (streams[i] is { } stream && stream.Index == index && stream.Type == type)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAnyStream(IReadOnlyList<MediaStream> streams, MediaStreamType type)
+    {
+        for (var i = 0; i < streams.Count; i++)
+        {
+            if (streams[i] is { } stream && stream.Type == type)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasStreamIndex(IReadOnlyList<MediaStream> streams, int index)
+    {
+        for (var i = 0; i < streams.Count; i++)
+        {
+            if (streams[i] is { } stream && stream.Index == index)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
 }

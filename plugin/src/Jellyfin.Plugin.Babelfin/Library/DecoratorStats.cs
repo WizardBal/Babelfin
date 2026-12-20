@@ -8,6 +8,7 @@ using MediaBrowser.Model.Dto;
 using System.Linq;
 using System.Threading;
 using Jellyfin.Plugin.Babelfin.Decisions;
+using Jellyfin.Plugin.Babelfin.Playback;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.Babelfin.Library;
@@ -28,6 +29,16 @@ public enum DecisionOutcome
 }
 
 /// <summary>
+/// The most recent serve of a previous stream layout for one person, item, source, device and app, kept while the current
+/// layout differs so a client still sending indices from that older layout is recognized as stale rather than a manual choice.
+/// </summary>
+/// <param name="At">When that previous layout was last served (UTC).</param>
+/// <param name="LayoutFingerprint">The stream layout fingerprint (<see cref="PlayStreams.FingerprintOf(MediaSourceInfo)"/>).</param>
+/// <param name="AudioIndex">The audio index that previous layout serve returned.</param>
+/// <param name="SubtitleIndex">The subtitle index that previous layout serve returned.</param>
+public sealed record ServedLayoutSnapshot(DateTime At, int LayoutFingerprint, int? AudioIndex, int? SubtitleIndex);
+
+/// <summary>
 /// The last decision made for one person, item and media source.
 /// </summary>
 /// <param name="At">When it was made (UTC).</param>
@@ -38,7 +49,21 @@ public enum DecisionOutcome
 /// <param name="PreviousServedAt">For a served record, when the same person, item, source, device and app were last served before this response within the 30-minute served window; otherwise null.</param>
 /// <param name="PreviousServedAudio">For a served record with <paramref name="PreviousServedAt"/>, the audio index that previous serve returned.</param>
 /// <param name="PreviousServedSubtitle">For a served record with <paramref name="PreviousServedAt"/>, the subtitle index that previous serve returned.</param>
-public sealed record DecisionRecord(DateTime At, int? JellyfinAudioIndex, int? JellyfinSubtitleIndex, TrackDecision? Decision, DecisionOutcome Outcome, DateTime? PreviousServedAt = null, int? PreviousServedAudio = null, int? PreviousServedSubtitle = null)
+/// <param name="LayoutFingerprint">For a served record with streams, the stream layout fingerprint of the served source; otherwise null.</param>
+/// <param name="PreviousServedLayout">For a served record with <paramref name="PreviousServedAt"/>, the stream layout fingerprint that previous serve had; otherwise null.</param>
+/// <param name="PriorLayout">For a served record whose stream layout changed within the 30-minute served window, the most recent serve from the previous layout; otherwise null.</param>
+public sealed record DecisionRecord(
+    DateTime At,
+    int? JellyfinAudioIndex,
+    int? JellyfinSubtitleIndex,
+    TrackDecision? Decision,
+    DecisionOutcome Outcome,
+    DateTime? PreviousServedAt = null,
+    int? PreviousServedAudio = null,
+    int? PreviousServedSubtitle = null,
+    int? LayoutFingerprint = null,
+    int? PreviousServedLayout = null,
+    ServedLayoutSnapshot? PriorLayout = null)
 {
     /// <summary>Gets the record as a device-free view shows it: with the decision made without the app's limits when they changed it.</summary>
     /// <returns>A copy holding <see cref="TrackDecision.DeviceFree"/>, or this record when the app's limits changed nothing.</returns>
@@ -460,11 +485,13 @@ public sealed class DecoratorStats
         }
 
         var now = _clock();
+        int? layout = source.MediaStreams is { Count: > 0 } ? PlayStreams.FingerprintOf(source) : null;
         lock (_servedGate)
         {
+            var cutoff = now.AddMinutes(-30);
             if (now - _lastServedSweep >= TimeSpan.FromMinutes(1))
             {
-                foreach (var expired in _served.Where(p => p.Value.At <= now.AddMinutes(-30)).Select(p => p.Key).ToList())
+                foreach (var expired in _served.Where(p => p.Value.At <= cutoff).Select(p => p.Key).ToList())
                 {
                     if (_served.TryRemove(expired, out _))
                     {
@@ -489,8 +516,22 @@ public sealed class DecoratorStats
             }
 
             // The previous serve keeps its indices too: an app's fetch right before PlaybackInfo is the newest serve, and the
-            // picker the person saw came from the one before it.
-            var previous = known && earlier!.At > now.AddMinutes(-30) ? earlier : null;
+            // picker the person saw came from the one before it. When the stream layout changes (for example, an external subtitle
+            // is added and shifts indices), the last serve of the previous layout is carried forward within the served window so
+            // a client still holding that older layout is recognized as stale.
+            var previous = known && earlier!.At > cutoff ? earlier : null;
+            ServedLayoutSnapshot? priorLayout = null;
+            if (previous is not null)
+            {
+                if (layout.HasValue && previous.LayoutFingerprint is { } prevLayout && prevLayout != layout.Value)
+                {
+                    priorLayout = new ServedLayoutSnapshot(previous.At, prevLayout, previous.JellyfinAudioIndex, previous.JellyfinSubtitleIndex);
+                }
+                else if (previous.PriorLayout is { } kept && kept.At > cutoff && (!layout.HasValue || kept.LayoutFingerprint != layout.Value))
+                {
+                    priorLayout = kept;
+                }
+            }
 
             // These are the defaults actually returned, after the controller's changes as well as ours.
             // Every change to _served happens under _servedGate, so the plain counter stays exact.
@@ -499,8 +540,18 @@ public sealed class DecoratorStats
                 _servedCount++;
             }
 
-            _served[key] = new DecisionRecord(now, source.DefaultAudioStreamIndex, source.DefaultSubtitleStreamIndex, null, DecisionOutcome.PassedThrough,
-                previous?.At, previous?.JellyfinAudioIndex, previous?.JellyfinSubtitleIndex);
+            _served[key] = new DecisionRecord(
+                now,
+                source.DefaultAudioStreamIndex,
+                source.DefaultSubtitleStreamIndex,
+                null,
+                DecisionOutcome.PassedThrough,
+                previous?.At,
+                previous?.JellyfinAudioIndex,
+                previous?.JellyfinSubtitleIndex,
+                layout,
+                previous?.LayoutFingerprint,
+                priorLayout);
         }
     }
 

@@ -347,6 +347,26 @@ public static class PlaybackChecks
             check(r15.StartsWith("2/3", StringComparison.Ordinal) && Manual() is null,
                 $"H9 Jellyfin Web next episode, only the audio chosen: audio replaced and Jellyfin's subtitle policy recomputed ({r15})");
             Restore();
+
+            // (10) Stale pre-refresh indices (e.g. audio index pointing to the video stream after an external subtitle shifted streams):
+            // replaced with Babelfin's choice and never remembered as "subtitles off", while a valid manual "subtitles off" still works.
+            Config();
+            var s16 = NewSession("Jellyfin Web");
+            Served(episode, s16);
+            Served(episode, s16);
+            var r16 = await Post(episode, "?audioStreamIndex=0&subtitleStreamIndex=-1", "Jellyfin Web", s16.DeviceId);
+            check(r16 == $"2/4 source={episode.Id:N}" && Manual() is null && EntryFor(s16.Id) is { ExpectedAudio: 2, ExpectedSubtitle: 4, Trusted: false, ManualChanged: false },
+                $"H10 stale pre-refresh indices (0/-1 where 0 is video): replaced with 2/4 ({r16}) and never remembered as subtitles off");
+            Restore();
+
+            var s17 = NewSession("Jellyfin Web");
+            Served(episode, s17);
+            Served(episode, s17);
+            var r17 = await Post(episode, "?audioStreamIndex=2&subtitleStreamIndex=-1", "Jellyfin Web", s17.DeviceId);
+            var m17 = Manual();
+            check(r17.StartsWith("2/-1", StringComparison.Ordinal) && m17 is { SubtitlesOff: true, Subtitle: null } && EntryFor(s17.Id) is { Trusted: true, ManualChanged: true },
+                $"H10 legitimate manual subtitles off (2/-1): kept ({r17}) and remembered as subtitles off (off {m17?.SubtitlesOff})");
+            Restore();
         }
         catch (Exception ex)
         {

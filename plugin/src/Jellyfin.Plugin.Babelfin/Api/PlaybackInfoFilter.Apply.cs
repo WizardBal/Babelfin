@@ -241,16 +241,42 @@ public sealed partial class PlaybackInfoFilter
         }
         else if (outcome == PlaybackInfoOutcome.Replace && (accepted.Audio || accepted.Subtitle))
         {
-            _logger.LogInformation(
-                "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): audio {OldAudio}→{NewAudio}, subs {OldSubtitle}→{NewSubtitle}, mediaSourceId {Id}",
+            if (assessment.StaleIndices)
+            {
+                _logger.LogInformation(
+                    "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): stale stream indices ({OldAudio}/{OldSubtitle}) replaced with Babelfin's choice ({NewAudio}/{NewSubtitle}), mediaSourceId {Id}",
+                    item.Name,
+                    client,
+                    mode,
+                    request.ObservedAudio,
+                    request.ObservedSubtitle,
+                    expectedAudio,
+                    choice.SubtitleLeft ? null : expectedSubtitle,
+                    mediaSourceId);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): audio {OldAudio}→{NewAudio}, subs {OldSubtitle}→{NewSubtitle}, mediaSourceId {Id}",
+                    item.Name,
+                    client,
+                    mode,
+                    askedAudio,
+                    expectedAudio,
+                    askedSubtitle,
+                    choice.SubtitleLeft ? null : expectedSubtitle,
+                    mediaSourceId);
+            }
+        }
+        else if (assessment.StaleIndices && outcome == PlaybackInfoOutcome.Trust && assessment.DiffersFromChoice)
+        {
+            _logger.LogDebug(
+                "[Babelfin] PlaybackInfo for {Item} from {Client} ({Mode}): stale stream indices ({OldAudio}/{OldSubtitle}) not remembered",
                 item.Name,
                 client,
                 mode,
-                askedAudio,
-                expectedAudio,
-                askedSubtitle,
-                choice.SubtitleLeft ? null : expectedSubtitle,
-                mediaSourceId);
+                request.ObservedAudio,
+                request.ObservedSubtitle);
         }
         else if ((rewriteAudio && accepted.Audio) || (rewriteSubtitle && accepted.Subtitle))
         {
@@ -301,11 +327,11 @@ public sealed partial class PlaybackInfoFilter
         }
     }
 
-    // The rewrite rule, per stream: outside a repeat and a replacement, a stream naming the choice without the app's limits, where
-    // the app's limits changed it, is asked for as the choice for this app, unless a pre-play pick changed that stream by hand.
+    // The rewrite rule, per stream: outside a repeat, a replacement and stale indices, a stream naming the choice without the app's
+    // limits, where the app's limits changed it, is asked for as the choice for this app, unless a pre-play pick changed that stream by hand.
     private static (bool Audio, bool Subtitle) Rewrites(PlaybackInfoChoice choice, PlaybackInfoAssessment assessment, bool manualAudio, bool manualSubtitle)
     {
-        if (assessment.Repeat || assessment.Outcome == PlaybackInfoOutcome.Replace)
+        if (assessment.Repeat || assessment.Outcome == PlaybackInfoOutcome.Replace || assessment.StaleIndices)
         {
             return (false, false);
         }
@@ -545,7 +571,13 @@ public sealed partial class PlaybackInfoFilter
         }
 
         return served.PreviousServedAt is { } previous && previous >= windowStart
-            ? new DecisionRecord(previous, served.PreviousServedAudio, served.PreviousServedSubtitle, null, DecisionOutcome.PassedThrough)
+            ? new DecisionRecord(
+                previous,
+                served.PreviousServedAudio,
+                served.PreviousServedSubtitle,
+                null,
+                DecisionOutcome.PassedThrough,
+                LayoutFingerprint: served.PreviousServedLayout)
             : null;
     }
 

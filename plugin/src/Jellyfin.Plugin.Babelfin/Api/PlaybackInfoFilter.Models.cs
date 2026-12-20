@@ -38,6 +38,7 @@ public enum PlaybackInfoOutcome
 /// <param name="AutoplayWindowHit">The same session's previous (other) item stopped within the autoplay window.</param>
 /// <param name="RememberPrePlayChoices">Whether this app's differing pre-play picks may be remembered.</param>
 /// <param name="FreshServedChoice">A served picker newer than the last stop and at least <see cref="PlaybackInfoFilter.PickerUseTime"/> before the request, with no other item still playing, or a request outside autoplay.</param>
+/// <param name="StaleIndices">The request's indices are stale for the current media source (an invalid stream index, a picker from an older stream layout, or indices matching an earlier stream layout's served defaults).</param>
 public readonly record struct PlaybackInfoFacts(
     bool HasExplicitIndices,
     bool RepeatDuringPlay,
@@ -47,7 +48,8 @@ public readonly record struct PlaybackInfoFacts(
     AppModeKind Mode,
     bool AutoplayWindowHit,
     bool RememberPrePlayChoices = true,
-    bool FreshServedChoice = false);
+    bool FreshServedChoice = false,
+    bool StaleIndices = false);
 
 public sealed partial class PlaybackInfoFilter
 {
@@ -98,11 +100,15 @@ public sealed partial class PlaybackInfoFilter
         int? ServedAudio,
         int? ServedSubtitle,
         int? BaseAudio,
-        int? BaseSubtitle);
+        int? BaseSubtitle,
+        DecisionRecord? RawServed,
+        int? LayoutFingerprint,
+        DateTime WindowStart);
 
     // The decision (Assess): the indices compared (a repeat's command echoes and subtitle resets left out) and the outcome.
     // EchoAudio and EchoSubtitle: the request repeats the track for this app that an earlier PlaybackInfo of the same play, not
     // yet playing, already received (never a pick in the app's picker, which shows the choice without the app's limits).
+    // StaleIndices: the request's indices belong to an older stream layout (for example, before an external subtitle was added).
     private sealed record PlaybackInfoAssessment(
         int? AskedAudio,
         int? AskedSubtitle,
@@ -112,7 +118,8 @@ public sealed partial class PlaybackInfoFilter
         bool DiffersFromChoice,
         PlaybackInfoOutcome Outcome,
         bool EchoAudio,
-        bool EchoSubtitle);
+        bool EchoSubtitle,
+        bool StaleIndices);
 
     // The device scope one request may keep for its action: opened before the lookup, narrowed to the resolved source, and kept
     // only when the play is registered under a session or device id (Keep); otherwise disposed before the action runs.
@@ -172,6 +179,13 @@ public sealed partial class PlaybackInfoFilter
         if (facts.RepeatDuringPlay)
         {
             return facts.DiffersFromExpected ? PlaybackInfoOutcome.Manual : PlaybackInfoOutcome.Trust;
+        }
+
+        if (facts.StaleIndices)
+        {
+            return facts.DiffersFromChoice && facts.Mode != AppModeKind.Trust
+                ? PlaybackInfoOutcome.Replace
+                : PlaybackInfoOutcome.Trust;
         }
 
         if (facts.RememberPrePlayChoices && facts.DiffersFromServed

@@ -13,11 +13,11 @@ Automatic audio and subtitle track selection for Jellyfin — tailored per perso
 
 ## How it works
 
-Babelfin runs on the server when tracks are prepared — no client modifications needed:
+Babelfin selects among existing tracks offline on the server — no client changes, telemetry, or subtitle translation:
 
 1. **Resolves your winning rule:** **Show or movie override & remembered switch → Your genre rules → Your library rules → Server defaults**.
 2. **Scores tracks:** Matches your languages, track kind (audio description, commentary, Signs & Songs, full, SDH), burned-in notes, and Direct Play/Direct Stream support.
-3. **Remembers changes:** Pre-play switches save immediately, in-player switches stick after 10 seconds, and Jellyfin's previous-item settings stay out of the way.
+3. **Remembers changes:** Pre-play switches save immediately, in-player switches stick after 10 seconds, and Jellyfin's previous-item settings don't interfere.
 
 ## Quick start
 
@@ -30,7 +30,7 @@ Babelfin runs on the server when tracks are prepared — no client modifications
    ```
 
 2. Install **Babelfin** from the plugin **Catalog**, restart Jellyfin, and confirm **1.0.0.0** is **Active** in **Dashboard → Plugins**.
-3. Open your avatar menu in Jellyfin Web, choose **Babelfin Settings**, confirm **My languages**, set **Audio and subtitles**, and click **Save**.
+3. Open your avatar menu → **Babelfin Settings**, confirm **My languages**, set **Audio and subtitles**, and click **Save**.
 4. *(Optional)* Administrators can set **Defaults for everyone** in **Dashboard → Plugins → Babelfin**.
 
 New catalog installations allow automatic plugin updates (restart Jellyfin after updating). Prefer to install by hand? See [Manual installation](docs/INSTALL.md).
@@ -73,7 +73,7 @@ New catalog installations allow automatic plugin updates (restart Jellyfin after
 
 Tested with Jellyfin 12.4 and the Jellyfin Android app on Google Pixel 11 Pro XL. Automated integration tests use Jellyfin Web on disposable Jellyfin 12.2 and 12.4 test instances. Android TV, Swiftfin, Streamyfin and physical TVs have not been tested.
 
-Babelfin is an independent third-party plugin, not affiliated with the Jellyfin project. Parts of the code, tests, and docs were written with AI assistance and reviewed and tested before release.
+Babelfin is an independent third-party plugin, not affiliated with the Jellyfin project or other Babel-named tools. Parts of the code, tests, and docs were written with AI assistance and reviewed and tested.
 
 ## License
 
