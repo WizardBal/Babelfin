@@ -4,7 +4,7 @@
 
 Automatic audio and subtitle track selection for Jellyfin — tailored per person, library, genre, show, and movie.
 
-**1.0.0.0 — Release (`v1.0.0`)** · Built for **Jellyfin 12.4** (Jellyfin 12.x / ABI `12.0.0.0`) · by [WizardBal](https://github.com/WizardBal) · [Release downloads](https://github.com/WizardBal/Babelfin/releases/tag/v1.0.0) · [Changelog](CHANGELOG.md)
+**1.0.1.0 — Release (`v1.0.1`)** · Built for **Jellyfin 12.4** (Jellyfin 12.x / ABI `12.0.0.0`) · by [WizardBal](https://github.com/WizardBal) · [Release downloads](https://github.com/WizardBal/Babelfin/releases/tag/v1.0.1) · [Changelog](CHANGELOG.md)
 
 - **Per-person preferences** — Personal languages and audio/subtitle rules from the Jellyfin user menu.
 - **Layered control** — One rule everywhere, per-library/genre rules, or per-show/movie overrides from the **⋮** menu.
@@ -29,7 +29,7 @@ Babelfin selects among existing tracks offline on the server — no client chang
    https://github.com/WizardBal/Babelfin/releases/download/catalog/manifest.json
    ```
 
-2. Install **Babelfin** from the plugin **Catalog**, restart Jellyfin, and confirm **1.0.0.0** is **Active** in **Dashboard → Plugins**.
+2. Install **Babelfin** from the plugin **Catalog**, restart Jellyfin, and confirm **1.0.1.0** is **Active** in **Dashboard → Plugins**.
 3. Open your avatar menu → **Babelfin Settings**, confirm **My languages**, set **Audio and subtitles**, and click **Save**.
 4. *(Optional)* Administrators can set **Defaults for everyone** in **Dashboard → Plugins → Babelfin**.
 

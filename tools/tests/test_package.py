@@ -168,27 +168,27 @@ class PackageTests(unittest.TestCase):
 
     def test_previous_manifest_versions_follow_the_new_release_newest_first(self):
         source_url = 'https://example.invalid/Babelfin-1.2.3.4.zip'
-        previous = self.previous_manifest([self.older_release('1.0.0.0'), self.older_release('1.2.3.4'),
+        previous = self.previous_manifest([self.older_release('1.0.1.0'), self.older_release('1.2.3.4'),
                                            self.older_release('1.2.0.0')])
         result = self.package(source_url=source_url, previous_manifest=previous)
         versions = json.loads(Path(result['manifest']).read_text(encoding='utf-8'))[0]['versions']
-        self.assertEqual(['1.2.3.4', '1.2.0.0', '1.0.0.0'], [release['version'] for release in versions])
+        self.assertEqual(['1.2.3.4', '1.2.0.0', '1.0.1.0'], [release['version'] for release in versions])
         self.assertEqual(result['md5'], versions[0]['checksum'], 'The new release replaces a same-version entry')
         self.assertEqual(source_url, versions[0]['sourceUrl'])
-        self.assertEqual([self.older_release('1.2.0.0'), self.older_release('1.0.0.0')], versions[1:])
-        reordered = self.previous_manifest([self.older_release('1.0.0.0'), self.older_release('1.2.0.0')], name='reordered.json')
+        self.assertEqual([self.older_release('1.2.0.0'), self.older_release('1.0.1.0')], versions[1:])
+        reordered = self.previous_manifest([self.older_release('1.0.1.0'), self.older_release('1.2.0.0')], name='reordered.json')
         again = self.package('reordered', source_url=source_url, previous_manifest=reordered)
         self.assertEqual(Path(result['manifest']).read_bytes(), Path(again['manifest']).read_bytes())
 
     def test_invalid_previous_manifest_is_rejected_before_outputs(self):
         source_url = 'https://example.invalid/Babelfin-1.2.3.4.zip'
-        missing_checksum = {k: v for k, v in self.older_release('1.0.0.0').items() if k != 'checksum'}
+        missing_checksum = {k: v for k, v in self.older_release('1.0.1.0').items() if k != 'checksum'}
         cases = {
-            'other-guid': self.previous_manifest([self.older_release('1.0.0.0')], guid='00000000-0000-0000-0000-000000000000', name='guid.json'),
-            'duplicate': self.previous_manifest([self.older_release('1.0.0.0')] * 2, name='duplicate.json'),
+            'other-guid': self.previous_manifest([self.older_release('1.0.1.0')], guid='00000000-0000-0000-0000-000000000000', name='guid.json'),
+            'duplicate': self.previous_manifest([self.older_release('1.0.1.0')] * 2, name='duplicate.json'),
             'newer': self.previous_manifest([self.older_release('2.0.0.0')], name='newer.json'),
             'no-checksum': self.previous_manifest([missing_checksum], name='checksum.json'),
-            'bad-version': self.previous_manifest([{**self.older_release('1.0.0.0'), 'version': '1.0'}], name='version.json'),
+            'bad-version': self.previous_manifest([{**self.older_release('1.0.1.0'), 'version': '1.0'}], name='version.json'),
         }
         two = self.root / 'two-entries.json'
         two.write_text(json.dumps([{'guid': pkg.GUID, 'versions': []}] * 2), encoding='utf-8')
@@ -204,7 +204,7 @@ class PackageTests(unittest.TestCase):
                 self.package('rejected-' + label, source_url=source_url, previous_manifest=path)
             self.assertFalse((self.root / ('rejected-' + label)).exists())
         with self.assertRaisesRegex(pkg.PackageError, 'source-url'):
-            self.package('no-source', previous_manifest=self.previous_manifest([self.older_release('1.0.0.0')]))
+            self.package('no-source', previous_manifest=self.previous_manifest([self.older_release('1.0.1.0')]))
         self.assertFalse((self.root / 'no-source').exists())
 
     def test_cli_previous_manifest_keeps_older_catalog_versions(self):
@@ -306,7 +306,7 @@ class PackageTests(unittest.TestCase):
 
     def test_every_existing_release_artifact_is_rejected_before_writes(self):
         for i, name in enumerate(('Babelfin-1.2.3.4.zip', 'Babelfin-1.2.3.4.zip.md5', 'Babelfin-1.2.3.4.zip.sha256',
-                                  'Babelfin-1.0.0.0.zip', 'manifest.json')):
+                                  'Babelfin-1.0.1.0.zip', 'manifest.json')):
             with self.subTest(name=name):
                 out = self.root / str(i)
                 out.mkdir()
@@ -353,12 +353,12 @@ class PackageTests(unittest.TestCase):
     def test_cli_existing_artifacts_fail_before_build(self):
         out = self.root / 'prior'
         out.mkdir()
-        (out / 'Babelfin-1.0.0.0.zip').write_bytes(b'prior artifact')
+        (out / 'Babelfin-1.0.1.0.zip').write_bytes(b'prior artifact')
         with mock.patch.object(pkg, 'build_plugin', side_effect=AssertionError('build before output check')):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
                 pkg.main(['--root', str(ROOT), '--timestamp', self.stamp.isoformat(), '--output', str(out)])
         self.assertEqual(1, error.exception.code)
-        self.assertEqual(b'prior artifact', (out / 'Babelfin-1.0.0.0.zip').read_bytes())
+        self.assertEqual(b'prior artifact', (out / 'Babelfin-1.0.1.0.zip').read_bytes())
 
     def test_independent_race_repro_rejects_competitor_for_both_public_entry_points(self):
         # Adapted from the independent review's real interleaving: both clean
@@ -631,13 +631,13 @@ class PackageTests(unittest.TestCase):
         config = json.loads((ROOT / 'release-config.json').read_text())
         self.assertEqual({
             'project_url': 'https://github.com/WizardBal/Babelfin',
-            'source_url': 'https://github.com/WizardBal/Babelfin/releases/download/v1.0.0/Babelfin-1.0.0.0.zip',
+            'source_url': 'https://github.com/WizardBal/Babelfin/releases/download/v1.0.1/Babelfin-1.0.1.0.zip',
             'repository_url': 'https://github.com/WizardBal/Babelfin/releases/download/catalog/manifest.json',
             'image_url': 'https://raw.githubusercontent.com/WizardBal/Babelfin/main/plugin/package/logo.png',
         }, {key: value for key, value in config.items() if key != 'changelog'})
         self.assertIsInstance(config['changelog'], str)
         self.assertTrue(config['changelog'].strip())
-        self.assertTrue(config['changelog'].startswith('Initial stable release of Babelfin for Jellyfin 12.4 (ABI 12.0.0.0).'))
+        self.assertTrue(config['changelog'].startswith('Babelfin 1.0.1.0 for Jellyfin 12.4 (ABI 12.0.0.0).'))
         self.assertIn("android tv, swiftfin, streamyfin and physical tvs have not been tested", config['changelog'].lower())
         self.assertNotRegex(config['changelog'], r'\bF[0-9]+(?:\.[0-9]+)*\b')
         self.assertNotIn('timestamp', config)
@@ -645,7 +645,7 @@ class PackageTests(unittest.TestCase):
     def test_release_cli_final_commit_time_and_exact_zip_checksum(self):
         source = self.root / 'source'
         fixtures = {
-            pkg.PROJECT: self.csproj.read_bytes().replace(b'1.2.3.4', b'1.0.0.0'),
+            pkg.PROJECT: self.csproj.read_bytes().replace(b'1.2.3.4', b'1.0.1.0'),
             pkg.PROJECT.parent / 'Assets/i18n.js': b"var SHIPPED = ['en'];",
             pkg.PROJECT.parent / 'Assets/i18n/en.json': b'{}',
             pkg.PROJECT.parent / 'Assets/i18n-admin/en.json': b'{}',
@@ -673,7 +673,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(config['project_url'], report['project_url'])
             self.assertIn('planned publication targets', stdout.getvalue())
             self.assertIn('public availability has not been verified', stdout.getvalue())
-            path = output / 'Babelfin-1.0.0.0.zip'
+            path = output / 'Babelfin-1.0.1.0.zip'
             digest = hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
             self.assertEqual(digest, report['md5'])
             sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -688,7 +688,7 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(config['source_url'], release['sourceUrl'])
             self.assertEqual(config['repository_url'], release['repositoryUrl'])
             self.assertEqual(config['changelog'], release['changelog'])
-            self.assertEqual('1.0.0.0', release['version'])
+            self.assertEqual('1.0.1.0', release['version'])
             self.assertEqual('2026-10-23T05:41:08Z', release['timestamp'])
             self.assertEqual(digest, release['checksum'])
             with zipfile.ZipFile(path) as archive:
@@ -753,7 +753,7 @@ class AssetLineEndingTests(unittest.TestCase):
             args += ['--dll', str(root / 'existing.dll')]
         result = {'manifest': None}
         stderr = io.StringIO()
-        with (mock.patch.object(pkg, 'read_version', return_value='1.0.0.0'),
+        with (mock.patch.object(pkg, 'read_version', return_value='1.0.1.0'),
               mock.patch.object(pkg, 'validate_translations'),
               mock.patch.object(pkg, 'read_license'), mock.patch.object(pkg, 'read_notice'),
               mock.patch.object(pkg, 'build_plugin', return_value=root / 'built.dll') as build,

@@ -9,15 +9,15 @@ This page is for administrators who install Babelfin without the plugin catalog,
 
 ## What the release contains
 
-The [release](https://github.com/WizardBal/Babelfin/releases/tag/v1.0.0) contains seven files:
+The [release](https://github.com/WizardBal/Babelfin/releases/tag/v1.0.1) contains seven files:
 
 | File | Purpose |
 | --- | --- |
-| `Babelfin-1.0.0.0.zip` | Plugin DLL, license, attribution, logo and Jellyfin metadata. |
-| `Babelfin-1.0.0.0.zip.md5` | Checksum used by Jellyfin's plugin catalog. |
-| `Babelfin-1.0.0.0.zip.sha256` | SHA-256 verification of the plugin ZIP. |
-| `Babelfin-1.0.0.0-source.zip` | Corresponding source, embedded assets and build scripts. |
-| `Babelfin-1.0.0.0-source.zip.sha256` | SHA-256 verification of the source archive. |
+| `Babelfin-1.0.1.0.zip` | Plugin DLL, license, attribution, logo and Jellyfin metadata. |
+| `Babelfin-1.0.1.0.zip.md5` | Checksum used by Jellyfin's plugin catalog. |
+| `Babelfin-1.0.1.0.zip.sha256` | SHA-256 verification of the plugin ZIP. |
+| `Babelfin-1.0.1.0-source.zip` | Corresponding source, embedded assets and build scripts. |
+| `Babelfin-1.0.1.0-source.zip.sha256` | SHA-256 verification of the source archive. |
 | `manifest.json` | Plugin catalog metadata, also published in the separate `catalog` release. |
 | `NOTICE` | Upstream attribution and dependency inventory, also included in both ZIPs. |
 
@@ -28,20 +28,20 @@ The [release](https://github.com/WizardBal/Babelfin/releases/tag/v1.0.0) contain
 
    ```sh
    # Linux
-   sha256sum -c Babelfin-1.0.0.0.zip.sha256
+   sha256sum -c Babelfin-1.0.1.0.zip.sha256
    # macOS
-   shasum -a 256 -c Babelfin-1.0.0.0.zip.sha256
+   shasum -a 256 -c Babelfin-1.0.1.0.zip.sha256
    ```
 
-   In Windows PowerShell, run `(Get-FileHash .\Babelfin-1.0.0.0.zip -Algorithm SHA256).Hash.ToLowerInvariant()`. Compare the result with the digest before the filename in `Babelfin-1.0.0.0.zip.sha256`.
+   In Windows PowerShell, run `(Get-FileHash .\Babelfin-1.0.1.0.zip -Algorithm SHA256).Hash.ToLowerInvariant()`. Compare the result with the digest before the filename in `Babelfin-1.0.1.0.zip.sha256`.
 
 3. Continue when the digests match.
 4. Find the `plugins` folder inside Jellyfin's data directory, using the table below.
-5. Create a folder named `Babelfin_1.0.0.0` inside the plugins folder.
+5. Create a folder named `Babelfin_1.0.1.0` inside the plugins folder.
 6. Extract the ZIP's five files directly into it: `Jellyfin.Plugin.Babelfin.dll`, `meta.json`, `logo.png`, `LICENSE` and `NOTICE`.
 7. Make sure the account Jellyfin runs as can read that directory and its files. See [File permissions](#file-permissions).
 8. Restart Jellyfin.
-9. Confirm **Babelfin 1.0.0.0** is **Active** in **Dashboard → Plugins**.
+9. Confirm **Babelfin 1.0.1.0** is **Active** in **Dashboard → Plugins**.
 
 A checksum detects damaged or mismatched downloads; it is not an independent signature.
 
@@ -62,7 +62,7 @@ Direct Windows launches can use `%LocalAppData%\jellyfin` instead; check **Paths
 ### File permissions
 
 - Docker uses the container's configured user.
-- For the default TrueNAS user, run `chown -R 568:568 "/path/to/plugins/Babelfin_1.0.0.0"`, replacing the path with this plugin folder.
+- For the default TrueNAS user, run `chown -R 568:568 "/path/to/plugins/Babelfin_1.0.1.0"`, replacing the path with this plugin folder.
 - If the TrueNAS app uses a custom user or group, use those IDs.
 
 ## Update a manual installation

@@ -1631,7 +1631,7 @@ test('buildSanitizedDiagnosticSummary captures safe diagnostics and omits paths,
             'PrivateLibraryName',
         ];
         const summary = copy(r.a.buildSummary({
-            version: '1.0.0.0',
+            version: '1.0.1.0',
             jellyfinVersion: '10.11.7.0',
             wrapped: true,
             innerType: 'MediaSourceManager',
@@ -1668,7 +1668,7 @@ test('buildSanitizedDiagnosticSummary captures safe diagnostics and omits paths,
             { At: '2026-10-18T10:06:00Z', Kind: 'settings-changed', UserId: null, Text: 'Server config updated' },
         ]));
         const json = JSON.stringify(summary);
-        assert.equal(summary.babelfin.version, '1.0.0.0');
+        assert.equal(summary.babelfin.version, '1.0.1.0');
         assert.equal(summary.babelfin.jellyfinVersion, '10.11.7.0');
         assert.equal(summary.babelfin.wrapped, true);
         assert.deepEqual(summary.babelfin.contractProblems, ['sample contract mismatch']);
@@ -1696,7 +1696,7 @@ test('diagnosticsTool copies via clipboard or falls back safely and aborts stale
         await settle(15);
         const btn = box.querySelector('button.bf-btn');
         const out = box.querySelector('textarea.bf-diag-output');
-        assert.ok(btn && out && out.value.includes('"version": "1.0.0.0"'));
+        assert.ok(btn && out && out.value.includes('"version": "1.0.1.0"'));
 
         btn.click();
         await settle(15);
